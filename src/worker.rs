@@ -64,6 +64,8 @@ fn run(shared: Shared, rx: Receiver<Cmd>, tx: Sender<Cmd>) {
     // The session ids the layout was last read for, and when.
     let mut layout_ids: Vec<String> = Vec::new();
     let mut layout_at = Instant::now();
+    // The terminal tabs' titles at the last layout read.
+    let mut tab_titles: Vec<String> = Vec::new();
     let mut turns = crate::turn::Turns::default();
     loop {
         match rx.recv_timeout(next_poll.saturating_duration_since(Instant::now())) {
@@ -77,6 +79,13 @@ fn run(shared: Shared, rx: Receiver<Cmd>, tx: Sender<Cmd>) {
         next_poll = Instant::now() + POLL;
         let now = state::now_ms();
         let mut new = poll(&dir, &mut files, |id| crate::restore::transcript(id).is_some());
+        // A job a terminal tab shows (a `claude` attached to it, which writes no session file of
+        // its own) is that tab's session, not one running without a window.
+        for s in new.values_mut().filter(|s| s.background) {
+            if tab_titles.iter().any(|t| state::tab_is(t, &s.name)) {
+                s.background = false;
+            }
+        }
         // A turn that is over is not work, though a background shell runs; one that ended with a
         // question waits for the user.
         if shared.lock().unwrap().detect_questions {
@@ -123,7 +132,7 @@ fn run(shared: Shared, rx: Receiver<Cmd>, tx: Sender<Cmd>) {
         unseen(&shared, &live);
         // After the list is out: reading the terminals' tab layout can be slow (a permission
         // prompt on macOS), and the window must not wait for it.
-        remember(&signals, &shared, &mut memory, &live, first, &mut layout_ids, &mut layout_at);
+        remember(&signals, &shared, &mut memory, &live, first, &mut layout_ids, &mut layout_at, &mut tab_titles);
         first = false;
     }
 }
@@ -156,6 +165,7 @@ fn remember(
     first: bool,
     layout_ids: &mut Vec<String>,
     layout_at: &mut Instant,
+    tab_titles: &mut Vec<String>,
 ) {
     let list: Vec<Session> = live.values().cloned().collect();
     if first {
@@ -169,7 +179,9 @@ fn remember(
     let mut ids: Vec<String> = list.iter().map(|s| s.id.clone()).collect();
     ids.sort();
     if first || ids != *layout_ids || layout_at.elapsed() >= LAYOUT_EVERY {
-        memory.update(&list, &signals.tab_layout());
+        let layout = signals.tab_layout();
+        *tab_titles = layout.iter().map(|(_, _, title)| title.clone()).collect();
+        memory.update(&list, &layout);
         *layout_ids = ids;
         *layout_at = Instant::now();
     }
@@ -257,7 +269,11 @@ fn command(signals: &Signals, shared: &Shared, memory: &mut Memory, tx: &Sender<
             });
         }
         Cmd::Focus(name) if shared.lock().unwrap().sessions.iter().any(|s| s.background && s.name.eq_ignore_ascii_case(&name)) => {
-            shared.lock().unwrap().notice = Some(Notice::Background);
+            // A terminal tab may show the job (`claude` attached to it): that tab comes forward.
+            // Only a job no tab shows runs without a window.
+            if !matches!(signals.focus_tab(&name), Ok(true)) {
+                shared.lock().unwrap().notice = Some(Notice::Background);
+            }
         }
         Cmd::StopJob(name) => {
             let pid = shared.lock().unwrap().sessions.iter().find(|s| s.background && s.name.eq_ignore_ascii_case(&name)).map(|s| s.pid);
