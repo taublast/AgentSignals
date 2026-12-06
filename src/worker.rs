@@ -12,7 +12,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant, SystemTime};
 
 pub enum Cmd {
-    /// A session file or a transcript changed: look again soon.
+    /// A session file changed: look again soon.
     FilesChanged,
     /// Run a signal now; the name fills `{name}` and the toast title.
     Signal(Action, String),
@@ -55,7 +55,7 @@ pub fn start(shared: Shared) -> Sender<Cmd> {
     tx
 }
 
-/// Watches the session files and the transcripts; any change sends one `FilesChanged` until the
+/// Watches the session files; any change sends one `FilesChanged` until the
 /// worker has looked (it clears the flag returned). `None` when the system gives no watcher.
 fn watch(tx: Sender<Cmd>) -> Option<(notify::RecommendedWatcher, std::sync::Arc<std::sync::atomic::AtomicBool>)> {
     use notify::Watcher;
@@ -68,12 +68,12 @@ fn watch(tx: Sender<Cmd>) -> Option<(notify::RecommendedWatcher, std::sync::Arc<
         }
     })
     .ok()?;
-    let claude = platform::home_dir().join(".claude");
+    // Only the session files: Claude Code rewrites a session's file on every status change, after the
+    // transcript was written, so a look then also sees how the turn ended. Watching the transcripts
+    // as well would wake the worker on every streamed line of every busy session.
     let sessions = sessions_dir();
     let _ = std::fs::create_dir_all(&sessions);
     watcher.watch(&sessions, notify::RecursiveMode::NonRecursive).ok()?;
-    // Transcripts: where question detection and Answers read; a missing folder only costs those.
-    let _ = watcher.watch(&claude.join("projects"), notify::RecursiveMode::Recursive);
     Some((watcher, pending))
 }
 
