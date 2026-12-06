@@ -12,6 +12,8 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant, SystemTime};
 
 pub enum Cmd {
+    /// A session file or a transcript changed: look again soon.
+    FilesChanged,
     /// Run a signal now; the name fills `{name}` and the toast title.
     Signal(Action, String),
     Focus(String),
@@ -39,12 +41,40 @@ pub enum Cmd {
 /// The tab layout is read again at least this often, to follow tabs moved by hand.
 const LAYOUT_EVERY: Duration = Duration::from_secs(300);
 
-const POLL: Duration = Duration::from_millis(500);
+/// With the files watched, the sessions are looked at again this often anyway: a process that ended
+/// without removing its file (a crash) leaves no file event.
+const POLL: Duration = Duration::from_secs(5);
+/// Without a watcher (the system refused one), the files are looked at this often instead.
+const POLL_UNWATCHED: Duration = Duration::from_millis(500);
+/// A burst of writes (a session streaming its answer) is looked at once, this long after it began.
+const SETTLE: Duration = Duration::from_millis(400);
 
 pub fn start(shared: Shared) -> Sender<Cmd> {
     let (tx, rx) = channel();
     std::thread::Builder::new().name("signals".into()).spawn({ let tx = tx.clone(); move || run(shared, rx, tx) }).unwrap();
     tx
+}
+
+/// Watches the session files and the transcripts; any change sends one `FilesChanged` until the
+/// worker has looked (it clears the flag returned). `None` when the system gives no watcher.
+fn watch(tx: Sender<Cmd>) -> Option<(notify::RecommendedWatcher, std::sync::Arc<std::sync::atomic::AtomicBool>)> {
+    use notify::Watcher;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let pending = std::sync::Arc::new(AtomicBool::new(false));
+    let flag = pending.clone();
+    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        if event.is_ok() && !flag.swap(true, Ordering::AcqRel) {
+            let _ = tx.send(Cmd::FilesChanged);
+        }
+    })
+    .ok()?;
+    let claude = platform::home_dir().join(".claude");
+    let sessions = sessions_dir();
+    let _ = std::fs::create_dir_all(&sessions);
+    watcher.watch(&sessions, notify::RecursiveMode::NonRecursive).ok()?;
+    // Transcripts: where question detection and Answers read; a missing folder only costs those.
+    let _ = watcher.watch(&claude.join("projects"), notify::RecursiveMode::Recursive);
+    Some((watcher, pending))
 }
 
 fn sessions_dir() -> PathBuf {
@@ -67,8 +97,15 @@ fn run(shared: Shared, rx: Receiver<Cmd>, tx: Sender<Cmd>) {
     // The terminal tabs' titles at the last layout read.
     let mut tab_titles: Vec<String> = Vec::new();
     let mut turns = crate::turn::Turns::default();
+    // Kept for the worker's life: dropping it stops the watching.
+    let watcher = watch(tx.clone());
+    let every = if watcher.is_some() { POLL } else { POLL_UNWATCHED };
     loop {
         match rx.recv_timeout(next_poll.saturating_duration_since(Instant::now())) {
+            Ok(Cmd::FilesChanged) => {
+                next_poll = next_poll.min(Instant::now() + SETTLE);
+                continue;
+            }
             Ok(cmd) => {
                 command(&signals, &shared, &mut memory, &tx, cmd);
                 continue;
@@ -76,7 +113,11 @@ fn run(shared: Shared, rx: Receiver<Cmd>, tx: Sender<Cmd>) {
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
-        next_poll = Instant::now() + POLL;
+        // Changes from here on wake the worker again.
+        if let Some((_, pending)) = &watcher {
+            pending.store(false, std::sync::atomic::Ordering::Release);
+        }
+        next_poll = Instant::now() + every;
         let now = state::now_ms();
         let mut new = poll(&dir, &mut files, |id| crate::restore::transcript(id).is_some());
         // A job a terminal tab shows (a `claude` attached to it, which writes no session file of
@@ -228,6 +269,8 @@ fn log_reopen(st: &mut state::State, count: usize) {
 
 fn command(signals: &Signals, shared: &Shared, memory: &mut Memory, tx: &Sender<Cmd>, cmd: Cmd) {
     match cmd {
+        // Handled by the loop: it schedules the next look.
+        Cmd::FilesChanged => {}
         Cmd::Reopen => {
             let mut st = shared.lock().unwrap();
             let list = std::mem::take(&mut st.reopen);
