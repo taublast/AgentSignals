@@ -135,6 +135,28 @@ pub enum Notice {
     Failed(String),
 }
 
+/// Writes a file on a thread of its own, in the order asked. The state is changed under its lock,
+/// often on the window's thread; a write that Windows holds up (an antivirus scan, a busy disk) must
+/// stop neither that lock nor the window. Writes of one file land in order, so the last one wins.
+pub fn save_later(path: PathBuf, bytes: Vec<u8>) {
+    static SAVER: std::sync::OnceLock<std::sync::Mutex<std::sync::mpsc::Sender<(PathBuf, Vec<u8>)>>> = std::sync::OnceLock::new();
+    let sender = SAVER.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<(PathBuf, Vec<u8>)>();
+        std::thread::spawn(move || {
+            for (path, bytes) in rx {
+                if let Some(dir) = path.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                if let Err(e) = std::fs::write(&path, &bytes) {
+                    eprintln!("saving {}: {e}", path.display());
+                }
+            }
+        });
+        std::sync::Mutex::new(tx)
+    });
+    let _ = sender.lock().unwrap().send((path, bytes));
+}
+
 #[derive(Default)]
 pub struct State {
     /// Grows on every change; the UI rebuilds when it moved.
@@ -267,11 +289,7 @@ impl State {
             self.pins.push(Pin { session: session.to_string(), question: entry.question.clone(), answer: entry.answer.clone(), at_ms: entry.at_ms });
         }
         self.version += 1;
-        let path = pins_path();
-        let _ = std::fs::create_dir_all(path.parent().unwrap());
-        if let Err(e) = std::fs::write(&path, serde_json::to_vec_pretty(&self.pins).unwrap()) {
-            eprintln!("saving {}: {e}", path.display());
-        }
+        save_later(pins_path(), serde_json::to_vec_pretty(&self.pins).unwrap());
     }
 
     /// Later on the update banner: no banner for this version again.
@@ -296,11 +314,7 @@ impl State {
             detect_questions: self.detect_questions,
             check_updates: self.check_updates,
         };
-        let path = settings_path();
-        let _ = std::fs::create_dir_all(path.parent().unwrap());
-        if let Err(e) = std::fs::write(&path, serde_json::to_vec_pretty(&settings).unwrap()) {
-            eprintln!("saving {}: {e}", path.display());
-        }
+        save_later(settings_path(), serde_json::to_vec_pretty(&settings).unwrap());
     }
 
     /// Tints a session's row (`None`: back to the plain row) and saves it.
@@ -333,11 +347,7 @@ impl State {
 
     pub fn save_rules(&mut self) {
         self.version += 1;
-        let path = rules_path();
-        let _ = std::fs::create_dir_all(path.parent().unwrap());
-        if let Err(e) = std::fs::write(&path, serde_json::to_vec_pretty(&self.rules).unwrap()) {
-            eprintln!("saving {}: {e}", path.display());
-        }
+        save_later(rules_path(), serde_json::to_vec_pretty(&self.rules).unwrap());
     }
 
     pub fn log(&mut self, event: Event) {

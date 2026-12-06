@@ -113,19 +113,36 @@ fn run(shared: Shared, rx: Receiver<Cmd>, tx: Sender<Cmd>) {
                     st.unseen.insert(s.id.clone());
                 }
             }
-            for mut event in events {
-                let waiting = live.get(&event.pid).map_or(String::new(), |s| s.waiting_for.clone());
-                let tab = live.get(&event.pid).map_or(String::new(), tab_title);
+            // The rules each event fires, picked while the state is locked; once rules go now, so a
+            // second poll cannot fire them again. Muted, they stay armed for the next event.
+            let muted = st.muted;
+            let mut due = Vec::new();
+            for event in events {
                 let rules: Vec<_> = st.rules.iter().filter(|r| r.matches(&event.session, &event)).cloned().collect();
-                let mut fired = Vec::new();
-                for rule in &rules {
-                    fired.push(if st.muted { "muted".into() } else { execute(&signals, &tx, &rule.action, &event.session, &waiting, &tab) });
-                    // A once rule goes after it fired; muted, it stays armed for the next event.
-                    if rule.once && !st.muted {
+                if !muted {
+                    for rule in rules.iter().filter(|r| r.once) {
                         st.remove_rule(rule.id);
                     }
                 }
+                due.push((event, rules));
+            }
+            // The signals run with the state unlocked: finding a terminal tab asks Windows Terminal
+            // through UI Automation, which can take seconds (or not answer while Terminal is busy),
+            // and the window waits for this lock on every tick: it would stop responding meanwhile.
+            drop(st);
+            let mut fired_events = Vec::new();
+            for (mut event, rules) in due {
+                let waiting = live.get(&event.pid).map_or(String::new(), |s| s.waiting_for.clone());
+                let tab = live.get(&event.pid).map_or(String::new(), tab_title);
+                let fired: Vec<String> = rules
+                    .iter()
+                    .map(|rule| if muted { "muted".into() } else { execute(&signals, &tx, &rule.action, &event.session, &waiting, &tab) })
+                    .collect();
                 event.fired = fired.join("; ");
+                fired_events.push(event);
+            }
+            let mut st = shared.lock().unwrap();
+            for event in fired_events {
                 st.log(event);
             }
         }
