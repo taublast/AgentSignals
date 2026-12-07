@@ -383,10 +383,17 @@ fn select(tab: &IUIAutomationElement) -> windows::core::Result<()> {
     unsafe { tab.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId)?.Select() }
 }
 
-/// Windows Terminal's last line in a tab whose program ended.
-// ponytail: English Windows Terminal only; a localized one never matches, so its first tab wins as before.
+/// A tab whose program ended: Windows Terminal writes "[process exited with code 1 (0x00000001)]"
+/// (often over the program's last screen line) and a line about Ctrl+D. The words come in the
+/// terminal's language; "(0x" with 8 hex digits and ")" inside the brackets does not.
 fn ended(screen: &str) -> bool {
-    screen.trim_end().ends_with("press Enter to restart.")
+    let code = |line: &str| {
+        line.match_indices("(0x").any(|(i, _)| {
+            let rest = &line[i + 3..];
+            line[..i].contains('[') && rest.get(8..9) == Some(")") && rest[..8].bytes().all(|b| b.is_ascii_hexdigit()) && rest[9..].contains(']')
+        })
+    };
+    screen.lines().map(str::trim).filter(|l| !l.is_empty()).rev().take(3).any(code)
 }
 
 fn escape(s: &str) -> String {
@@ -585,7 +592,19 @@ mod tests {
         assert!(ended("[process exited with code 1 (0x00000001)]
 You can now close this terminal with Ctrl+D, or press Enter to restart.
   "));
+        assert!(ended("[Verarbeitung des Prozesses mit Code 1 (0x00000001) beendet]
+Sie können dieses Terminal jetzt mit STRG+D schließen oder zum Neustart die EINGABETASTE drücken.
+"));
+        assert!(ended("[已退出进程，代码为 3221225786 (0xc000013a)]
+现在可以使用Ctrl+D关闭此终端，或按 Enter 重新启动。"));
+        assert!(ended("❯
+[process exited with code 4294967295 (0xffffffff)]──────────
+You can now close this terminal with Ctrl+D, or press Enter to restart."));
         assert!(!ended("  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← 3 agents"));
+        assert!(!ended("[process exited with code 1 (0x00000001)]
+more
+output
+after"));
     }
 
     /// Stop job ends the process.
