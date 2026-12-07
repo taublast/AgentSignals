@@ -13,8 +13,8 @@ use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInst
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW};
 use windows::Win32::System::Threading::{GetCurrentProcessId, GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, TerminateProcess};
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationInvokePattern, IUIAutomationSelectionItemPattern, TreeScope_Descendants,
-    UIA_InvokePatternId, UIA_SelectionItemPatternId, UIA_TabItemControlTypeId,
+    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationInvokePattern, IUIAutomationSelectionItemPattern, IUIAutomationTextPattern, TreeScope_Descendants,
+    UIA_InvokePatternId, UIA_SelectionItemPatternId, UIA_TabItemControlTypeId, UIA_TextPatternId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FLASHW_ALL, FLASHW_TIMERNOFG, FLASHWINFO, FlashWindowEx, GetClassNameW, GetWindowTextW,
@@ -250,8 +250,8 @@ impl Signals {
     /// Selects the Windows Terminal tab titled after the session and brings its window to the
     /// front. False when no tab has that title.
     pub fn focus_tab(&self, name: &str) -> Result<bool> {
-        let Some((hwnd, tab)) = self.find_tab(name).map_err(msg)? else { return Ok(false) };
-        unsafe { tab.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId).and_then(|p| p.Select()) }.map_err(msg)?;
+        let Some((hwnd, tab)) = self.live_tab(name).map_err(msg)? else { return Ok(false) };
+        select(&tab).map_err(msg)?;
         raise(hwnd);
         Ok(true)
     }
@@ -263,7 +263,7 @@ impl Signals {
     }
 
     fn close_tab_inner(&self, name: &str) -> windows::core::Result<bool> {
-        let Some((_, tab)) = self.find_tab(name)? else { return Ok(false) };
+        let Some((_, tab)) = self.live_tab(name)? else { return Ok(false) };
         unsafe {
             let uia = self.uia.as_ref().unwrap();
             let parts = tab.FindAll(TreeScope_Descendants, &uia.CreateTrueCondition()?)?;
@@ -313,7 +313,13 @@ impl Signals {
 
     /// The Windows Terminal tab whose title, minus its status marker, is `name`, and its window.
     fn find_tab(&self, name: &str) -> windows::core::Result<Option<(HWND, IUIAutomationElement)>> {
+        Ok(self.find_tabs(name)?.into_iter().next())
+    }
+
+    /// Every tab with that title, in screen order.
+    fn find_tabs(&self, name: &str) -> windows::core::Result<Vec<(HWND, IUIAutomationElement)>> {
         let uia = self.uia.as_ref().ok_or_else(|| windows::core::Error::new(windows::core::HRESULT(-1), "no UI Automation"))?;
+        let mut found = Vec::new();
         unsafe {
             let any = uia.CreateTrueCondition()?;
             for hwnd in windows_of_class(TERMINAL_CLASS) {
@@ -321,13 +327,66 @@ impl Signals {
                 for i in 0..tabs.Length()? {
                     let tab = tabs.GetElement(i)?;
                     if tab.CurrentControlType()? == UIA_TabItemControlTypeId && tab_is(&tab.CurrentName()?.to_string(), name) {
-                        return Ok(Some((hwnd, tab)));
+                        found.push((hwnd, tab));
                     }
                 }
             }
         }
-        Ok(None)
+        Ok(found)
     }
+
+    /// The tab with that title whose program still runs. A tab whose program ended keeps its
+    /// title and restarts the command it was opened with on Enter: focusing it would start a
+    /// second copy of the session. With several tabs, each is selected to read its screen
+    /// (Windows Terminal exposes only the shown tab's text).
+    fn live_tab(&self, name: &str) -> windows::core::Result<Option<(HWND, IUIAutomationElement)>> {
+        let tabs = self.find_tabs(name)?;
+        if tabs.len() < 2 {
+            return Ok(tabs.into_iter().next());
+        }
+        let first = tabs[0].clone();
+        for (hwnd, tab) in tabs {
+            select(&tab)?;
+            if !self.shown_text(hwnd).is_some_and(|t| ended(&t)) {
+                return Ok(Some((hwnd, tab)));
+            }
+        }
+        Ok(Some(first))
+    }
+
+    /// The text on screen in the window's shown tab.
+    fn shown_text(&self, hwnd: HWND) -> Option<String> {
+        let uia = self.uia.as_ref()?;
+        for _ in 0..2 {
+            let text = unsafe {
+                uia.CreateTrueCondition().and_then(|any| uia.ElementFromHandle(hwnd)?.FindAll(TreeScope_Descendants, &any)).and_then(|all| {
+                    for i in 0..all.Length()? {
+                        let el = all.GetElement(i)?;
+                        if el.CurrentClassName()? == "TermControl" {
+                            return Ok(Some(el.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)?.DocumentRange()?.GetText(-1)?.to_string()));
+                        }
+                    }
+                    Ok(None)
+                })
+            };
+            match text {
+                Ok(t) => return t,
+                // The tab switch is still under way.
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(50)),
+            }
+        }
+        None
+    }
+}
+
+fn select(tab: &IUIAutomationElement) -> windows::core::Result<()> {
+    unsafe { tab.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId)?.Select() }
+}
+
+/// Windows Terminal's last line in a tab whose program ended.
+// ponytail: English Windows Terminal only; a localized one never matches, so its first tab wins as before.
+fn ended(screen: &str) -> bool {
+    screen.trim_end().ends_with("press Enter to restart.")
 }
 
 fn escape(s: &str) -> String {
@@ -520,6 +579,14 @@ pub fn pid_alive(pid: u32) -> bool {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn ended_tab() {
+        assert!(ended("[process exited with code 1 (0x00000001)]
+You can now close this terminal with Ctrl+D, or press Enter to restart.
+  "));
+        assert!(!ended("  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← 3 agents"));
+    }
 
     /// Stop job ends the process.
     #[test]
