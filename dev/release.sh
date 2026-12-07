@@ -81,6 +81,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <key>CFBundleVersion</key><string>$version</string>
     <key>LSMinimumSystemVersion</key><string>$MIN_MACOS</string>
     <key>NSHighResolutionCapable</key><true/>
+    <!-- Shown when macOS asks to let it control Terminal and VS Code. -->
+    <key>NSAppleEventsUsageDescription</key><string>Agent Signals selects, opens and closes the terminal tabs of your Claude Code sessions.</string>
     <!-- A normal app with a Dock icon and a window, not a menu-bar-only one. -->
     <key>LSUIElement</key><false/>
 </dict>
@@ -99,7 +101,18 @@ done
 # Ad-hoc, with the hardened runtime turned on: Xcode's distribution step reads the runtime flag off
 # the binary it is given and refuses an input without it ("Hardened Runtime is Not Enabled"). It
 # replaces this signature with the real one.
-codesign --force --options runtime --sign - "$app"
+# With the hardened runtime, controlling Terminal through AppleScript needs this entitlement.
+entitlements="$dist/entitlements.plist"
+cat > "$entitlements" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>com.apple.security.automation.apple-events</key><true/>
+</dict>
+</plist>
+PLIST
+codesign --force --options runtime --entitlements "$entitlements" --sign - "$app"
 
 # ---------------------------------------------------------------- notarize
 # A hand-made archive is all `xcodebuild -exportArchive` needs to sign and submit.
