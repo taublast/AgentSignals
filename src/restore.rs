@@ -201,14 +201,39 @@ fn launch_info(id: &str) -> Option<(String, String)> {
     let path = transcript(id)?;
     let field = |line: &str, key: &str| serde_json::from_str::<Value>(line).ok()?.get(key)?.as_str().map(str::to_string);
     let mut file = std::fs::File::open(&path).ok()?;
-    let cwd = BufReader::new(&file).lines().take(200).map_while(Result::ok).find_map(|l| field(&l, "cwd"))?;
-    let len = file.metadata().ok()?.len();
-    file.seek(SeekFrom::Start(len.saturating_sub(256 * 1024))).ok()?;
-    let mut tail = Vec::new();
-    file.read_to_end(&mut tail).ok()?;
-    let tail = String::from_utf8_lossy(&tail);
-    let mode = tail.lines().rev().filter(|l| l.contains("\"permissionMode\"")).find_map(|l| field(l, "permissionMode")).unwrap_or_default();
-    Some((cwd, mode))
+    let cwd = BufReader::new(&mut file).lines().take(200).map_while(Result::ok).find_map(|l| field(&l, "cwd"))?;
+    Some((cwd, last_mode(&path).unwrap_or_default()))
+}
+
+/// The permission mode of a conversation's last prompt, read from the end of its transcript back,
+/// however far: tool output can fill megabytes after it.
+fn last_mode(path: &std::path::Path) -> Option<String> {
+    const CHUNK: u64 = 1024 * 1024;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut end = file.metadata().ok()?.len();
+    // The start of the line cut by the previous chunk's beginning.
+    let mut carry: Vec<u8> = Vec::new();
+    while end > 0 {
+        let start = end.saturating_sub(CHUNK);
+        file.seek(SeekFrom::Start(start)).ok()?;
+        let mut buf = vec![0; (end - start) as usize];
+        file.read_exact(&mut buf).ok()?;
+        buf.extend_from_slice(&carry);
+        // Unless this is the file's start, the first line is partial: kept for the next chunk.
+        let cut = if start == 0 { 0 } else { buf.iter().position(|&b| b == b'\n').map_or(buf.len(), |i| i + 1) };
+        let found = String::from_utf8_lossy(&buf[cut..])
+            .lines()
+            .rev()
+            .filter(|l| l.contains("\"permissionMode\""))
+            .find_map(|l| serde_json::from_str::<Value>(l).ok()?.get("permissionMode")?.as_str().map(str::to_string));
+        if found.is_some() {
+            return found;
+        }
+        buf.truncate(cut);
+        carry = buf;
+        end = start;
+    }
+    None
 }
 
 /// The folder a session reopens in: `home_in` for one started in the home folder, when set. A
@@ -299,12 +324,35 @@ pub fn reopen_one(mut s: Saved, home_in: &str) -> Result<(), String> {
 
 fn open_tab(s: &Saved, group: Option<&str>) -> Result<(), String> {
     let claude = claude().ok_or("Claude Code (claude) not found")?;
-    platform::open_session(&s.cwd, &claude_command(s, &claude.to_string_lossy()), group)
+    // The mode it ran in at the end, not the one it was first seen with.
+    let mut s = s.clone();
+    if let Some(mode) = transcript(&s.id).and_then(|p| last_mode(&p)) {
+        s.mode = mode;
+    }
+    platform::open_session(&s.cwd, &claude_command(&s, &claude.to_string_lossy()), group)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn last_mode_far_back() {
+        let path = std::env::temp_dir().join(format!("as-mode-{}.jsonl", std::process::id()));
+        let filler = format!("{{\"type\":\"tool\",\"out\":\"{}\"}}
+", "x".repeat(3000));
+        let mut text = String::from("{\"permissionMode\":\"auto\"}
+{\"permissionMode\":\"bypassPermissions\"}
+");
+        for _ in 0..1500 {
+            text.push_str(&filler);
+        }
+        std::fs::write(&path, &text).unwrap();
+        assert_eq!(last_mode(&path).as_deref(), Some("bypassPermissions"));
+        std::fs::write(&path, &filler).unwrap();
+        assert_eq!(last_mode(&path), None);
+        let _ = std::fs::remove_file(&path);
+    }
 
     /// A fresh folder under the system temp folder.
     fn temp(name: &str) -> PathBuf {
