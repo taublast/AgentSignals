@@ -317,8 +317,9 @@ fn groups() -> &'static Mutex<(Vec<(String, i64)>, Option<i64>)> {
 /// permission), and aimed at the wrong window that would open a tab in a window of the user's.
 pub fn open_session(cwd: &str, command: &[String], group: Option<&str>) -> Result<()> {
     let unset: Vec<String> = crate::restore::claude_markers().iter().map(|k| format!("unset {k};")).collect();
+    // A folder that is gone: the home folder (the app does not look, see restore::start_folder).
     let line = format!(
-        "cd {} && {} exec {}",
+        "{{ cd {} 2>/dev/null || cd; }} && {} exec {}",
         sh_quote(cwd),
         unset.join(" "),
         command.iter().map(|a| sh_quote(a)).collect::<Vec<_>>().join(" ")

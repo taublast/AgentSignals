@@ -238,10 +238,16 @@ fn last_mode(path: &std::path::Path) -> Option<String> {
 
 /// The folder a session reopens in: `home_in` for one started in the home folder, when set. A
 /// folder that is gone (moved, deleted) gives `home_in` or the home folder: Windows Terminal starts
-/// nothing in a missing folder.
+/// nothing in a missing folder. On macOS the app never looks at the folder: looking inside Desktop,
+/// Documents or Downloads makes macOS ask for access in Agent Signals' name. The shell there falls
+/// back to the home folder itself (`platform::open_session`).
 fn start_folder(cwd: &str, home: &str, home_in: &str) -> String {
-    let is_dir = |f: &str| !f.is_empty() && std::path::Path::new(f).is_dir();
-    let from_home = cwd.trim_end_matches('\\').eq_ignore_ascii_case(home.trim_end_matches('\\'));
+    start_folder_in(cwd, home, home_in, !cfg!(target_os = "macos"))
+}
+
+fn start_folder_in(cwd: &str, home: &str, home_in: &str, look: bool) -> String {
+    let is_dir = |f: &str| !f.is_empty() && (!look || std::path::Path::new(f).is_dir());
+    let from_home = cwd.trim_end_matches(['\\', '/']).eq_ignore_ascii_case(home.trim_end_matches(['\\', '/']));
     if (from_home || !is_dir(cwd)) && is_dir(home_in) {
         home_in.to_string()
     } else if !is_dir(cwd) {
@@ -379,6 +385,10 @@ mod tests {
         assert_eq!(start_folder(&work, &home, &agents), work);
         // That folder is gone: home_in, else home; a missing home_in counts as unset.
         assert_eq!(start_folder(&gone, &home, &agents), agents);
+        // Without looking (macOS): home_in for the home folder, else the folder as it was.
+        assert_eq!(start_folder_in(&home, &home, &agents, false), agents);
+        assert_eq!(start_folder_in(&gone, &home, &agents, false), gone);
+        assert_eq!(start_folder_in(&home, &home, "", false), home);
         assert_eq!(start_folder(&gone, &home, ""), home);
         assert_eq!(start_folder(&home, &home, &gone), home);
         let _ = std::fs::remove_dir_all(root);
