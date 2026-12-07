@@ -80,12 +80,14 @@ impl Memory {
     /// Remembered sessions that were open when the app last ran and are not running now: what a
     /// reboot closed.
     pub fn closed(&self, live: &[Session]) -> Vec<Saved> {
-        self.saved.iter().filter(|s| s.closed_at == 0 && !self.seen.contains(&s.id) && !live.iter().any(|l| l.id == s.id)).cloned().collect()
+        newest_per_name(self.saved.iter().filter(|s| s.closed_at == 0 && !self.seen.contains(&s.id) && !live.iter().any(|l| l.id == s.id)).cloned().collect())
     }
 
-    /// Every remembered session that is not running, the last closed first.
+    /// Every remembered session that is not running, the last closed first. A name a running session
+    /// has is that session's: no closed row under the same name.
     pub fn inactive(&self, live: &[Session]) -> Vec<Saved> {
-        let mut list: Vec<Saved> = self.saved.iter().filter(|s| !live.iter().any(|l| l.id == s.id)).cloned().collect();
+        let named_live = |s: &Saved| !s.name.is_empty() && live.iter().any(|l| l.named && l.name.eq_ignore_ascii_case(&s.name));
+        let mut list: Vec<Saved> = newest_per_name(self.saved.iter().filter(|s| !live.iter().any(|l| l.id == s.id) && !named_live(s)).cloned().collect());
         list.sort_by_cached_key(|s| (std::cmp::Reverse(if s.closed_at == 0 { u64::MAX } else { s.closed_at }), s.label.to_lowercase()));
         list
     }
@@ -166,6 +168,26 @@ impl Memory {
         }
         self.save();
     }
+}
+
+/// One conversation per name: of remembered sessions sharing a name, the one whose transcript was
+/// written last stays (an older conversation under the same name is not reopened or listed beside
+/// it). Sessions without a name of their own all stay.
+fn newest_per_name(list: Vec<Saved>) -> Vec<Saved> {
+    let written = |s: &Saved| transcript(&s.id).and_then(|p| p.metadata().ok()).and_then(|m| m.modified().ok());
+    let mut keep: Vec<Saved> = Vec::new();
+    for s in list {
+        if s.name.is_empty() {
+            keep.push(s);
+            continue;
+        }
+        match keep.iter_mut().find(|k| k.name.eq_ignore_ascii_case(&s.name)) {
+            Some(k) if written(&s) > written(k) => *k = s,
+            Some(_) => {}
+            None => keep.push(s),
+        }
+    }
+    keep
 }
 
 /// The transcript of a session, in whichever project folder Claude Code put it.
