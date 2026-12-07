@@ -11,7 +11,6 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Sender, channel};
-use std::sync::{Mutex, OnceLock};
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -301,42 +300,33 @@ fn find_tab(name: &str) -> Result<Option<Tab>> {
 
 // ------------------------------------------------------------- opening a tab
 
-/// Terminal windows this app opened, by the group it opened them for, and the one used last.
-/// Terminal has no named windows, so the names the shared code gives are kept here.
-fn groups() -> &'static Mutex<(Vec<(String, i64)>, Option<i64>)> {
-    static GROUPS: OnceLock<Mutex<(Vec<(String, i64)>, Option<i64>)>> = OnceLock::new();
-    GROUPS.get_or_init(|| Mutex::new((Vec::new(), None)))
-}
-
 /// A new Terminal window in `cwd` running `command`, with this process's `CLAUDE*` variables
 /// unset: Terminal starts the shell itself, so the variables are dropped in the command line
-/// rather than on the child of this process.
+/// rather than on the child of this process. Every session opens a window of its own (`_group` is
+/// not used): putting a tab in a chosen window needs keystroke injection.
 ///
-/// `group` is remembered against the window that gets opened, but every session opens a window of
-/// its own: putting a tab in a *chosen* window needs keystroke injection (Accessibility
-/// permission), and aimed at the wrong window that would open a tab in a window of the user's.
-pub fn open_session(cwd: &str, command: &[String], group: Option<&str>) -> Result<()> {
+/// Terminal runs a `.command` file handed over by `open`, not an AppleScript `do script`: macOS
+/// counts what a scripted Terminal starts as the scripting app's, so Claude Code's own file access
+/// would ask for permissions in Agent Signals' name. Opened as a file, it is Terminal's, like a
+/// session started by hand. The file removes itself as it starts.
+pub fn open_session(cwd: &str, command: &[String], _group: Option<&str>) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
     let unset: Vec<String> = crate::restore::claude_markers().iter().map(|k| format!("unset {k};")).collect();
     // A folder that is gone: the home folder (the app does not look, see restore::start_folder).
-    let line = format!(
-        "{{ cd {} 2>/dev/null || cd; }} && {} exec {}",
+    let script = format!(
+        "#!/bin/sh\nrm -f \"$0\"\n{{ cd {} 2>/dev/null || cd; }} && {} exec {}\n",
         sh_quote(cwd),
         unset.join(" "),
         command.iter().map(|a| sh_quote(a)).collect::<Vec<_>>().join(" ")
     );
-    // The window the tab landed in, so a later session of the same group can be put beside it.
-    // Asking for it must not turn a session that did start into a failure, hence the `try`.
-    let script = format!(
-        "tell application \"Terminal\"\n    activate\n    set tb to do script {}\n    set wid to 0\n    try\n        set wid to id of (first window whose tabs contains tb)\n    end try\n    return wid\nend tell",
-        as_string(&line)
-    );
-    let opened = osascript(&script)?.trim().parse::<i64>().ok().filter(|id| *id != 0);
-    if let (Some(id), Ok(mut g)) = (opened, groups().lock()) {
-        if let Some(name) = group {
-            g.0.retain(|(n, _)| n != name);
-            g.0.push((name.to_string(), id));
-        }
-        g.1 = Some(id);
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let file = std::env::temp_dir().join(format!("agentsignals-{}-{stamp}.command", std::process::id()));
+    std::fs::write(&file, script).map_err(|e| format!("{}: {e}", file.display()))?;
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700)).map_err(|e| format!("{}: {e}", file.display()))?;
+    let out = Command::new("/usr/bin/open").args(["-a", "Terminal"]).arg(&file).output().map_err(|e| format!("open: {e}"))?;
+    if !out.status.success() {
+        let _ = std::fs::remove_file(&file);
+        return Err(format!("open: {}", String::from_utf8_lossy(&out.stderr).trim()));
     }
     Ok(())
 }
