@@ -307,7 +307,7 @@ pub fn reopen(mut list: Vec<Saved>, home_in: &str, failed: impl Fn(&Saved, Strin
             if !numbers.contains(&s.window) {
                 numbers.push(s.window);
             }
-            if let Err(e) = open_tab(s, Some(&format!("agents-{}", numbers.iter().position(|w| *w == s.window).unwrap() + 1))) {
+            if let Err(e) = open_tab(s, Some(&format!("agents-{}", numbers.iter().position(|w| *w == s.window).unwrap() + 1)), None) {
                 failed(s, e);
                 return;
             }
@@ -316,17 +316,18 @@ pub fn reopen(mut list: Vec<Saved>, home_in: &str, failed: impl Fn(&Saved, Strin
     });
 }
 
-/// Reopens one session in a new tab of the terminal window used last.
-pub fn reopen_one(mut s: Saved, home_in: &str) -> Result<(), String> {
+/// Reopens one session in a new tab of the terminal window used last, in `mode` when given.
+pub fn reopen_one(mut s: Saved, home_in: &str, mode: Option<String>) -> Result<(), String> {
     s.cwd = start_folder(&s.cwd, &platform::home_dir().to_string_lossy(), home_in);
-    open_tab(&s, None)
+    open_tab(&s, None, mode)
 }
 
-fn open_tab(s: &Saved, group: Option<&str>) -> Result<(), String> {
+/// Opens the session's tab, in `mode`, else in the mode it ran in at the end (not the one it was
+/// first seen with).
+fn open_tab(s: &Saved, group: Option<&str>, mode: Option<String>) -> Result<(), String> {
     let claude = claude().ok_or("Claude Code (claude) not found")?;
-    // The mode it ran in at the end, not the one it was first seen with.
     let mut s = s.clone();
-    if let Some(mode) = transcript(&s.id).and_then(|p| last_mode(&p)) {
+    if let Some(mode) = mode.or_else(|| transcript(&s.id).and_then(|p| last_mode(&p))) {
         s.mode = mode;
     }
     platform::open_session(&s.cwd, &claude_command(&s, &claude.to_string_lossy()), group)

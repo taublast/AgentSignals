@@ -152,5 +152,8 @@
  "🔇 Stop announcing": "🔇 Ansage beenden",
  "🔊 Announce when finished": "🔊 Ansagen, wenn fertig",
  "🔔 Play a sound when finished": "🔔 Ton abspielen, wenn fertig",
- "🔕 Stop the sound": "🔕 Ton beenden"
+ "🔕 Stop the sound": "🔕 Ton beenden",
+ "Permission mode": "Berechtigungsmodus",
+ "Restarts the session in this mode. A reply in progress stops.": "Startet die Sitzung in diesem Modus neu. Eine laufende Antwort bricht ab.",
+ "Reopens the session in this mode.": "Öffnet die Sitzung in diesem Modus wieder."
 }

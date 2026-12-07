@@ -128,6 +128,8 @@ struct Menu {
     at: Point,
     /// "Close session" chosen: the menu asks to confirm.
     confirm: bool,
+    /// "Permission mode" chosen: the menu lists the modes.
+    modes: bool,
 }
 
 impl App {
@@ -1489,7 +1491,7 @@ fn menu_panel() -> Build<SkiaShape> {
                 SkiaShape::new().fill_x().height_request(1).margin((4, 0, 4, 4)).background_color(hex(pal().border)),
                 // The menu role sits on the column that holds the items: the arrows move between them.
                 SkiaStack::new().accessibility_role(Aria::MENU).observe(|me, app: &App| {
-                    me.set_is_visible(app.menu.as_ref().is_some_and(|m| m.closed.is_none() && !m.confirm));
+                    me.set_is_visible(app.menu.as_ref().is_some_and(|m| m.closed.is_none() && !m.confirm && !m.modes));
                     menu_name(me, app);
                 }).children((
                     menu_item("📋", tr("Copy name"), |app, cx| {
@@ -1503,6 +1505,11 @@ fn menu_panel() -> Build<SkiaShape> {
                     signal_item(Signal::Toast),
                     signal_item(Signal::Flash),
                     menu_item("🎨", tr("Tint"), open_palette),
+                    // A terminal tab only: the session restarts there in the new mode.
+                    menu_item("🔐", tr("Permission mode"), show_modes).observe(|me, app: &App| {
+                        let elsewhere = app.menu.as_ref().is_some_and(|m| app.sessions.iter().any(|s| (s.vscode || s.background) && s.name == m.name));
+                        me.set_is_visible(!elsewhere);
+                    }),
                     // A terminal tab only: a VS Code panel is closed in VS Code, a background job is
                     // stopped instead.
                     menu_item("❌", tr("Close session"), |app, _cx| {
@@ -1523,7 +1530,7 @@ fn menu_panel() -> Build<SkiaShape> {
                 )),
                 // A closed session.
                 SkiaStack::new().accessibility_role(Aria::MENU).observe(|me, app: &App| {
-                    me.set_is_visible(app.menu.as_ref().is_some_and(|m| m.closed.is_some()));
+                    me.set_is_visible(app.menu.as_ref().is_some_and(|m| m.closed.is_some() && !m.modes));
                     menu_name(me, app);
                 }).children((
                     menu_item("📋", tr("Copy name"), |app, cx| {
@@ -1537,12 +1544,31 @@ fn menu_panel() -> Build<SkiaShape> {
                             let _ = app.tx.send(Cmd::ReopenOne(id));
                         }
                     }),
+                    menu_item("🔐", tr("Permission mode"), show_modes),
                     menu_item("🎨", tr("Tint"), open_palette),
                     menu_item("🗑", tr("Remove"), |app, _cx| {
                         if let Some(id) = app.menu.take().and_then(|m| m.closed) {
                             let _ = app.tx.send(Cmd::Forget(id));
                         }
                     }),
+                )),
+                // The permission modes, in Claude Code's Shift+Tab order; the names are Claude Code's.
+                SkiaStack::new().accessibility_role(Aria::MENU).observe(|me, app: &App| {
+                    me.set_is_visible(app.menu.as_ref().is_some_and(|m| m.modes));
+                    menu_name(me, app);
+                }).children((
+                    label("", 12).text_color(hex(pal().text_soft)).padding((12, 4, 12, 6)).accessibility_role(Aria::TEXT).observe(|me, app: &App| {
+                        me.set_text(if app.menu.as_ref().is_some_and(|m| m.closed.is_none()) {
+                            tr("Restarts the session in this mode. A reply in progress stops.")
+                        } else {
+                            tr("Reopens the session in this mode.")
+                        });
+                    }),
+                    mode_item("Manual", "default"),
+                    mode_item("Accept edits", "acceptEdits"),
+                    mode_item("Plan", "plan"),
+                    mode_item("Auto", "auto"),
+                    mode_item("Bypass permissions", "bypassPermissions"),
                 )),
                 SkiaStack::new()
                     .padding((10, 8, 10, 8))
@@ -1617,6 +1643,34 @@ fn signal_item(signal: Signal) -> Build<SkiaShape> {
                 me.set_text(if state::finished_signal(&app.rules, &m.name, signal) { turn_off } else { turn_on });
             }
         }),))
+}
+
+fn show_modes(app: &mut App, _cx: &mut Cx) {
+    if let Some(m) = &mut app.menu {
+        m.modes = true;
+    }
+}
+
+/// A permission mode: a closed session reopens in it, a running one restarts in it.
+fn mode_item(text: &str, mode: &'static str) -> Build<SkiaShape> {
+    SkiaShape::new()
+        .corner_radius(6)
+        .fill_x()
+        .padding((12, 9, 12, 9))
+        .accessibility_role(Aria::MENU_ITEM)
+        .accessibility_label(text)
+        .animation_tapped(SkiaTouchAnimation::Ripple)
+        .on_hovered(hover_item)
+        .on_tapped(move |_me, app: &mut App, cx| {
+            if let Some(m) = app.menu.take() {
+                let _ = app.tx.send(match m.closed {
+                    Some(id) => Cmd::ReopenAs(id, mode.into()),
+                    None => Cmd::RestartAs(m.name, mode.into()),
+                });
+            }
+            menu_done(app, cx);
+        })
+        .children((label(text, 14),))
 }
 
 /// Every menu item shows an icon before its text; screen readers get the text alone.
@@ -1727,7 +1781,7 @@ fn session_row(pid: u32, name: String) -> Build<SkiaShape> {
             }
         })
         .on_context_menu(move |_me, app: &mut App, cx, at| {
-            open_menu(app, cx, Menu { name: menu.clone(), closed: None, at: at.location, confirm: false });
+            open_menu(app, cx, Menu { name: menu.clone(), closed: None, at: at.location, confirm: false, modes: false });
             true
         })
         .children((
@@ -1832,7 +1886,7 @@ fn closed_row(id: String, name: String) -> Build<SkiaShape> {
         })
         .on_context_menu(move |_me, app: &mut App, cx, at| {
             let name = app.inactive(&menu).map_or(String::new(), |s| s.label.clone());
-            open_menu(app, cx, Menu { name, closed: Some(menu.clone()), at: at.location, confirm: false });
+            open_menu(app, cx, Menu { name, closed: Some(menu.clone()), at: at.location, confirm: false, modes: false });
             true
         })
         .children((
@@ -2228,7 +2282,7 @@ mod menu_keys {
     }
 
     fn open(host: &mut Headless<App>) {
-        let menu = Menu { name: "api".into(), closed: None, at: Point::new(20.0, 20.0), confirm: false };
+        let menu = Menu { name: "api".into(), closed: None, at: Point::new(20.0, 20.0), confirm: false, modes: false };
         open_menu(&mut host.ui.state, &mut host.ui.tree.cx(), menu);
         host.ui.state_changed();
         host.settle();

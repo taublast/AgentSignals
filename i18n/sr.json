@@ -152,5 +152,8 @@
  "🔇 Stop announcing": "🔇 Prestani da najavljuješ",
  "🔊 Announce when finished": "🔊 Najavi kad završi",
  "🔔 Play a sound when finished": "🔔 Pusti zvuk kad završi",
- "🔕 Stop the sound": "🔕 Zaustavi zvuk"
+ "🔕 Stop the sound": "🔕 Zaustavi zvuk",
+ "Permission mode": "Režim dozvola",
+ "Restarts the session in this mode. A reply in progress stops.": "Ponovo pokreće sesiju u ovom režimu. Odgovor u toku se prekida.",
+ "Reopens the session in this mode.": "Ponovo otvara sesiju u ovom režimu."
 }

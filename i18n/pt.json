@@ -152,5 +152,8 @@
  "🔇 Stop announcing": "🔇 Parar de anunciar",
  "🔊 Announce when finished": "🔊 Anunciar ao terminar",
  "🔔 Play a sound when finished": "🔔 Reproduzir um som ao terminar",
- "🔕 Stop the sound": "🔕 Parar o som"
+ "🔕 Stop the sound": "🔕 Parar o som",
+ "Permission mode": "Modo de permissões",
+ "Restarts the session in this mode. A reply in progress stops.": "Reinicia a sessão neste modo. Uma resposta em curso para.",
+ "Reopens the session in this mode.": "Reabre a sessão neste modo."
 }

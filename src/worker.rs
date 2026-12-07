@@ -32,6 +32,10 @@ pub enum Cmd {
     Dismiss,
     /// Reopen one closed session (its id).
     ReopenOne(String),
+    /// A closed session reopened in a permission mode: id, mode.
+    ReopenAs(String, String),
+    /// A running session's tab closed and the session reopened in a permission mode: name, mode.
+    RestartAs(String, String),
     /// Remove a closed session from the list (its id).
     Forget(String),
     /// Settings: the folder sessions started in the home folder reopen in (empty: as started).
@@ -267,6 +271,24 @@ fn log_reopen(st: &mut state::State, count: usize) {
     st.log(Event { at_ms: state::now_ms(), pid: 0, session: format!("{count} sessions"), kind: "reopened".into(), busy_ms: 0, fired: String::new() });
 }
 
+/// Reopens a closed session, in `mode` when given, else in the mode it last ran in.
+fn reopen_one(shared: &Shared, memory: &mut Memory, id: String, mode: Option<String>) {
+    // Never a second process on one conversation: not while it runs, not while its tab
+    // is still starting (a second click).
+    let running = shared.lock().unwrap().sessions.iter().any(|s| s.id == id);
+    if running || memory.reopening.get(&id).is_some_and(|t| t.elapsed() < Duration::from_secs(20)) {
+        return;
+    }
+    let Some(s) = memory.saved.iter().find(|s| s.id == id).cloned() else { return };
+    match restore::reopen_one(s.clone(), &memory.reopen_home_in, mode) {
+        Ok(()) => {
+            memory.reopening.insert(id, Instant::now());
+            shared.lock().unwrap().log(Event { at_ms: state::now_ms(), pid: 0, session: s.label, kind: "reopened".into(), busy_ms: 0, fired: String::new() });
+        }
+        Err(why) => log_failed(shared, &s.label, why),
+    }
+}
+
 fn command(signals: &Signals, shared: &Shared, memory: &mut Memory, tx: &Sender<Cmd>, cmd: Cmd) {
     match cmd {
         // Handled by the loop: it schedules the next look.
@@ -285,28 +307,23 @@ fn command(signals: &Signals, shared: &Shared, memory: &mut Memory, tx: &Sender<
             st.version += 1;
             memory.mark_closed(&ids);
         }
-        Cmd::ReopenOne(id) => {
-            // Never a second process on one conversation: not while it runs, not while its tab
-            // is still starting (a second click).
-            let running = shared.lock().unwrap().sessions.iter().any(|s| s.id == id);
-            if running || memory.reopening.get(&id).is_some_and(|t| t.elapsed() < Duration::from_secs(20)) {
+        Cmd::ReopenOne(id) => reopen_one(shared, memory, id, None),
+        Cmd::ReopenAs(id, mode) => reopen_one(shared, memory, id, Some(mode)),
+        Cmd::RestartAs(name, mode) => {
+            let found = shared.lock().unwrap().sessions.iter().find(|s| s.name.eq_ignore_ascii_case(&name)).map(|s| (s.id.clone(), s.pid));
+            let Some((id, pid)) = found else { return };
+            tab_command(signals, shared, name.clone(), "close", Signals::close_tab);
+            // The conversation reopens only once its process is gone: never two on one conversation.
+            let until = Instant::now() + Duration::from_secs(10);
+            while platform::pid_alive(pid) && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            if platform::pid_alive(pid) {
+                log_failed(shared, &name, "still running".into());
                 return;
             }
-            let Some(s) = memory.saved.iter().find(|s| s.id == id).cloned() else { return };
-            match restore::reopen_one(s.clone(), &memory.reopen_home_in) {
-                Ok(()) => {
-                    memory.reopening.insert(id, Instant::now());
-                    shared.lock().unwrap().log(Event {
-                        at_ms: state::now_ms(),
-                        pid: 0,
-                        session: s.label,
-                        kind: "reopened".into(),
-                        busy_ms: 0,
-                        fired: String::new(),
-                    });
-                }
-                Err(why) => log_failed(shared, &s.label, why),
-            }
+            shared.lock().unwrap().sessions.retain(|s| s.pid != pid);
+            reopen_one(shared, memory, id, Some(mode));
         }
         Cmd::Forget(id) => {
             memory.forget(&[id.clone()]);

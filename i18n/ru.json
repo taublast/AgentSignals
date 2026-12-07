@@ -152,5 +152,8 @@
  "🔇 Stop announcing": "🔇 Не озвучивать",
  "🔊 Announce when finished": "🔊 Озвучивать завершение",
  "🔔 Play a sound when finished": "🔔 Звук по завершении",
- "🔕 Stop the sound": "🔕 Выключить звук"
+ "🔕 Stop the sound": "🔕 Выключить звук",
+ "Permission mode": "Режим разрешений",
+ "Restarts the session in this mode. A reply in progress stops.": "Перезапускает сеанс в этом режиме. Текущий ответ прервётся.",
+ "Reopens the session in this mode.": "Открывает сеанс заново в этом режиме."
 }
