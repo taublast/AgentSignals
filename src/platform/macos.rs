@@ -244,6 +244,9 @@ struct Tab {
     tab: u32,
     title: String,
     tty: String,
+    /// A program runs in it. A tab whose program ended stays open, titled as before ("[Process
+    /// completed]"), until it is closed.
+    busy: bool,
 }
 
 /// Every Terminal.app tab, front window first. No Terminal running is not an error: no tabs.
@@ -270,7 +273,12 @@ tell application "Terminal"
                     on error
                         set tt to ""
                     end try
-                    set out to out & i & "{f}" & wid & "{f}" & t & "{f}" & ct & "{f}" & tt & "{r}"
+                    try
+                        set bz to busy of tb
+                    on error
+                        set bz to true
+                    end try
+                    set out to out & i & "{f}" & wid & "{f}" & t & "{f}" & ct & "{f}" & tt & "{f}" & bz & "{r}"
                 end try
             end repeat
         end try
@@ -287,12 +295,13 @@ end tell"#,
         .filter_map(|record| {
             let f: Vec<&str> = record.split(FIELD).collect();
             match f.as_slice() {
-                [w, id, t, title, tty] => Some(Tab {
+                [w, id, t, title, tty, busy] => Some(Tab {
                     window: w.trim().parse::<u32>().ok()?.saturating_sub(1),
                     window_id: id.trim().parse().ok()?,
                     tab: t.trim().parse::<u32>().ok()?.saturating_sub(1),
                     title: title.to_string(),
                     tty: tty.trim().to_string(),
+                    busy: busy.trim() != "false",
                 }),
                 _ => None,
             }
@@ -301,8 +310,12 @@ end tell"#,
 }
 
 /// The tab whose title, minus its status marker, is `name`.
+/// The tab titled after the session, one whose program still runs first: a tab whose program ended
+/// keeps its title.
 fn find_tab(name: &str) -> Result<Option<Tab>> {
-    Ok(tabs()?.into_iter().find(|t| tab_is(&t.title, name)))
+    let mut found: Vec<Tab> = tabs()?.into_iter().filter(|t| tab_is(&t.title, name)).collect();
+    found.sort_by_key(|t| !t.busy);
+    Ok(found.into_iter().next())
 }
 
 // ------------------------------------------------------------- opening a tab
@@ -440,8 +453,9 @@ impl Signals {
 
     /// Every Terminal tab: (window number, tab position, title). Tabs of one window share the
     /// number; numbers follow the windows' order on screen at this moment.
+    /// Tabs whose program ended are left out: their title no longer stands for a session.
     pub fn tab_layout(&self) -> Vec<(u32, u32, String)> {
-        tabs().unwrap_or_default().into_iter().map(|t| (t.window, t.tab, t.title)).collect()
+        tabs().unwrap_or_default().into_iter().filter(|t| t.busy).map(|t| (t.window, t.tab, t.title)).collect()
     }
 
     /// Always false: one application cannot make another's Dock icon jump, so the shared code

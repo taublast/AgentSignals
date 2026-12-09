@@ -178,6 +178,8 @@ pub struct Codex {
     threads: HashMap<String, (PathBuf, u64, bool, String)>,
     /// The folder of each rollout looked at for an unnamed thread.
     folders: HashMap<PathBuf, String>,
+    /// The newest rollout and the index's length at the last `news()`.
+    seen: (Option<PathBuf>, u64),
 }
 
 impl Codex {
@@ -249,6 +251,15 @@ impl Codex {
         }
         self.threads.retain(|id, _| out.iter().any(|s| &s.id == id));
         out
+    }
+
+    /// A thread started or got its name since the last call: its tab title is worth reading now, not
+    /// at the next timed read (Codex names a thread about 3 s after its first message).
+    pub fn news(&mut self) -> bool {
+        let now = (recent_rollouts().into_iter().next(), std::fs::metadata(index_path()).map_or(0, |m| m.len()));
+        let changed = now != self.seen;
+        self.seen = now;
+        changed
     }
 
     /// Threads of the two newest days that have no name yet (id, folder), newest first.

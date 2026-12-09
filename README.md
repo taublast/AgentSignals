@@ -10,12 +10,13 @@ through tabs to find out.
 
 - **See every session at a glance**: yellow is waiting for you, green is working, blue asked you something, red has just
   finished, gray is free.
+- **Closed sessions come back**: closed a tab by mistake or rebooted? Each closed session stays in
+  the list, and one click reopens it in its terminal, with its conversation, folder and permission
+  mode. After a reboot, one click reopens them all.
 - **Know when one finishes**: right-click a session and turn on what you want: a spoken
   "api-server finished", a sound, a notification, a flashing taskbar or Dock icon.
 - **Jump to it**: click a session to bring its terminal tab to the front, or its VS Code window
   for a session in VS Code's Claude Code panel.
-- **Get them back after a reboot**: one click reopens every session that was open, with its
-  conversation, in its terminal.
 - **Codex too**: OpenAI Codex CLI sessions in Windows Terminal or Terminal.app get rows of their own,
   marked with a prompt badge (Claude Code sessions with an orange asterisk). Working, waiting for
   you and finished show the same way, with the same signals; a closed one reopens with `codex resume`.

@@ -141,7 +141,7 @@ fn run(shared: Shared, rx: Receiver<Cmd>, tx: Sender<Cmd>) {
             let working = codex_live.iter().any(|s| s.status != "idle");
             // A little early: the poll that comes on time must not find it a few ms too soon.
             let every = (if working { CODEX_POLL } else { POLL }).saturating_sub(Duration::from_millis(100));
-            if codex_at.is_none_or(|t| t.elapsed() >= every) {
+            if codex.news() || codex_at.is_none_or(|t| t.elapsed() >= every) {
                 tab_titles = signals.tab_layout().into_iter().map(|(_, _, title)| title).collect();
                 codex_live = codex.sessions(&tab_titles);
                 codex_at = Some(Instant::now());
