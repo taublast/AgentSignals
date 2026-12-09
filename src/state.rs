@@ -33,6 +33,8 @@ pub struct Session {
     /// A background job (kind `bg`) no terminal tab shows any more: nothing to bring forward, it
     /// can only be stopped.
     pub background: bool,
+    /// An OpenAI Codex CLI session in a terminal tab (`id` is its thread id), not a Claude Code one.
+    pub codex: bool,
     /// The conversation's own id when it moved to a background job (the job's session id): its
     /// transcript holds what the conversation does now. Empty: `id`.
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -387,6 +389,8 @@ fn settings_path() -> PathBuf {
 /// A terminal tab title is `<marker> <session name>` (`✳ idle`, `◐ busy`...).
 pub fn tab_is(title: &str, name: &str) -> bool {
     let title = title.trim_start_matches(|c: char| !c.is_alphanumeric()).trim();
+    // Codex puts "[ ! ] Action Required | " before its title while it waits for the user.
+    let title = title.strip_prefix(CODEX_ACTION).map_or(title, |t| t.trim_start_matches([' ', '|']));
     // Claude Code numbers a tab whose name another live session already has: "api-server (2)".
     let unnumbered = title
         .strip_suffix(')')
@@ -395,6 +399,10 @@ pub fn tab_is(title: &str, name: &str) -> bool {
         .map(|(t, _)| t);
     title.eq_ignore_ascii_case(name) || unnumbered.is_some_and(|t| t.eq_ignore_ascii_case(name))
 }
+
+/// What Codex's tab title says (after its "[ ! ] " marker) while Codex waits for the user. Codex
+/// writes it in English whatever the language.
+pub const CODEX_ACTION: &str = "Action Required";
 
 /// A VS Code window title (`file - folder - Visual Studio Code`, `folder (Workspace) - ...`) shows
 /// the folder `cwd` is in.
@@ -566,7 +574,7 @@ mod tests {
     use super::*;
 
     fn s(pid: u32, status: &str, since_ms: u64) -> Session {
-        Session { pid, id: String::new(), name: format!("s{pid}"), named: true, interactive: true, vscode: false, background: false, conversation: String::new(), title: String::new(), remote: String::new(), status: status.into(), waiting_for: String::new(), cwd: String::new(), since_ms }
+        Session { pid, id: String::new(), name: format!("s{pid}"), named: true, interactive: true, vscode: false, background: false, codex: false, conversation: String::new(), title: String::new(), remote: String::new(), status: status.into(), waiting_for: String::new(), cwd: String::new(), since_ms }
     }
 
     fn map(list: &[Session]) -> HashMap<u32, Session> {
@@ -583,6 +591,9 @@ mod tests {
         assert!(tab_is("✳ Fix (old) bug (12)", "Fix (old) bug"));
         assert!(!tab_is("✳ app-claude (x)", "app-claude"));
         assert!(tab_is("✳ app-claude (x)", "app-claude (x)"));
+        assert!(tab_is("⠋ Fix login | shop", "Fix login | shop"));
+        assert!(tab_is("[ ! ] Action Required | Fix login | shop", "Fix login | shop"));
+        assert!(tab_is("[ . ] Action Required | Fix login | shop", "Fix login | shop"));
     }
 
     #[test]

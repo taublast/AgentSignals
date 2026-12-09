@@ -2,6 +2,7 @@
 //! (sound, voice, toast, flash) that agents set up through a local HTTP API.
 
 mod answers;
+mod codex;
 mod http;
 mod i18n;
 mod icons;
@@ -1499,7 +1500,7 @@ fn menu_panel() -> Build<SkiaShape> {
                             cx.set_clipboard(m.name);
                         }
                     }),
-                    menu_item("💬", tr("Answers"), open_answers),
+                    menu_item("💬", tr("Answers"), open_answers).observe(|me, app: &App| me.set_is_visible(!menu_is_codex(app))),
                     signal_item(Signal::Say),
                     signal_item(Signal::Sound),
                     signal_item(Signal::Toast),
@@ -1508,7 +1509,7 @@ fn menu_panel() -> Build<SkiaShape> {
                     // A terminal tab only: the session restarts there in the new mode.
                     menu_item("🔐", tr("Permission mode"), show_modes).observe(|me, app: &App| {
                         let elsewhere = app.menu.as_ref().is_some_and(|m| app.sessions.iter().any(|s| (s.vscode || s.background) && s.name == m.name));
-                        me.set_is_visible(!elsewhere);
+                        me.set_is_visible(!elsewhere && !menu_is_codex(app));
                     }),
                     // A terminal tab only: a VS Code panel is closed in VS Code, a background job is
                     // stopped instead.
@@ -1538,13 +1539,13 @@ fn menu_panel() -> Build<SkiaShape> {
                             cx.set_clipboard(m.name);
                         }
                     }),
-                    menu_item("💬", tr("Answers"), open_answers),
+                    menu_item("💬", tr("Answers"), open_answers).observe(|me, app: &App| me.set_is_visible(!menu_is_codex(app))),
                     menu_item("🔄", tr("Reopen"), |app, _cx| {
                         if let Some(id) = app.menu.take().and_then(|m| m.closed) {
                             let _ = app.tx.send(Cmd::ReopenOne(id));
                         }
                     }),
-                    menu_item("🔐", tr("Permission mode"), show_modes),
+                    menu_item("🔐", tr("Permission mode"), show_modes).observe(|me, app: &App| me.set_is_visible(!menu_is_codex(app))),
                     menu_item("🎨", tr("Tint"), open_palette),
                     menu_item("🗑", tr("Remove"), |app, _cx| {
                         if let Some(id) = app.menu.take().and_then(|m| m.closed) {
@@ -1751,7 +1752,8 @@ fn session_row(pid: u32, name: String) -> Build<SkiaShape> {
             } else {
                 String::new()
             };
-            me.set_accessibility_label(format!("{}, {status}{place}", s.name));
+            let agent = if s.codex { ", Codex" } else { "" };
+            me.set_accessibility_label(format!("{}{agent}, {status}{place}", s.name));
             let hint = if s.vscode {
                 tr("Brings its VS Code window to the front")
             } else if s.background {
@@ -1798,6 +1800,8 @@ fn session_row(pid: u32, name: String) -> Build<SkiaShape> {
                 }),
             SkiaStack::new().margin((22, 0, 84, 0)).spacing(2).children((
                 SkiaRow::new().spacing(6).children((
+                    agent_mark(false).observe(move |me, app: &App| me.set_is_visible(app.session(pid).is_some_and(|s| !s.codex))),
+                    agent_mark(true).observe(move |me, app: &App| me.set_is_visible(app.session(pid).is_some_and(|s| s.codex))),
                     label(&name, 15).text_color(hex(pal().text)).vertical_options(LayoutOptions::Center).observe(move |me, app: &App| {
                         let icons = state::rule_icons(&app.rules, &name);
                         me.set_text(if icons.is_empty() { name.clone() } else { format!("{name}  {icons}") });
@@ -1820,7 +1824,8 @@ fn session_row(pid: u32, name: String) -> Build<SkiaShape> {
                         note.to_string()
                     } else if !s.waiting_for.is_empty() {
                         s.waiting_for.clone()
-                    } else if !s.title.is_empty() {
+                    } else if !s.title.is_empty() && !s.codex {
+                        // A Codex session's title is its name and project: the folder says more.
                         s.title.clone()
                     } else {
                         s.cwd.clone()
@@ -1852,9 +1857,17 @@ fn session_row(pid: u32, name: String) -> Build<SkiaShape> {
         ))
 }
 
+/// Which program a row's session runs in: Claude Code (an asterisk in Claude's orange) or Codex (a
+/// terminal prompt).
+fn agent_mark(codex: bool) -> Build<SkiaSvg> {
+    let (svg, color) = if codex { (icons::TERMINAL, pal().text) } else { (icons::ASTERISK, 0xD97757) };
+    SkiaSvg::from_string(svg).width_request(13).height_request(13).vertical_options(LayoutOptions::Center).tint_color(hex(color))
+}
+
 /// A terminal session that is not running: gray, a click reopens it in a terminal tab.
 fn closed_row(id: String, name: String) -> Build<SkiaShape> {
     let (reopen, menu, folder, tint, filter_id) = (id.clone(), id.clone(), id.clone(), name.clone(), id.clone());
+    let (agent_id, codex_id) = (id.clone(), id.clone());
     let key = format!("c{id}");
     let color = move |app: &App| row_color(app.tint(&tint), false, app.hovered.as_deref() == Some(key.as_str()));
     let (shade, hover_key) = (color.clone(), format!("c{id}"));
@@ -1892,7 +1905,11 @@ fn closed_row(id: String, name: String) -> Build<SkiaShape> {
         .children((
             SkiaShape::new().corner_radius(5).width_request(10).height_request(10).vertical_options(LayoutOptions::Center).background_color(hex(pal().muted)),
             SkiaStack::new().margin((22, 0, 84, 0)).spacing(2).children((
-                label(&name, 15).text_color(hex(pal().text_soft)),
+                SkiaRow::new().spacing(6).children((
+                    agent_mark(false).observe(move |me, app: &App| me.set_is_visible(app.inactive(&agent_id).is_some_and(|s| !s.codex))),
+                    agent_mark(true).observe(move |me, app: &App| me.set_is_visible(app.inactive(&codex_id).is_some_and(|s| s.codex))),
+                    label(&name, 15).text_color(hex(pal().text_soft)).vertical_options(LayoutOptions::Center),
+                )),
                 label("", 12).text_color(hex(pal().muted)).max_lines(2).observe(move |me, app: &App| {
                     let cwd = app.inactive(&folder).map_or("", |s| s.cwd.as_str());
                     me.set_is_visible(!cwd.is_empty());
@@ -1969,6 +1986,15 @@ fn show_notice(app: &App, cx: &mut Cx, notice: &state::Notice) {
             .accessibility_label(text.clone()),
     ));
     cx.show_toast_content(app.shell, toast, 3500.0);
+}
+
+/// The menu is a Codex session's: Codex has no permission modes like Claude Code's, and its
+/// answers are not read yet.
+fn menu_is_codex(app: &App) -> bool {
+    app.menu.as_ref().is_some_and(|m| match &m.closed {
+        Some(id) => app.inactive(id).is_some_and(|s| s.codex),
+        None => app.sessions.iter().any(|s| s.codex && s.name == m.name),
+    })
 }
 
 /// The open menu belongs to a background job.

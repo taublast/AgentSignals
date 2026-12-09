@@ -155,6 +155,13 @@ pub fn claude_dirs() -> Vec<PathBuf> {
     vec![home_dir().join(".local").join("bin"), PathBuf::from("/opt/homebrew/bin"), PathBuf::from("/usr/local/bin")]
 }
 
+pub const CODEX_PROGRAMS: &[&str] = &["codex"];
+
+/// Homebrew and npm put Codex where they put Claude Code.
+pub fn codex_dirs() -> Vec<PathBuf> {
+    claude_dirs()
+}
+
 // ---------------------------------------------------------------- AppleScript
 
 /// How long a script is given to answer. The worker thread asks for the tab layout on its way

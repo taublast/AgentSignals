@@ -29,6 +29,7 @@
 //!   `cwd` running `command` (the program, then its arguments) with the `CLAUDE*` variables of
 //!   this process removed (`restore::without_claude_markers`); `group` names the terminal window
 //!   to collect tabs in, `None` = the window used last.
+//! - Codex: `CODEX_PROGRAMS`, `codex_dirs()`, the same for OpenAI's Codex CLI.
 
 #[cfg(windows)]
 mod windows;

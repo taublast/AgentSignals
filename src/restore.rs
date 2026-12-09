@@ -25,6 +25,9 @@ pub struct Saved {
     /// Its terminal window (tabs of one window share the number) and tab position.
     pub window: u32,
     pub tab: u32,
+    /// An OpenAI Codex thread (`codex resume <id>`), not a Claude Code session.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub codex: bool,
     /// Epoch ms it closed while the app was running; 0 = open when the app last saw it, also when
     /// a reboot closed it.
     #[serde(default)]
@@ -65,7 +68,7 @@ impl Memory {
         let mut file: File = std::fs::read(path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         // A session without a conversation (closed before its first message) cannot be resumed;
         // the running ones come back with the first poll.
-        file.sessions.retain(|s| transcript(&s.id).is_some());
+        file.sessions.retain(|s| conversation(s).is_some());
         Memory { saved: file.sessions, reopen_home_in: file.reopen_home_in, seen: HashSet::new(), gone: HashMap::new(), reopening: HashMap::new() }
     }
 
@@ -112,10 +115,11 @@ impl Memory {
                     }
                 }
                 None => {
-                    let (cwd, mode) = launch_info(&s.id).unwrap_or_else(|| (s.cwd.clone(), String::new()));
+                    let info = if s.codex { None } else { launch_info(&s.id) };
+                    let (cwd, mode) = info.unwrap_or_else(|| (s.cwd.clone(), String::new()));
                     let (window, tab) = place.unwrap_or((u32::MAX, u32::MAX));
                     let name = if s.named { s.name.clone() } else { String::new() };
-                    self.saved.push(Saved { id: s.id.clone(), name, label, cwd, mode, window, tab, closed_at: 0 });
+                    self.saved.push(Saved { id: s.id.clone(), name, label, cwd, mode, window, tab, codex: s.codex, closed_at: 0 });
                 }
             }
         }
@@ -147,7 +151,7 @@ impl Memory {
             }
         }
         // A session closed before its first message has no conversation to resume.
-        self.saved.retain(|s| s.closed_at == 0 || transcript(&s.id).is_some());
+        self.saved.retain(|s| s.closed_at == 0 || conversation(s).is_some());
         self.save();
     }
 
@@ -174,7 +178,7 @@ impl Memory {
 /// written last stays (an older conversation under the same name is not reopened or listed beside
 /// it). Sessions without a name of their own all stay.
 fn newest_per_name(list: Vec<Saved>) -> Vec<Saved> {
-    let written = |s: &Saved| transcript(&s.id).and_then(|p| p.metadata().ok()).and_then(|m| m.modified().ok());
+    let written = |s: &Saved| conversation(s).and_then(|p| p.metadata().ok()).and_then(|m| m.modified().ok());
     let mut keep: Vec<Saved> = Vec::new();
     for s in list {
         if s.name.is_empty() {
@@ -196,6 +200,11 @@ pub(crate) fn transcript(id: &str) -> Option<PathBuf> {
     std::fs::read_dir(projects).ok()?.flatten().map(|d| d.path().join(format!("{id}.jsonl"))).find(|p| p.is_file())
 }
 
+/// What a remembered session's conversation is kept in: Claude Code's transcript or Codex's rollout.
+fn conversation(s: &Saved) -> Option<PathBuf> {
+    if s.codex { crate::codex::rollout(&s.id) } else { transcript(&s.id) }
+}
+
 /// The folder a session was started in (its first `cwd`) and its last permission mode.
 fn launch_info(id: &str) -> Option<(String, String)> {
     let path = transcript(id)?;
@@ -208,6 +217,15 @@ fn launch_info(id: &str) -> Option<(String, String)> {
 /// The permission mode of a conversation's last prompt, read from the end of its transcript back,
 /// however far: tool output can fill megabytes after it.
 fn last_mode(path: &std::path::Path) -> Option<String> {
+    last_line(path, |l| {
+        l.contains("\"permissionMode\"").then_some(())?;
+        serde_json::from_str::<Value>(l).ok()?.get("permissionMode")?.as_str().map(str::to_string)
+    })
+}
+
+/// The last line of a JSON lines file `pick` gives a value for, read from the end back in 1 MB
+/// chunks, however far.
+pub(crate) fn last_line<T>(path: &std::path::Path, pick: impl Fn(&str) -> Option<T>) -> Option<T> {
     const CHUNK: u64 = 1024 * 1024;
     let mut file = std::fs::File::open(path).ok()?;
     let mut end = file.metadata().ok()?.len();
@@ -221,11 +239,7 @@ fn last_mode(path: &std::path::Path) -> Option<String> {
         buf.extend_from_slice(&carry);
         // Unless this is the file's start, the first line is partial: kept for the next chunk.
         let cut = if start == 0 { 0 } else { buf.iter().position(|&b| b == b'\n').map_or(buf.len(), |i| i + 1) };
-        let found = String::from_utf8_lossy(&buf[cut..])
-            .lines()
-            .rev()
-            .filter(|l| l.contains("\"permissionMode\""))
-            .find_map(|l| serde_json::from_str::<Value>(l).ok()?.get("permissionMode")?.as_str().map(str::to_string));
+        let found = String::from_utf8_lossy(&buf[cut..]).lines().rev().find_map(&pick);
         if found.is_some() {
             return found;
         }
@@ -267,6 +281,12 @@ fn find_claude(dirs: impl IntoIterator<Item = PathBuf>, names: &[&str]) -> Optio
 fn claude() -> Option<PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     find_claude(std::env::split_paths(&path).chain(platform::claude_dirs()), platform::CLAUDE_PROGRAMS)
+}
+
+/// Codex on this machine, found the same way.
+fn codex() -> Option<PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    find_claude(std::env::split_paths(&path).chain(platform::codex_dirs()), platform::CODEX_PROGRAMS)
 }
 
 /// The command that reopens one session: Claude Code (`claude`, its path) with its conversation,
@@ -331,6 +351,11 @@ pub fn reopen_one(mut s: Saved, home_in: &str, mode: Option<String>) -> Result<(
 /// Opens the session's tab, in `mode`, else in the mode it ran in at the end (not the one it was
 /// first seen with).
 fn open_tab(s: &Saved, group: Option<&str>, mode: Option<String>) -> Result<(), String> {
+    if s.codex {
+        // Codex keeps the thread's name and its own settings.
+        let codex = codex().ok_or("Codex (codex) not found")?;
+        return platform::open_session(&s.cwd, &[codex.to_string_lossy().into_owned(), "resume".into(), s.id.clone()], group);
+    }
     let claude = claude().ok_or("Claude Code (claude) not found")?;
     let mut s = s.clone();
     if let Some(mode) = mode.or_else(|| transcript(&s.id).and_then(|p| last_mode(&p))) {
@@ -424,7 +449,7 @@ mod tests {
             gone: HashMap::new(),
             reopening: HashMap::new(),
         };
-        let live = [Session { pid: 1, id: "live".into(), name: "live".into(), named: true, interactive: true, vscode: false, background: false, conversation: String::new(), title: String::new(), remote: String::new(), status: "idle".into(), waiting_for: String::new(), cwd: String::new(), since_ms: 0 }];
+        let live = [Session { pid: 1, id: "live".into(), name: "live".into(), named: true, interactive: true, vscode: false, background: false, codex: false, conversation: String::new(), title: String::new(), remote: String::new(), status: "idle".into(), waiting_for: String::new(), cwd: String::new(), since_ms: 0 }];
         // Open when the app last saw it (a reboot closed it) first, then the last closed.
         let ids: Vec<String> = memory.inactive(&live).into_iter().map(|s| s.id).collect();
         assert_eq!(ids, ["b", "c", "a"]);

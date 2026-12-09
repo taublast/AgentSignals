@@ -14,13 +14,14 @@ use windows::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_DWO
 use windows::Win32::System::Threading::{GetCurrentProcessId, GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, TerminateProcess};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationInvokePattern, IUIAutomationSelectionItemPattern, IUIAutomationTextPattern, TreeScope_Descendants,
-    UIA_InvokePatternId, UIA_SelectionItemPatternId, UIA_TabItemControlTypeId, UIA_TextPatternId,
+    UIA_ControlTypePropertyId, UIA_InvokePatternId, UIA_SelectionItemPatternId, UIA_TabItemControlTypeId, UIA_TextPatternId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FLASHW_ALL, FLASHW_TIMERNOFG, FLASHWINFO, FlashWindowEx, GetClassNameW, GetWindowTextW,
     GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, IsWindowVisible, MB_ICONERROR, MB_OK, MessageBoxW, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE,
     GWL_STYLE, GetWindowLongPtrW, SWP_FRAMECHANGED, SWP_NOZORDER, SetWindowLongPtrW, WS_MAXIMIZEBOX, SWP_NOSIZE, SetForegroundWindow, SetWindowPos, ShowWindow,
 };
+use windows::Win32::System::Variant::VARIANT;
 use windows::core::{BOOL, HSTRING, w};
 
 type Result<T> = std::result::Result<T, String>;
@@ -53,6 +54,13 @@ pub fn sound_dirs() -> Vec<PathBuf> {
 /// The native installer's folder and npm's.
 pub fn claude_dirs() -> Vec<PathBuf> {
     vec![home_dir().join(".local").join("bin"), env_dir("APPDATA").join("npm")]
+}
+
+pub const CODEX_PROGRAMS: &[&str] = &["codex.exe", "codex.cmd", "codex.bat"];
+
+/// Where Codex's installer and npm put it.
+pub fn codex_dirs() -> Vec<PathBuf> {
+    vec![env_dir("LOCALAPPDATA").join("Programs").join("OpenAI").join("Codex").join("bin"), env_dir("APPDATA").join("npm")]
 }
 
 /// Windows Terminal's arguments for a new tab in `window` and `cwd` running `command`. `;`
@@ -293,17 +301,14 @@ impl Signals {
         let mut out = Vec::new();
         let Some(uia) = self.uia.as_ref() else { return out };
         unsafe {
-            let Ok(any) = uia.CreateTrueCondition() else { return out };
+            // Only the tab items: a window's whole tree holds every pane's text as well.
+            let Ok(tabs) = uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(UIA_TabItemControlTypeId.0)) else { return out };
             for (window, hwnd) in windows_of_class(TERMINAL_CLASS).into_iter().enumerate() {
-                let Ok(all) = uia.ElementFromHandle(hwnd).and_then(|e| e.FindAll(TreeScope_Descendants, &any)) else { continue };
-                let mut tab = 0;
+                let Ok(all) = uia.ElementFromHandle(hwnd).and_then(|e| e.FindAll(TreeScope_Descendants, &tabs)) else { continue };
                 for i in 0..all.Length().unwrap_or(0) {
                     let Ok(el) = all.GetElement(i) else { continue };
-                    if el.CurrentControlType().ok() == Some(UIA_TabItemControlTypeId) {
-                        if let Ok(title) = el.CurrentName() {
-                            out.push((window as u32, tab, title.to_string()));
-                        }
-                        tab += 1;
+                    if let Ok(title) = el.CurrentName() {
+                        out.push((window as u32, i as u32, title.to_string()));
                     }
                 }
             }

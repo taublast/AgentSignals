@@ -1,4 +1,4 @@
-//! The worker thread: polls Claude Code's session files, turns status changes into events,
+//! The worker thread: polls Claude Code's session files and Codex's tabs, turns status changes into events,
 //! fires the rules and runs every signal. It never waits on the UI, so signals work while the
 //! window is minimized.
 
@@ -50,6 +50,8 @@ const LAYOUT_EVERY: Duration = Duration::from_secs(300);
 const POLL: Duration = Duration::from_secs(5);
 /// Without a watcher (the system refused one), the files are looked at this often instead.
 const POLL_UNWATCHED: Duration = Duration::from_millis(500);
+/// While a Codex session works or waits, the tab titles are read this often.
+const CODEX_POLL: Duration = Duration::from_secs(1);
 /// A burst of writes (a session streaming its answer) is looked at once, this long after it began.
 const SETTLE: Duration = Duration::from_millis(400);
 
@@ -101,6 +103,10 @@ fn run(shared: Shared, rx: Receiver<Cmd>, tx: Sender<Cmd>) {
     // The terminal tabs' titles at the last layout read.
     let mut tab_titles: Vec<String> = Vec::new();
     let mut turns = crate::turn::Turns::default();
+    let mut codex = crate::codex::Codex::default();
+    // The Codex sessions at the last read of the tab titles, and when.
+    let mut codex_live: Vec<Session> = Vec::new();
+    let mut codex_at: Option<Instant> = None;
     // Kept for the worker's life: dropping it stops the watching.
     let watcher = watch(tx.clone());
     let every = if watcher.is_some() { POLL } else { POLL_UNWATCHED };
@@ -124,6 +130,21 @@ fn run(shared: Shared, rx: Receiver<Cmd>, tx: Sender<Cmd>) {
         next_poll = Instant::now() + every;
         let now = state::now_ms();
         let mut new = poll(&dir, &mut files, |id| crate::restore::transcript(id).is_some());
+        // Codex writes no file per running session: its terminal tabs' titles tell which threads run.
+        // ponytail: Windows only so far; macOS reads Terminal's titles through Apple Events.
+        // Read at most once a second while one works, else every `POLL`: not on every look a Claude
+        // Code status change asks for (reading the titles costs ~20 ms of UI Automation).
+        if cfg!(windows) && crate::codex::used() {
+            let working = codex_live.iter().any(|s| s.status != "idle");
+            // A little early: the poll that comes on time must not find it a few ms too soon.
+            let every = (if working { CODEX_POLL } else { POLL }).saturating_sub(Duration::from_millis(100));
+            if codex_at.is_none_or(|t| t.elapsed() >= every) {
+                tab_titles = signals.tab_layout().into_iter().map(|(_, _, title)| title).collect();
+                codex_live = codex.sessions(&tab_titles);
+                codex_at = Some(Instant::now());
+            }
+            new.extend(codex_live.iter().map(|s| (s.pid, s.clone())));
+        }
         // A job a terminal tab shows (a `claude` attached to it, which writes no session file of
         // its own) is that tab's session, not one running without a window.
         for s in new.values_mut().filter(|s| s.background) {
@@ -146,6 +167,10 @@ fn run(shared: Shared, rx: Receiver<Cmd>, tx: Sender<Cmd>) {
         let events = if first { Vec::new() } else { state::diff(&live, &new, now) };
         let changed = new != live;
         live = new;
+        // Codex says only in its tab title that it waits for the user, which happens during a turn.
+        if live.values().any(|s| s.codex && s.status != "idle") {
+            next_poll = next_poll.min(Instant::now() + CODEX_POLL);
+        }
         if changed || !events.is_empty() {
             let mut st = shared.lock().unwrap();
             let mut sessions: Vec<Session> = live.values().cloned().collect();
@@ -669,6 +694,7 @@ fn session_of(v: &Value, pid: u32, background: bool) -> Session {
         interactive: matches!(text("kind").as_str(), "interactive" | "") && matches!(text("entrypoint").as_str(), "cli" | ""),
         vscode: text("entrypoint") == "claude-vscode",
         background,
+        codex: false,
         conversation: String::new(),
         title,
         remote: text("bridgeSessionId"),
