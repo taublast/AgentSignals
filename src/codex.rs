@@ -34,7 +34,8 @@ const TITLE_NAME_CHARS: usize = 48;
 /// A terminal tab title as Codex writes it.
 #[derive(Debug, PartialEq)]
 pub struct Tab {
-    /// The thread name as shown (cut to 48 characters).
+    /// The thread name as shown (cut to 48 characters); empty while Codex has not named the thread,
+    /// when the title is the project alone.
     pub name: String,
     /// The title without its status marks: what `state::tab_is` finds the tab by.
     pub title: String,
@@ -42,20 +43,64 @@ pub struct Tab {
     pub waiting: bool,
 }
 
-/// Reads a tab title as Codex's. None without a project part: an unnamed thread's title is the
-/// project alone, which says nothing about which thread it is.
+/// Reads a tab title as Codex's: `<name> | <project>`, or the project alone for a thread Codex has
+/// not named yet. A title starting with another program's mark (Claude Code's ✳) is not Codex's.
 pub fn read_title(title: &str) -> Option<Tab> {
     let t = title.trim();
     // "● " first while the microphone listens.
-    let busy = t.trim_start_matches(['●', ' ']).starts_with(SPINNER);
+    let marked = t.trim_start_matches(['●', ' ']);
+    let busy = marked.starts_with(SPINNER);
     let rest = t.trim_start_matches(|c: char| !c.is_alphanumeric());
     let (waiting, rest) = match rest.strip_prefix(CODEX_ACTION) {
         Some(r) => (true, r.trim_start_matches([' ', '|'])),
         None => (false, rest),
     };
-    let (name, project) = rest.rsplit_once(" | ")?;
-    let (name, project) = (name.trim(), project.trim());
-    (!name.is_empty() && !project.is_empty()).then(|| Tab { name: name.into(), title: format!("{name} | {project}"), busy, waiting })
+    match rest.rsplit_once(" | ") {
+        Some((name, project)) => {
+            let (name, project) = (name.trim(), project.trim());
+            (!name.is_empty() && !project.is_empty()).then(|| Tab { name: name.into(), title: format!("{name} | {project}"), busy, waiting })
+        }
+        None => {
+            let codex_start = busy || waiting || marked.starts_with(|c: char| c.is_alphanumeric());
+            let project = rest.trim();
+            (codex_start && !project.is_empty()).then(|| Tab { name: String::new(), title: project.into(), busy, waiting })
+        }
+    }
+}
+
+/// A project as Codex's title shows it (cut to 24 characters) is one of the folders of `cwd`: Codex
+/// shows the repository's folder, else the working folder.
+fn project_is(shown: &str, cwd: &str) -> bool {
+    const PROJECT_CHARS: usize = 24;
+    let head = shown.strip_suffix("...").filter(|_| shown.chars().count() == PROJECT_CHARS);
+    cwd.split(['/', '\\']).filter(|p| !p.is_empty()).any(|part| head.map_or(part == shown, |h| part.starts_with(h)))
+}
+
+/// The rollouts of the two newest days, newest first: where a thread Codex has not named yet is.
+fn recent_rollouts() -> Vec<PathBuf> {
+    let newest = |dir: &Path, n: usize| -> Vec<PathBuf> {
+        let mut all: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+        all.sort();
+        all.into_iter().rev().take(n).collect()
+    };
+    let mut days = Vec::new();
+    for year in newest(&home().join("sessions"), 2) {
+        for month in newest(&year, 2) {
+            days.extend(newest(&month, 2));
+        }
+    }
+    days.sort();
+    let mut files: Vec<PathBuf> = days
+        .iter()
+        .rev()
+        .take(2)
+        .flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()))
+        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("rollout-") && n.ends_with(".jsonl")))
+        .collect();
+    // rollout-<local time>-<id>: the name sorts by when the thread started.
+    files.sort();
+    files.reverse();
+    files
 }
 
 /// A thread name as its tab title shows it: whitespace collapsed, cut to 48 characters.
@@ -131,6 +176,8 @@ pub struct Codex {
     names: Vec<(String, String)>,
     /// Per thread: its rollout, its length when read, a turn runs, its folder.
     threads: HashMap<String, (PathBuf, u64, bool, String)>,
+    /// The folder of each rollout looked at for an unnamed thread.
+    folders: HashMap<PathBuf, String>,
 }
 
 impl Codex {
@@ -158,9 +205,19 @@ impl Codex {
         }
         self.read_index();
         let mut out: Vec<Session> = Vec::new();
+        // Threads Codex has not named yet (id, folder), newest first; read when a title asks for them.
+        let mut unnamed: Option<Vec<(String, String)>> = None;
         for tab in tabs {
-            // Two threads under one name: the one named last.
-            let Some((id, name)) = self.names.iter().rev().find(|(_, n)| shown(n) == tab.name).cloned() else { continue };
+            let found = if tab.name.is_empty() {
+                // The newest unnamed thread working in that project, under the project's name.
+                let list = unnamed.get_or_insert_with(|| self.unnamed());
+                let at = list.iter().position(|(id, cwd)| !out.iter().any(|s| &s.id == id) && project_is(&tab.title, cwd));
+                at.map(|i| (list.remove(i).0, tab.title.clone()))
+            } else {
+                // Two threads under one name: the one named last.
+                self.names.iter().rev().find(|(_, n)| shown(n) == tab.name).cloned()
+            };
+            let Some((id, name)) = found else { continue };
             if out.iter().any(|s| s.id == id) {
                 continue;
             }
@@ -192,6 +249,23 @@ impl Codex {
         }
         self.threads.retain(|id, _| out.iter().any(|s| &s.id == id));
         out
+    }
+
+    /// Threads of the two newest days that have no name yet (id, folder), newest first.
+    fn unnamed(&mut self) -> Vec<(String, String)> {
+        let mut list = Vec::new();
+        for path in recent_rollouts() {
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { continue };
+            let Some(id) = stem.len().checked_sub(36).map(|at| stem[at..].to_string()) else { continue };
+            if self.names.iter().any(|(i, _)| *i == id) {
+                continue;
+            }
+            let folder = self.folders.entry(path.clone()).or_insert_with(|| cwd(&path).unwrap_or_default()).clone();
+            if !folder.is_empty() {
+                list.push((id, folder));
+            }
+        }
+        list
     }
 
     /// Between two reads of the tab titles: whether a turn runs, from the rollouts. Waiting stays as
@@ -232,8 +306,20 @@ mod tests {
         assert_eq!(read_title("● ⠴ Fix it | Agents"), tab("Fix it", true, false));
         assert_eq!(read_title("[ ! ] Action Required | Fix it | Agents"), tab("Fix it", false, true));
         assert_eq!(read_title("[ . ] Action Required | Fix it | Agents"), tab("Fix it", false, true));
-        assert_eq!(read_title("Agents"), None);
+        let unnamed = |busy, waiting| Some(Tab { name: String::new(), title: "Agents".into(), busy, waiting });
+        assert_eq!(read_title("Agents"), unnamed(false, false));
+        assert_eq!(read_title("⠙ Agents"), unnamed(true, false));
+        assert_eq!(read_title("[ ! ] Action Required | Agents"), unnamed(false, true));
         assert_eq!(read_title("✳ api-server"), None);
+        assert_eq!(read_title("◑ api-server"), None);
+    }
+
+    #[test]
+    fn projects() {
+        assert!(project_is("Agents", r"C:\Users\me\Agents"));
+        assert!(project_is("AgentSignals", "/Users/me/AgentSignals/src"));
+        assert!(!project_is("Agent", "/Users/me/Agents"));
+        assert!(project_is("a-very-long-project-n...", "/Users/me/a-very-long-project-name-here"));
     }
 
     #[test]
