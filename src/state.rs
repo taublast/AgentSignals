@@ -546,8 +546,9 @@ pub fn sort_sessions(list: &mut [Session]) {
             "question" => 2,
             _ => 3,
         };
-        let idle_since = if s.status == "idle" { s.since_ms } else { 0 };
-        (rank, std::cmp::Reverse(idle_since), s.name.to_lowercase())
+        // Within a status, the newest change on top: the question asked last, the session that
+        // started working or waiting last, the one that finished last.
+        (rank, std::cmp::Reverse(s.since_ms), s.name.to_lowercase())
     });
 }
 
@@ -636,10 +637,11 @@ mod tests {
 
     #[test]
     fn order() {
-        let mut list = vec![s(1, "idle", 10), s(2, "busy", 0), s(3, "idle", 30), s(4, "waiting", 0), s(5, "other", 20), s(6, "idle", 30), s(7, "question", 0)];
+        let mut list = vec![s(1, "idle", 10), s(2, "busy", 5), s(3, "idle", 30), s(4, "waiting", 0), s(5, "idle", 20), s(6, "idle", 30), s(7, "question", 7), s(8, "question", 9), s(9, "busy", 8)];
         sort_sessions(&mut list);
         let pids: Vec<u32> = list.iter().map(|s| s.pid).collect();
-        assert_eq!(pids, vec![4, 2, 7, 3, 6, 1, 5]);
+        // Each status group newest first; the same time by name.
+        assert_eq!(pids, vec![4, 9, 2, 8, 7, 3, 6, 5, 1]);
     }
 
     #[test]

@@ -85,8 +85,8 @@ To have Agent Signals reopen them there too, set `"reopen_home_in"` to that fold
 
 **One row per Claude Code session**; the rows of sessions that need a look (waiting, asking, working,
 finished unseen) are a little brighter than idle and closed ones. In this order: waiting for you first, then
-working, then the ones that asked you something, then idle
-with the one that finished last on top, then closed with the one closed last on top.
+working, then the ones that asked you something, then idle, then closed; in each group the newest
+on top (the question asked last, the session that finished or closed last).
 
 - **Click** a row: its terminal tab comes to the front. Click a closed (gray) row and it opens
   again in the terminal, with its conversation. A row with a **VSC** chip is a session in VS Code's
