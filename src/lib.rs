@@ -1865,8 +1865,8 @@ fn agent_mark(codex: bool) -> Build<SkiaSvg> {
 }
 
 /// The marks' size: the Mac's system font draws names smaller than Windows' Segoe UI at the same
-/// size, so its marks are a point smaller to stand the same next to them.
-const AGENT_MARK: i32 = if cfg!(target_os = "macos") { 12 } else { 13 };
+/// size, so its marks are two thirds of a point smaller to stand the same next to them.
+const AGENT_MARK: f32 = if cfg!(target_os = "macos") { 12.33 } else { 13.0 };
 
 /// A terminal session that is not running: gray, a click reopens it in a terminal tab.
 fn closed_row(id: String, name: String) -> Build<SkiaShape> {
