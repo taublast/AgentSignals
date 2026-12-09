@@ -16,6 +16,9 @@ through tabs to find out.
   for a session in VS Code's Claude Code panel.
 - **Get them back after a reboot**: one click reopens every session that was open, with its
   conversation, in its terminal.
+- **Codex too**: OpenAI Codex CLI sessions in Windows Terminal or Terminal.app get rows of their own,
+  marked with a prompt badge (Claude Code sessions with an orange asterisk). Working, waiting for
+  you and finished show the same way, with the same signals; a closed one reopens with `codex resume`.
 - **Full accessibility**: use it with the keyboard (Tab and the arrow keys) and with screen
   readers. Every session reads its name, its status and what a click does; menus read which
   signals are on.
@@ -25,7 +28,7 @@ through tabs to find out.
 - **In your language**: English, Deutsch, Español, Français, Italiano, Português, Srpski and
   Русский, or the system's language. Dark, light or system theme.
 
-Nothing to configure in Claude Code: the app reads the list of sessions Claude Code already keeps.
+Nothing to configure in Claude Code or Codex: the app reads what they already keep.
 Windows and macOS, written in Rust, its UI drawn with [DrawnUi.Rust](https://github.com/DrawnUi/DrawnUi.Rust).
 
 <img src="docs/screenshot.png" alt="Agent Signals: the filter field with Settings and Help, sessions waiting (yellow), working (green), asking a question (blue, from VS Code), just finished (red) and idle (gray) with their signal icons, two rows tinted, closed sessions ready to reopen, and the status bar with the counts" width="420">
@@ -100,6 +103,9 @@ with the one that finished last on top, then closed with the one closed last on 
   - **⚡ Flash taskbar when finished**: on Windows the session's terminal window flashes on the
     taskbar until you switch to it (taskbar buttons are usually grouped, so the Windows Terminal
     button flashes: hover it to see which window). On macOS Agent Signals' own Dock icon bounces.
+  - **🔐 Permission mode**: Manual, Accept edits, Plan, Auto or Bypass permissions. A running
+    session restarts in its tab in that mode (a reply in progress stops); a closed one reopens in it.
+    Sessions reopen in the mode they last ran in anyway.
   - **🎨 Tint**: opens a palette next to the menu; the color you pick tints the session's row (None
     takes it off). Tints are kept by session name, so a reopened session or a new one with the same
     name gets it back.
@@ -108,8 +114,10 @@ with the one that finished last on top, then closed with the one closed last on 
 
   Each signal item turns into "Stop ..." once it is on; choose it again to turn it off.
 
-  On a closed session the menu has **📋 Copy name**, **💬 Answers**, **🔄 Reopen**, **🎨 Tint** and **🗑 Remove** (takes it off the list;
+  On a closed session the menu has **📋 Copy name**, **💬 Answers**, **🔄 Reopen**, **🔐 Permission mode**, **🎨 Tint** and **🗑 Remove** (takes it off the list;
   the conversation itself stays, `claude --resume` still finds it).
+
+  Codex sessions have the same menu without Answers and Permission mode.
 
 **Closed sessions** stay in the list when you close their terminal, until you remove them. Only
 sessions that run in a terminal are kept, and only once they have a conversation (a session closed
@@ -139,6 +147,8 @@ Rows, menu items and the switches light up under the mouse.
 | ⚪ gray dot | The session is idle: it finished and has nothing to do. |
 | ⚪ gray dot, gray name, "closed 2h" | The session is closed: its terminal is gone. Click to reopen it. |
 | **VSC** chip | The session runs in VS Code's Claude Code panel, not in a terminal. |
+| orange asterisk before the name | A Claude Code session. |
+| prompt badge before the name | An OpenAI Codex CLI session. |
 | ✋ 1m | Waiting for you, for 1 minute so far. |
 | speech bubble with "?", 5m | Asked you something 5 minutes ago. |
 | ⚙ 4m | Working, for 4 minutes so far. |
@@ -165,6 +175,11 @@ Rows, menu items and the switches light up under the mouse.
   paragraph (or the one before a list of options or sources) has a line ending with a question
   mark, or the answer has an "Open questions:" section. A turn that is over counts as finished even
   while a background command still runs. The file is read again only when it changed.
+- **Codex sessions** come from the terminal tab titles Codex sets (`<thread name> | <project>`, a
+  spinner while it works, `Action Required` while it waits), matched to the thread names in
+  `~/.codex/session_index.jsonl` (`CODEX_HOME` when set). Whether a turn runs comes from the thread's
+  file under `~/.codex/sessions/`. The titles are read every second while a Codex session works,
+  every 5 seconds otherwise. A thread shows once Codex has named it, after its first message.
 - **Events**: `started`, `finished` (busy to idle, or to asked), `waiting` (needs input, dialog open), `closed`.
 - **Rules** say which event of which session gives which signal. The menu's signal items make them;
   they persist in the app's folder: `%APPDATA%\AgentSignals` on Windows,

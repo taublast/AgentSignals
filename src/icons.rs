@@ -1,9 +1,9 @@
 //! Lucide icons (https://lucide.dev, ISC license, Copyright (c) Lucide Contributors) as SVG strings,
 //! drawn with SkiaSvg and tinted: the same set as the DrawnUI Designer's.
 
-/// Claude Code's sessions: an asterisk, the mark Claude Code puts in its tab titles, as tall as the
-/// Codex badge.
-pub const ASTERISK: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="3.4" stroke-linecap="round"><path d="M12 1.8v20.4"/><path d="M3.15 6.9 20.85 17.1"/><path d="M3.15 17.1 20.85 6.9"/></svg>"##;
+/// Claude Code's sessions: an asterisk, the mark Claude Code puts in its tab titles, a little smaller than
+/// the Codex badge.
+pub const ASTERISK: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="3" stroke-linecap="round"><path d="M12 3.5v17"/><path d="M4.64 7.75 19.36 16.25"/><path d="M4.64 16.25 19.36 7.75"/></svg>"##;
 /// Codex's sessions: a terminal prompt cut out of a filled rounded square (drawn here, not Lucide).
 pub const CODEX: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="#000" fill-rule="evenodd" d="M6 2h12a5 5 0 0 1 5 5v10a5 5 0 0 1-5 5H6a5 5 0 0 1-5-5V7a5 5 0 0 1 5-5ZM4.66 8.5 8.16 12 4.66 15.5 6.5 17.34 11.84 12 6.5 6.66ZM12.4 14.2h5.8a1.3 1.3 0 0 1 0 2.6h-5.8a1.3 1.3 0 0 1 0-2.6Z"/></svg>"##;
 pub const SETTINGS: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></svg>"##;
