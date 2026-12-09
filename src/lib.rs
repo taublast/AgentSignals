@@ -1861,8 +1861,12 @@ fn session_row(pid: u32, name: String) -> Build<SkiaShape> {
 /// badge with a terminal prompt, in the text color).
 fn agent_mark(codex: bool) -> Build<SkiaSvg> {
     let (svg, color) = if codex { (icons::CODEX, pal().text) } else { (icons::ASTERISK, 0xD97757) };
-    SkiaSvg::from_string(svg).width_request(13).height_request(13).vertical_options(LayoutOptions::Center).tint_color(hex(color))
+    SkiaSvg::from_string(svg).width_request(AGENT_MARK).height_request(AGENT_MARK).vertical_options(LayoutOptions::Center).tint_color(hex(color))
 }
+
+/// The marks' size: the Mac's system font draws names smaller than Windows' Segoe UI at the same
+/// size, so its marks are a point smaller to stand the same next to them.
+const AGENT_MARK: i32 = if cfg!(target_os = "macos") { 12 } else { 13 };
 
 /// A terminal session that is not running: gray, a click reopens it in a terminal tab.
 fn closed_row(id: String, name: String) -> Build<SkiaShape> {
