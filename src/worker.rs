@@ -130,11 +130,11 @@ fn run(shared: Shared, rx: Receiver<Cmd>, tx: Sender<Cmd>) {
         next_poll = Instant::now() + every;
         let now = state::now_ms();
         let mut new = poll(&dir, &mut files, |id| crate::restore::transcript(id).is_some());
-        // Codex writes no file per running session: its terminal tabs' titles tell which threads run.
-        // ponytail: Windows only so far; macOS reads Terminal's titles through Apple Events.
+        // Codex writes no file per running session: its terminal tabs' titles tell which threads run
+        // (Windows Terminal through UI Automation, Terminal on macOS through Apple Events).
         // Read at most once a second while one works, else every `POLL`: not on every look a Claude
-        // Code status change asks for (reading the titles costs ~20 ms of UI Automation).
-        if cfg!(windows) && crate::codex::used() {
+        // Code status change asks for (reading the titles costs ~20 ms of UI Automation, more through Apple Events).
+        if crate::codex::used() {
             let working = codex_live.iter().any(|s| s.status != "idle");
             // A little early: the poll that comes on time must not find it a few ms too soon.
             let every = (if working { CODEX_POLL } else { POLL }).saturating_sub(Duration::from_millis(100));

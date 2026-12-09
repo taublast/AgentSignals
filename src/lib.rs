@@ -1858,9 +1858,9 @@ fn session_row(pid: u32, name: String) -> Build<SkiaShape> {
 }
 
 /// Which program a row's session runs in: Claude Code (an asterisk in Claude's orange) or Codex (a
-/// terminal prompt).
+/// badge with a terminal prompt, in the text color).
 fn agent_mark(codex: bool) -> Build<SkiaSvg> {
-    let (svg, color) = if codex { (icons::TERMINAL, pal().text) } else { (icons::ASTERISK, 0xD97757) };
+    let (svg, color) = if codex { (icons::CODEX, pal().text) } else { (icons::ASTERISK, 0xD97757) };
     SkiaSvg::from_string(svg).width_request(13).height_request(13).vertical_options(LayoutOptions::Center).tint_color(hex(color))
 }
 
