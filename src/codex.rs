@@ -194,6 +194,15 @@ impl Codex {
         out
     }
 
+    /// Between two reads of the tab titles: whether a turn runs, from the rollouts. Waiting stays as
+    /// the title last said.
+    pub fn refresh(&mut self, sessions: &mut [Session]) {
+        for s in sessions.iter_mut().filter(|s| s.status != "waiting") {
+            let (runs, _) = self.thread(&s.id);
+            s.status = if runs { "busy" } else { "idle" }.into();
+        }
+    }
+
     /// A thread's rollout read again when it grew: a turn runs, and its folder.
     fn thread(&mut self, id: &str) -> (bool, String) {
         if let Some((path, len, runs, cwd)) = self.threads.get_mut(id) {

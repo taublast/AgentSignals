@@ -80,6 +80,9 @@ fn watch(tx: Sender<Cmd>) -> Option<(notify::RecommendedWatcher, std::sync::Arc<
     let sessions = sessions_dir();
     let _ = std::fs::create_dir_all(&sessions);
     watcher.watch(&sessions, notify::RecursiveMode::NonRecursive).ok()?;
+    // Codex's conversation files: a turn's start and end are written there, so a short turn is seen
+    // between two reads of the tab titles. Absent until Codex first ran.
+    let _ = watcher.watch(&crate::codex::home().join("sessions"), notify::RecursiveMode::Recursive);
     Some((watcher, pending))
 }
 
@@ -142,6 +145,8 @@ fn run(shared: Shared, rx: Receiver<Cmd>, tx: Sender<Cmd>) {
                 tab_titles = signals.tab_layout().into_iter().map(|(_, _, title)| title).collect();
                 codex_live = codex.sessions(&tab_titles);
                 codex_at = Some(Instant::now());
+            } else {
+                codex.refresh(&mut codex_live);
             }
             new.extend(codex_live.iter().map(|s| (s.pid, s.clone())));
         }

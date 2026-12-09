@@ -409,13 +409,13 @@ mod tests {
         // Started elsewhere: there.
         assert_eq!(start_folder(&work, &home, &agents), work);
         // That folder is gone: home_in, else home; a missing home_in counts as unset.
-        assert_eq!(start_folder(&gone, &home, &agents), agents);
+        assert_eq!(start_folder_in(&gone, &home, &agents, true), agents);
         // Without looking (macOS): home_in for the home folder, else the folder as it was.
         assert_eq!(start_folder_in(&home, &home, &agents, false), agents);
         assert_eq!(start_folder_in(&gone, &home, &agents, false), gone);
         assert_eq!(start_folder_in(&home, &home, "", false), home);
-        assert_eq!(start_folder(&gone, &home, ""), home);
-        assert_eq!(start_folder(&home, &home, &gone), home);
+        assert_eq!(start_folder_in(&gone, &home, "", true), home);
+        assert_eq!(start_folder_in(&home, &home, &gone, true), home);
         let _ = std::fs::remove_dir_all(root);
     }
 
