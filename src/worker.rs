@@ -151,7 +151,12 @@ fn run(shared: Shared, rx: Receiver<Cmd>, tx: Sender<Cmd>) {
             new.extend(codex_live.iter().map(|s| (s.pid, s.clone())));
         }
         // A job a terminal tab shows (a `claude` attached to it, which writes no session file of
-        // its own) is that tab's session, not one running without a window.
+        // its own) is that tab's session, not one running without a window. A job's tab comes and
+        // goes without any session file changing (detached with ←, attached again): its titles are
+        // read on every poll while a job runs (~20 ms of UI Automation every `POLL`).
+        if new.values().any(|s| s.background) && !(crate::codex::used() && codex_at.is_some_and(|t| t.elapsed() < Duration::from_millis(500))) {
+            tab_titles = signals.tab_layout().into_iter().map(|(_, _, title)| title).collect();
+        }
         for s in new.values_mut().filter(|s| s.background) {
             if tab_titles.iter().any(|t| state::tab_is(t, &s.name)) {
                 s.background = false;
