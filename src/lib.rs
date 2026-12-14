@@ -1495,6 +1495,13 @@ fn menu_panel() -> Build<SkiaShape> {
                     me.set_is_visible(app.menu.as_ref().is_some_and(|m| m.closed.is_none() && !m.confirm && !m.modes));
                     menu_name(me, app);
                 }).children((
+                    // A background job: the menu's main action, so it comes first.
+                    menu_item("🖥", tr("Open in terminal"), |app, _cx| {
+                        if let Some(m) = app.menu.take() {
+                            let _ = app.tx.send(Cmd::Focus(m.name));
+                        }
+                    })
+                    .observe(|me, app: &App| me.set_is_visible(menu_is_background(app))),
                     menu_item("📋", tr("Copy name"), |app, cx| {
                         if let Some(m) = app.menu.take() {
                             cx.set_clipboard(m.name);
@@ -1757,7 +1764,7 @@ fn session_row(pid: u32, name: String) -> Build<SkiaShape> {
             let hint = if s.vscode {
                 tr("Brings its VS Code window to the front")
             } else if s.background {
-                tr("Runs in the background, without a window; its menu can stop it")
+                tr("Runs in the background; a click opens it in a terminal tab")
             } else {
                 tr("Brings its terminal tab to the front")
             };
@@ -1973,7 +1980,6 @@ fn show_notice(app: &App, cx: &mut Cx, notice: &state::Notice) {
     let text = match notice {
         state::Notice::NoEditor => tr("No running VS Code detected.").to_string(),
         state::Notice::NoTab => tr("Its terminal tab was not found.").to_string(),
-        state::Notice::Background => tr("It runs in the background, without a window.").to_string(),
         state::Notice::Failed(why) => trf("That did not work: {why}", &[("why", why)]),
     };
     // A surface of its own, lighter than the page with a line on top, so it is seen rising from the

@@ -329,12 +329,13 @@ fn find_tab(name: &str) -> Result<Option<Tab>> {
 /// counts what a scripted Terminal starts as the scripting app's, so Claude Code's own file access
 /// would ask for permissions in Agent Signals' name. Opened as a file, it is Terminal's, like a
 /// session started by hand. The file removes itself as it starts.
-pub fn open_session(cwd: &str, command: &[String], _group: Option<&str>) -> Result<()> {
+pub fn open_session(cwd: &str, command: &[String], _group: Option<&str>, title: Option<&str>) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let unset: Vec<String> = crate::restore::claude_markers().iter().map(|k| format!("unset {k};")).collect();
     // A folder that is gone: the home folder (the app does not look, see restore::start_folder).
     let script = format!(
-        "#!/bin/sh\nrm -f \"$0\"\n{{ cd {} 2>/dev/null || cd; }} && {} exec {}\n",
+        "#!/bin/sh\nrm -f \"$0\"\n{}{{ cd {} 2>/dev/null || cd; }} && {} exec {}\n",
+        title.map_or(String::new(), |t| format!("printf '\\033]0;%s\\007' {}\n", sh_quote(t))),
         sh_quote(cwd),
         unset.join(" "),
         command.iter().map(|a| sh_quote(a)).collect::<Vec<_>>().join(" ")
@@ -1068,7 +1069,7 @@ mod tests {
         let name = format!("probe-{}", std::process::id());
         let before: Vec<String> = tabs().unwrap().into_iter().map(|t| t.tty).collect();
         let command: Vec<String> = [fake.to_string_lossy().into_owned(), "--resume".into(), "abc".into(), "-n".into(), name.clone()].to_vec();
-        open_session(&folder.to_string_lossy(), &command, Some("agentsignals-test")).unwrap();
+        open_session(&folder.to_string_lossy(), &command, Some("agentsignals-test"), None).unwrap();
 
         let text = wait_for_log(&log);
         assert_eq!(text.lines().count(), 1, "one window started: {text}");

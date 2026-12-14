@@ -131,8 +131,6 @@ pub enum Notice {
     NoEditor,
     /// A terminal session whose tab was not found.
     NoTab,
-    /// A background job: it has no window to bring forward.
-    Background,
     /// The system refused or failed, in its own words.
     Failed(String),
 }

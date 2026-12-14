@@ -382,9 +382,12 @@ fn command(signals: &Signals, shared: &Shared, memory: &mut Memory, tx: &Sender<
         }
         Cmd::Focus(name) if shared.lock().unwrap().sessions.iter().any(|s| s.background && s.name.eq_ignore_ascii_case(&name)) => {
             // A terminal tab may show the job (`claude` attached to it): that tab comes forward.
-            // Only a job no tab shows runs without a window.
+            // A job no tab shows opens in a new tab (`claude attach`); it keeps running either way.
             if !matches!(signals.focus_tab(&name), Ok(true)) {
-                shared.lock().unwrap().notice = Some(Notice::Background);
+                let cwd = shared.lock().unwrap().sessions.iter().find(|s| s.background && s.name.eq_ignore_ascii_case(&name)).map(|s| s.cwd.clone()).unwrap_or_default();
+                if let Err(e) = crate::restore::attach(&cwd, &name) {
+                    shared.lock().unwrap().notice = Some(Notice::Failed(e));
+                }
             }
         }
         Cmd::StopJob(name) => {

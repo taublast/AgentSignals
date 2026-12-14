@@ -25,7 +25,7 @@
 //!   the app keeps its files in `AgentSignals` under it), `sound_dirs()` (system sounds),
 //!   `SOUND_EXTENSIONS` (first = the one `GET /sounds` lists), `FINISHED_SOUND` (the menu's sound).
 //! - Claude Code: `CLAUDE_PROGRAMS` (file names to look for), `claude_dirs()` (where installers put
-//!   it when PATH does not have it), `open_session(cwd, command, group)`: a new terminal tab in
+//!   it when PATH does not have it), `open_session(cwd, command, group, title)`: a new terminal tab (titled `title` when given) in
 //!   `cwd` running `command` (the program, then its arguments) with the `CLAUDE*` variables of
 //!   this process removed (`restore::without_claude_markers`); `group` names the terminal window
 //!   to collect tabs in, `None` = the window used last.

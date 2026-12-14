@@ -65,8 +65,9 @@ pub fn codex_dirs() -> Vec<PathBuf> {
 
 /// Windows Terminal's arguments for a new tab in `window` and `cwd` running `command`. `;`
 /// separates Windows Terminal commands, so one in a name or folder is escaped.
-fn wt_args(cwd: &str, command: &[String], window: &str) -> Vec<String> {
-    ["-w", window, "nt", "-d", cwd].iter().map(|a| a.to_string()).chain(command.iter().cloned()).map(|a| a.replace(';', "\\;")).collect()
+fn wt_args(cwd: &str, command: &[String], window: &str, title: Option<&str>) -> Vec<String> {
+    let title = title.map(|t| vec!["--title".to_string(), t.to_string()]).unwrap_or_default();
+    ["-w", window, "nt", "-d", cwd].iter().map(|a| a.to_string()).chain(title).chain(command.iter().cloned()).map(|a| a.replace(';', "\\;")).collect()
 }
 
 /// Child processes without a console window.
@@ -174,9 +175,9 @@ pub fn open_url(url: &str) {
     let _ = std::process::Command::new("explorer.exe").arg(url).spawn();
 }
 
-pub fn open_session(cwd: &str, command: &[String], group: Option<&str>) -> Result<()> {
+pub fn open_session(cwd: &str, command: &[String], group: Option<&str>, title: Option<&str>) -> Result<()> {
     let mut wt = std::process::Command::new("wt");
-    wt.args(wt_args(cwd, command, group.unwrap_or("0")));
+    wt.args(wt_args(cwd, command, group.unwrap_or("0"), title));
     crate::restore::without_claude_markers(&mut wt);
     wt.spawn().map(|_| ()).map_err(|e| format!("Windows Terminal (wt) could not start: {e}"))
 }
@@ -626,11 +627,11 @@ after"));
     fn terminal_command() {
         let command: Vec<String> = [r"C:\Users\me\.local\bin\claude.exe", "--resume", "abc", "-n", "api-server"].map(String::from).to_vec();
         assert_eq!(
-            wt_args(r"C:\Work", &command, "agents-1").join(" "),
+            wt_args(r"C:\Work", &command, "agents-1", None).join(" "),
             r"-w agents-1 nt -d C:\Work C:\Users\me\.local\bin\claude.exe --resume abc -n api-server"
         );
         // `;` would start a second Windows Terminal command.
-        let odd = wt_args(r"C:\x;y", &["claude".into(), "-n".into(), "a; b".into()], "0");
+        let odd = wt_args(r"C:\x;y", &["claude".into(), "-n".into(), "a; b".into()], "0", None);
         assert!(odd.contains(&r"C:\x\;y".to_string()) && odd.contains(&r"a\; b".to_string()));
     }
 
@@ -647,7 +648,7 @@ after"));
         // Like npm's claude.cmd; logs its arguments and folder, then the tab closes by itself.
         std::fs::write(bin.join("claude.cmd"), format!("@echo ARGS=[%*] CWD=[%CD%]>> \"{}\"\r\n", log.display())).unwrap();
         let command: Vec<String> = [bin.join("claude.cmd").to_string_lossy().into_owned(), "--resume".into(), "abc".into(), "-n".into(), "my name; two".into()].to_vec();
-        open_session(&folder.to_string_lossy(), &command, Some("agents-signals-test")).unwrap();
+        open_session(&folder.to_string_lossy(), &command, Some("agents-signals-test"), None).unwrap();
         let mut text = String::new();
         for _ in 0..50 {
             std::thread::sleep(Duration::from_millis(200));

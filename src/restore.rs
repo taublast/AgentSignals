@@ -348,20 +348,26 @@ pub fn reopen_one(mut s: Saved, home_in: &str, mode: Option<String>) -> Result<(
     open_tab(&s, None, mode)
 }
 
+/// Opens a background job in a new tab of the terminal window used last (`claude attach <name>`).
+pub fn attach(cwd: &str, name: &str) -> Result<(), String> {
+    let claude = claude().ok_or("Claude Code (claude) not found")?;
+    platform::open_session(cwd, &[claude.to_string_lossy().into_owned(), "attach".into(), name.into()], None, Some(name))
+}
+
 /// Opens the session's tab, in `mode`, else in the mode it ran in at the end (not the one it was
 /// first seen with).
 fn open_tab(s: &Saved, group: Option<&str>, mode: Option<String>) -> Result<(), String> {
     if s.codex {
         // Codex keeps the thread's name and its own settings.
         let codex = codex().ok_or("Codex (codex) not found")?;
-        return platform::open_session(&s.cwd, &[codex.to_string_lossy().into_owned(), "resume".into(), s.id.clone()], group);
+        return platform::open_session(&s.cwd, &[codex.to_string_lossy().into_owned(), "resume".into(), s.id.clone()], group, None);
     }
     let claude = claude().ok_or("Claude Code (claude) not found")?;
     let mut s = s.clone();
     if let Some(mode) = mode.or_else(|| transcript(&s.id).and_then(|p| last_mode(&p))) {
         s.mode = mode;
     }
-    platform::open_session(&s.cwd, &claude_command(&s, &claude.to_string_lossy()), group)
+    platform::open_session(&s.cwd, &claude_command(&s, &claude.to_string_lossy()), group, None)
 }
 
 #[cfg(test)]
