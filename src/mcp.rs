@@ -11,7 +11,9 @@ use std::time::Duration;
 /// protocol session, which every revision from this one on accepts, so a newer one is echoed.
 const OLDEST: &str = "2025-03-26";
 /// Longest `wait_for_reply` (a client's own HTTP timeout is usually shorter).
-const MAX_WAIT_S: u64 = 300;
+const MAX_WAIT_S: u64 = 30;
+/// A short wait by default: a client that wants longer calls again with the cursor it got.
+const DEFAULT_WAIT_S: u64 = 10;
 
 /// The bearer token clients send (`Authorization: Bearer <token>`), made on first use and kept in
 /// the app's data folder (`mcp-token`).
@@ -149,14 +151,19 @@ fn call(name: &str, a: &Value, shared: &Shared) -> hub::Result<Vec<Value>> {
             out
         }
         "search_messages" => text(json!(hub::search(shared, &need("query")?, a.get("session_id").and_then(Value::as_str).filter(|s| !s.is_empty()), n("limit").unwrap_or(20) as usize)?)),
-        "wait_for_reply" => text(hub::wait_for_reply(shared, &need("session_id")?, n("after"), Duration::from_secs(n("timeout_s").unwrap_or(60).min(MAX_WAIT_S)))?),
+        "wait_for_reply" => text(hub::wait_for_reply(shared, &need("session_id")?, n("after"), Duration::from_secs(n("timeout_s").unwrap_or(DEFAULT_WAIT_S).min(MAX_WAIT_S)))?),
         "send_message" => {
             let out: Outgoing = serde_json::from_value(a.clone()).map_err(|e| hub::Error { code: "bad_request", message: e.to_string() })?;
             text(hub::send(shared, out)?)
         }
-        "read_inbox" => text(hub::inbox(shared, &need("session_id")?, b("include_read"))?),
+        "read_inbox" => match (s("session_id"), s("agent")) {
+            (id, agent) if id.is_empty() == agent.is_empty() => return Err(hub::Error { code: "bad_request", message: "give session_id (a session's inbox) or agent (an outside agent's, e.g. grok)".into() }),
+            (id, _) if !id.is_empty() => text(hub::inbox(shared, &id, b("include_read"))?),
+            (_, agent) => text(hub::agent_inbox(&agent, b("include_read"))?),
+        },
         "get_attachment" => {
-            let att = hub::attachment(shared, &need("session_id")?, &need("message_id")?, n("index").unwrap_or(0) as usize)?;
+            let index = n("index").unwrap_or(0) as usize;
+            let att = if s("agent").is_empty() { hub::attachment(shared, &need("session_id")?, &need("message_id")?, index)? } else { hub::agent_attachment(&s("agent"), &need("message_id")?, index)? };
             if att.mime.starts_with("image/") {
                 vec![json!({"type": "image", "data": att.data, "mimeType": att.mime})]
             } else {
@@ -196,17 +203,17 @@ fn tools() -> Value {
          "description": "Messages containing the text (any case), newest first; in one session or in all of them.",
          "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}, "session_id": id, "limit": {"type": "integer", "default": 20}}, "required": ["query"]}},
         {"name": "wait_for_reply", "title": "Wait for reply", "annotations": ro,
-         "description": "Returns when the session writes a reply after the cursor, or its turn ends (idle, waiting, question, closed), or timeout_s passes.",
-         "inputSchema": {"type": "object", "properties": {"session_id": id, "after": {"type": "integer", "description": "cursor; default: now"}, "timeout_s": {"type": "integer", "default": 60, "maximum": MAX_WAIT_S}}, "required": ["session_id"]}},
+         "description": "Short wait: returns when the session writes a reply after the cursor, its turn ends (idle, waiting, question, closed), or timeout_s passes (default 10, max 30). Returns next_cursor: call again with it to keep waiting. Polling read_messages with since=next_cursor works too.",
+         "inputSchema": {"type": "object", "properties": {"session_id": id, "after": {"type": "integer", "description": "cursor; default: now"}, "timeout_s": {"type": "integer", "default": DEFAULT_WAIT_S, "maximum": MAX_WAIT_S}}, "required": ["session_id"]}},
         {"name": "send_message", "title": "Send message",
-         "description": "Leaves a message for a session in its mailbox and shows it on the session's row in Agent Signals; the session reads it with read_inbox. Returns message_id and state queued. The same idempotency_key sent again delivers once.",
-         "inputSchema": {"type": "object", "properties": {"session_id": id, "text": {"type": "string"}, "from": {"type": "string", "description": "who sends it: your session_id, session name or agent name"}, "attachments": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "mime": {"type": "string"}, "data": {"type": "string", "description": "base64"}, "path": {"type": "string", "description": "or a file on this computer"}}}}, "idempotency_key": {"type": "string"}}, "required": ["session_id", "text"]}},
+         "description": "Leaves a message in a mailbox: a session's (session_id; shown on its row in Agent Signals) or an outside agent's (to_agent, e.g. grok). The receiver reads it with read_inbox. Returns message_id and state queued. The same idempotency_key sent again delivers once. Attachments up to 8 MB each; prefer path for files on this computer.",
+         "inputSchema": {"type": "object", "properties": {"session_id": id, "to_agent": {"type": "string", "description": "an agent that is not a session here, e.g. grok"}, "text": {"type": "string"}, "from": {"type": "string", "description": "who sends it: your session_id, session name or agent name"}, "attachments": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "mime": {"type": "string"}, "data": {"type": "string", "description": "base64"}, "path": {"type": "string", "description": "or a file on this computer"}}}}, "idempotency_key": {"type": "string"}}, "required": ["text"]}},
         {"name": "read_inbox", "title": "Read inbox",
-         "description": "Messages other agents left for a session (yours: pass your own session_id); marks them read. Attachments come without content: fetch them with get_attachment.",
-         "inputSchema": {"type": "object", "properties": {"session_id": id, "include_read": {"type": "boolean"}}, "required": ["session_id"]}},
+         "description": "Messages left for a session (session_id) or for an outside agent (agent, e.g. grok); marks them read. Attachments come without content: fetch them with get_attachment.",
+         "inputSchema": {"type": "object", "properties": {"session_id": id, "agent": {"type": "string"}, "include_read": {"type": "boolean"}}}},
         {"name": "get_attachment", "title": "Get attachment", "annotations": ro,
          "description": "An attachment of a mailbox message, as image or file content.",
-         "inputSchema": {"type": "object", "properties": {"session_id": id, "message_id": {"type": "string"}, "index": {"type": "integer", "default": 0}}, "required": ["session_id", "message_id"]}},
+         "inputSchema": {"type": "object", "properties": {"session_id": id, "agent": {"type": "string", "description": "instead of session_id, for an outside agent's message"}, "message_id": {"type": "string"}, "index": {"type": "integer", "default": 0}}, "required": ["message_id"]}},
         {"name": "set_note", "title": "Set note",
          "description": "A line shown under the session's row in Agent Signals; empty text clears it.",
          "inputSchema": {"type": "object", "properties": {"session_id": id, "text": {"type": "string"}}, "required": ["session_id"]}}

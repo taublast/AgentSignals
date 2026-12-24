@@ -135,7 +135,10 @@ pub fn session(shared: &Shared, id: &str) -> Result<SessionInfo> {
     match named.as_slice() {
         [one] => Ok((*one).clone()),
         [] => Err(err("unknown_session", format!("no session {id}; list_sessions gives the ids"))),
-        _ => Err(err("ambiguous_session", format!("{} sessions are named {id}; use the session_id", named.len()))),
+        _ => Err(err(
+            "ambiguous_session",
+            format!("{} sessions are named {id}; use one of these session_ids: {}", named.len(), named.iter().map(|s| format!("{} ({}, {})", s.session_id, s.status, s.cwd)).collect::<Vec<_>>().join("; ")),
+        )),
     }
 }
 
@@ -376,7 +379,13 @@ pub fn wait_for_reply(shared: &Shared, id: &str, after: Option<u64>, timeout: Du
 /// A message an agent sends.
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct Outgoing {
+    /// A session, or empty when `to_agent` names an outside agent.
+    #[serde(default)]
     pub session_id: String,
+    /// An agent that is not a session here (Grok, a bot): its mailbox is read with
+    /// `read_inbox` and the same name.
+    #[serde(default)]
+    pub to_agent: String,
     pub text: String,
     /// Who sends it: a session id, a session name or an outside agent's name ("grok").
     #[serde(default)]
@@ -391,10 +400,20 @@ pub struct Outgoing {
 /// Leaves a message in the session's mailbox and shows it on the session's row. The session reads
 /// it with `read_inbox`.
 pub fn send(shared: &Shared, out: Outgoing) -> Result<Value> {
-    let s = session(shared, &out.session_id)?;
     if out.text.trim().is_empty() && out.attachments.is_empty() {
         return Err(err("bad_request", "nothing to send: text or attachments"));
     }
+    if !out.to_agent.is_empty() {
+        if !out.session_id.is_empty() {
+            return Err(err("bad_request", "give session_id or to_agent, not both"));
+        }
+        for a in &out.attachments {
+            a.check()?;
+        }
+        let (id, _) = mailbox::put(&agent_box(&out.to_agent)?, &out)?;
+        return Ok(json!({"message_id": id, "state": "queued", "to_agent": out.to_agent}));
+    }
+    let s = session(shared, &out.session_id)?;
     for a in &out.attachments {
         a.check()?;
     }
@@ -407,6 +426,27 @@ pub fn send(shared: &Shared, out: Outgoing) -> Result<Value> {
         st.version += 1;
     }
     Ok(json!({"message_id": id, "state": "queued", "session_id": s.session_id, "note": "kept in the session's mailbox; it reads it with read_inbox"}))
+}
+
+/// An outside agent's mailbox key: its name, lowercase, letters, digits and dashes.
+fn agent_box(name: &str) -> Result<String> {
+    let key: String = name.trim().to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    if key.trim_matches('-').is_empty() {
+        return Err(err("bad_request", "agent name is empty"));
+    }
+    Ok(format!("agent-{key}"))
+}
+
+/// The messages left for an outside agent; marks them read.
+pub fn agent_inbox(name: &str, include_read: bool) -> Result<Value> {
+    Ok(json!({"agent": name, "messages": mailbox::take(&agent_box(name)?, include_read)?}))
+}
+
+/// An attachment of a message left for an outside agent.
+pub fn agent_attachment(name: &str, message_id: &str, index: usize) -> Result<mailbox::Attachment> {
+    let mut a = mailbox::find(&agent_box(name)?, message_id)?.attachments.into_iter().nth(index).ok_or_else(|| err("unknown_attachment", "no such attachment"))?;
+    a.load()?;
+    Ok(a)
 }
 
 /// The messages other agents left for a session; marks them read.
