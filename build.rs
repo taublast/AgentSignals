@@ -39,9 +39,21 @@ fn dev_iteration() {
     let out = env::var("OUT_DIR").unwrap();
     let Some(target) = Path::new(&out).ancestors().find(|p| p.file_name().is_some_and(|n| n == "target")) else { return };
     let file = target.join("dev-iteration");
-    let n = fs::read_to_string(&file).ok().and_then(|t| t.trim().parse::<u32>().ok()).unwrap_or(0) + 1;
-    let _ = fs::write(&file, n.to_string());
+    // The same sources keep their number, so both halves of a universal macOS build show one.
+    let stamp = newest(Path::new("src")).max(newest(Path::new("Cargo.toml")));
+    let saved = fs::read_to_string(&file).unwrap_or_default();
+    let mut parts = saved.split_whitespace().map(|x| x.parse::<u64>().unwrap_or(0));
+    let (last, last_stamp) = (parts.next().unwrap_or(0) as u32, parts.next().unwrap_or(0));
+    let n = if last_stamp == stamp && last > 0 { last } else { last + 1 };
+    let _ = fs::write(&file, format!("{n} {stamp}"));
     println!("cargo:rustc-env=AGENTSIGNALS_DEV={n}");
+}
+
+/// The newest modification time under `path`, in seconds.
+fn newest(path: &Path) -> u64 {
+    let own = fs::metadata(path).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+    let inner = fs::read_dir(path).into_iter().flatten().flatten().map(|e| newest(&e.path())).max().unwrap_or(0);
+    own.max(inner)
 }
 
 fn copy_folder(from: &Path, to: &Path) {

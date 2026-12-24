@@ -320,15 +320,6 @@ fn find_tab(name: &str) -> Result<Option<Tab>> {
 
 // ------------------------------------------------------------- opening a tab
 
-/// A new Terminal window in `cwd` running `command`, with this process's `CLAUDE*` variables
-/// unset: Terminal starts the shell itself, so the variables are dropped in the command line
-/// rather than on the child of this process. Every session opens a window of its own (`_group` is
-/// not used): putting a tab in a chosen window needs keystroke injection.
-///
-/// Terminal runs a `.command` file handed over by `open`, not an AppleScript `do script`: macOS
-/// counts what a scripted Terminal starts as the scripting app's, so Claude Code's own file access
-/// would ask for permissions in Agent Signals' name. Opened as a file, it is Terminal's, like a
-/// session started by hand. The file removes itself as it starts.
 /// Starts the app the bridge belongs to: its bundle through `open`, else this binary detached.
 pub fn launch_app() -> Result<()> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -345,6 +336,15 @@ pub fn launch_app() -> Result<()> {
     app.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
+/// A new Terminal window in `cwd` running `command`, with this process's `CLAUDE*` variables
+/// unset: Terminal starts the shell itself, so the variables are dropped in the command line
+/// rather than on the child of this process. Every session opens a window of its own (`_group` is
+/// not used): putting a tab in a chosen window needs keystroke injection.
+///
+/// Terminal runs a `.command` file handed over by `open`, not an AppleScript `do script`: macOS
+/// counts what a scripted Terminal starts as the scripting app's, so Claude Code's own file access
+/// would ask for permissions in Agent Signals' name. Opened as a file, it is Terminal's, like a
+/// session started by hand. The file removes itself as it starts.
 pub fn open_session(cwd: &str, command: &[String], _group: Option<&str>, title: Option<&str>) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let unset: Vec<String> = crate::restore::claude_markers().iter().map(|k| format!("unset {k};")).collect();
