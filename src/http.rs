@@ -81,6 +81,8 @@ fn ask(request: String) -> String {
 }
 
 pub fn start(listener: TcpListener, shared: Shared, tx: Sender<Cmd>) {
+    // Made now, so the stdio bridge finds it before any client called /mcp.
+    crate::mcp::token();
     std::thread::Builder::new()
         .name("http".into())
         .spawn(move || {

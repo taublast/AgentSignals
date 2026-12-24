@@ -7,6 +7,7 @@ fn main() {
     println!("cargo:rerun-if-changed=app.rc");
     println!("cargo:rerun-if-changed=icon.ico");
     println!("cargo:rerun-if-changed=assets");
+    dev_iteration();
     // The build machine runs this script: look at the target, not at the host. The web build
     // takes its assets and favicon from web.ps1 / web.sh, Android from the APK.
     let target = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
@@ -23,6 +24,24 @@ fn main() {
     if target == "linux" {
         fs::copy("icon.ico", exe_folder.join("icon.ico")).unwrap();
     }
+}
+
+/// A build that is not a release (dev/release.ps1 and dev/release.sh set AGENTSIGNALS_RELEASE)
+/// gets a number that grows with every build of changed sources, shown in the title bar.
+fn dev_iteration() {
+    println!("cargo:rerun-if-changed=src");
+    println!("cargo:rerun-if-changed=Cargo.toml");
+    println!("cargo:rerun-if-env-changed=AGENTSIGNALS_RELEASE");
+    if env::var_os("AGENTSIGNALS_RELEASE").is_some() {
+        return;
+    }
+    // One counter for all profiles and targets: target/dev-iteration.
+    let out = env::var("OUT_DIR").unwrap();
+    let Some(target) = Path::new(&out).ancestors().find(|p| p.file_name().is_some_and(|n| n == "target")) else { return };
+    let file = target.join("dev-iteration");
+    let n = fs::read_to_string(&file).ok().and_then(|t| t.trim().parse::<u32>().ok()).unwrap_or(0) + 1;
+    let _ = fs::write(&file, n.to_string());
+    println!("cargo:rustc-env=AGENTSIGNALS_DEV={n}");
 }
 
 fn copy_folder(from: &Path, to: &Path) {

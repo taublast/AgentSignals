@@ -36,6 +36,15 @@ const LANGUAGE_MENU_WIDTH: f32 = 220.0;
 /// The window title; the Windows side finds the app's window by it.
 pub(crate) const TITLE: &str = "Agent Signals";
 
+/// The window's title: a development build (not from a release) says which build it is.
+pub(crate) fn window_title() -> &'static str {
+    static T: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| match option_env!("AGENTSIGNALS_DEV") {
+        Some(n) => format!("{TITLE} · dev build {n}"),
+        None => TITLE.to_string(),
+    });
+    &T
+}
+
 fn hex(rgb: u32) -> Color {
     Color::new(0xFF00_0000 | rgb)
 }
@@ -2107,6 +2116,11 @@ fn follow_system_theme(app: &mut App, theme: SystemTheme, cx: &mut Cx) {
 
 static STARTED: OnceLock<(Shared, Sender<Cmd>)> = OnceLock::new();
 
+/// `agentsignals mcp`: see `mcp::bridge`.
+pub fn mcp_bridge() {
+    mcp::bridge();
+}
+
 pub fn run() {
     // A release build has no console: a panic would vanish with the process. Keep it in a file.
     std::panic::set_hook(Box::new(|info| {
@@ -2132,7 +2146,7 @@ pub fn run() {
     http::start(listener, shared.clone(), tx.clone());
     update::start(shared.clone());
     let _ = STARTED.set((shared, tx));
-    drawnui::run_sized(TITLE, 380.0, 640.0, || {
+    drawnui::run_sized(window_title(), 380.0, 640.0, || {
         let (shared, tx) = STARTED.get().unwrap().clone();
         { let st = shared.lock().unwrap(); theme::set(&st.theme); i18n::set(&st.language); }
         let app = App {

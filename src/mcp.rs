@@ -18,6 +18,12 @@ const DEFAULT_WAIT_S: u64 = 10;
 /// The bearer token clients send (`Authorization: Bearer <token>`), made on first use and kept in
 /// the app's data folder (`mcp-token`).
 pub fn token() -> String {
+    // Read once: the running app keeps its token; the stdio bridge reads the file itself.
+    static TOKEN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    TOKEN.get_or_init(load_token).clone()
+}
+
+fn load_token() -> String {
     let path = crate::state::data_dir().join("mcp-token");
     if let Ok(t) = std::fs::read_to_string(&path)
         && t.trim().len() >= 32
@@ -218,4 +224,63 @@ fn tools() -> Value {
          "description": "A line shown under the session's row in Agent Signals; empty text clears it.",
          "inputSchema": {"type": "object", "properties": {"session_id": id, "text": {"type": "string"}}, "required": ["session_id"]}}
     ])
+}
+
+/// `agentsignals mcp`: an MCP server on standard input and output for clients that start their
+/// servers as a command. Each JSON-RPC line goes to the running app's /mcp with the token from
+/// the app's data folder; the answer comes back unchanged. Logs only on stderr.
+pub fn bridge() {
+    use std::io::{BufRead, Write};
+    let stdin = std::io::stdin();
+    let mut stdout = std::io::stdout();
+    for line in stdin.lock().lines().map_while(Result::ok) {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let id = serde_json::from_str::<Value>(&line).ok().and_then(|v| v.get("id").cloned());
+        let answer = match forward(&line) {
+            Ok(Some(body)) => body,
+            Ok(None) => continue,
+            Err(message) => match id {
+                // A notification gets no answer, not even an error.
+                None => {
+                    eprintln!("agentsignals mcp: {message}");
+                    continue;
+                }
+                Some(id) => rpc_error(id, -32000, &message).to_string(),
+            },
+        };
+        if writeln!(stdout, "{}", answer.replace('\n', " ")).and_then(|_| stdout.flush()).is_err() {
+            return;
+        }
+    }
+}
+
+/// One message to the app: its answer, `None` for an accepted notification.
+fn forward(line: &str) -> std::result::Result<Option<String>, String> {
+    use std::io::{Read, Write};
+    let path = crate::state::data_dir().join("mcp-token");
+    let token = std::fs::read_to_string(&path).map_err(|_| format!("no Agent Signals token at {}: start Agent Signals once, it creates it", path.display()))?;
+    let addr = (std::net::Ipv4Addr::LOCALHOST, crate::http::PORT).into();
+    let mut s = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(2)).map_err(|_| "Agent Signals is not running: start the app, then try again".to_string())?;
+    // wait_for_reply waits up to MAX_WAIT_S.
+    let _ = s.set_read_timeout(Some(Duration::from_secs(MAX_WAIT_S + 15)));
+    let request = format!(
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{line}",
+        token.trim(),
+        line.len()
+    );
+    s.write_all(request.as_bytes()).map_err(|e| format!("Agent Signals did not take the request: {e}"))?;
+    let mut answer = Vec::new();
+    s.read_to_end(&mut answer).map_err(|e| format!("Agent Signals did not answer: {e}"))?;
+    let answer = String::from_utf8_lossy(&answer);
+    let (head, body) = answer.split_once("\r\n\r\n").unwrap_or((&answer, ""));
+    let status = head.split_whitespace().nth(1).unwrap_or("");
+    match status {
+        "200" => Ok(Some(body.to_string())),
+        "202" => Ok(None),
+        "401" => Err("Agent Signals rejected the token: restart Agent Signals (or delete the mcp-token file and restart it to make a new one)".into()),
+        "" => Err("Agent Signals closed the connection without an answer; an older version without MCP may be running".into()),
+        s => Err(format!("Agent Signals answered HTTP {s}: {}", body.trim())),
+    }
 }

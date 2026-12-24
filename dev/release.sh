@@ -34,6 +34,8 @@ echo "Agent Signals $version"
 # Both architectures, so the download runs on Apple silicon and on Intel.
 RUSTFLAGS="--remap-path-prefix=$cargo_home=/cargo --remap-path-prefix=$repo=/build"
 export RUSTFLAGS
+# A release build: no "dev build" number in the title bar.
+export AGENTSIGNALS_RELEASE=1
 CARGO_TARGET_DIR="$dist"
 export CARGO_TARGET_DIR
 cd "$repo"

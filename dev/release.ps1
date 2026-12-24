@@ -12,6 +12,8 @@ $repo = (Resolve-Path "$PSScriptRoot\..").Path
 $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
 $env:RUSTFLAGS = "--remap-path-prefix=$cargoHome=/cargo --remap-path-prefix=$repo=/build -C link-arg=/PDBALTPATH:%_PDB%"
 $env:CARGO_TARGET_DIR = Join-Path $repo 'target\dist'
+# A release build: no "dev build" number in the title bar.
+$env:AGENTSIGNALS_RELEASE = '1'
 $version = (Select-String -Path (Join-Path $repo 'Cargo.toml') -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
 $targets = [ordered]@{ 'x64' = 'x86_64-pc-windows-msvc'; 'arm64' = 'aarch64-pc-windows-msvc' }
 Push-Location $repo

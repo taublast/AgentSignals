@@ -644,7 +644,7 @@ fn on_main(work: impl FnOnce(MainThreadMarker) + Send + 'static) {
 /// windows of winit's besides.
 fn own_window(mtm: MainThreadMarker) -> Option<objc2::rc::Retained<NSWindow>> {
     let app = NSApplication::sharedApplication(mtm);
-    app.windows().into_iter().find(|w| w.title().to_string() == crate::TITLE)
+    app.windows().into_iter().find(|w| w.title().to_string() == crate::window_title())
 }
 
 /// Makes this app's Dock icon jump until the user comes to it.

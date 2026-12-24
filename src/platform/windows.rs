@@ -438,7 +438,7 @@ fn own_window() -> Option<HWND> {
         }
         let mut buf = [0u16; 64];
         let n = unsafe { GetWindowTextW(hwnd, &mut buf) } as usize;
-        if String::from_utf16_lossy(&buf[..n]) == crate::TITLE {
+        if String::from_utf16_lossy(&buf[..n]) == crate::window_title() {
             *found = Some(hwnd);
             return false.into();
         }
