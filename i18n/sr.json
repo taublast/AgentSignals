@@ -167,5 +167,8 @@
  "Hand sessions their messages": "Predaj sesijama njihove poruke",
  "Adds hooks to Claude Code: a session gets the messages other agents left it when its turn ends, on your next prompt and when it starts, even if it does not watch its inbox.": "Dodaje hookove u Claude Code: sesija dobija poruke drugih agenata na kraju svog poteza, uz tvoju sledeću poruku i pri pokretanju, čak i kad ne prati svoje sanduče.",
  "Memory and CPU in the title": "Memorija i CPU u naslovu",
- "The window title shows how much of the computer's memory and processor is in use, every 3 seconds.": "Naslov prozora na svake 3 sekunde pokazuje koliko memorije i procesora računara je u upotrebi."
+ "The window title shows how much of the computer's memory and processor is in use, every 3 seconds.": "Naslov prozora na svake 3 sekunde pokazuje koliko memorije i procesora računara je u upotrebi.",
+ "in background": "u pozadini",
+ "working in background": "radi u pozadini",
+ "Its turn ended, but background tasks it started still run: it is still working.": "Potez je završen, ali pozadinski zadaci koje je pokrenula još rade: i dalje radi."
 }

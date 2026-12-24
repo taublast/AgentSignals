@@ -342,6 +342,7 @@ fn status_bar() -> Build<SkiaLayout> {
             "question" => Some(pal().question),
             "busy" => Some(pal().busy),
             "idle" => Some(pal().idle),
+            "background" => Some(pal().background),
             _ => None,
         };
         SkiaRow::new().spacing(5).observe(move |me, app: &App| me.set_is_visible(n(app) > 0)).children((
@@ -370,11 +371,11 @@ fn status_bar() -> Build<SkiaLayout> {
                 .accessibility_role(Aria::STATUS)
                 .observe(|me, app: &App| {
                     let n = |s: &str| app.sessions.iter().filter(|x| x.status == s).count();
-                    let parts = [(n("waiting"), tr("waiting")), (n("busy"), tr("working")), (n("question"), tr("asked")), (n("idle"), tr("idle")), (app.inactive.len(), tr("closed"))];
+                    let parts = [(n("waiting"), tr("waiting")), (n("busy"), tr("working")), (n("background"), tr("in background")), (n("question"), tr("asked")), (n("idle"), tr("idle")), (app.inactive.len(), tr("closed"))];
                     let text: Vec<String> = parts.iter().filter(|(n, _)| *n > 0).map(|(n, w)| trf("{count} {word}", &[("count", &n.to_string()), ("word", w)])).collect();
                     me.set_accessibility_label(if text.is_empty() { tr("No sessions").to_string() } else { text.join(", ") });
                 })
-                .children((count("waiting", tr("waiting")), count("busy", tr("working")), count("question", tr("asked")), count("idle", tr("idle")), count("closed", tr("closed")))),
+                .children((count("waiting", tr("waiting")), count("busy", tr("working")), count("background", tr("in background")), count("question", tr("asked")), count("idle", tr("idle")), count("closed", tr("closed")))),
             // While signals are muted the bar says so; a click turns them back on.
             SkiaShape::new()
                 .column(1)
@@ -817,6 +818,7 @@ fn help_page() -> Build<SkiaShape> {
             heading(tr("The rows")),
             dot_line(pal().waiting, tr("Claude Code waits for you: a permission dialog or an input prompt.")),
             dot_line(pal().busy, tr("The session is working.")),
+            dot_line(pal().background, tr("Its turn ended, but background tasks it started still run: it is still working.")),
             dot_line(pal().question, tr("The last answer asked you something; the question is on the row.")),
             dot_line(pal().finished, tr("It just finished and you have not looked yet.")),
             dot_line(pal().idle, tr("Idle, or closed.")),
@@ -1791,6 +1793,7 @@ fn status_color(status: &str) -> Color {
         "waiting" => hex(pal().waiting),
         "question" => hex(pal().question),
         "busy" => hex(pal().busy),
+        "background" => hex(pal().background),
         _ => hex(pal().idle),
     }
 }
@@ -1819,6 +1822,7 @@ fn session_row(pid: u32, name: String) -> Build<SkiaShape> {
                 "waiting" => trf("waiting for you: {what}", &[("what", &s.waiting_for)]),
                 "question" => trf("asks you: {what}", &[("what", &s.waiting_for)]),
                 "busy" => tr("working").into(),
+                "background" => tr("working in background").into(),
                 _ if app.unseen.contains(&s.id) => tr("finished").into(),
                 _ => tr("idle").into(),
             };
@@ -1900,7 +1904,7 @@ fn session_row(pid: u32, name: String) -> Build<SkiaShape> {
                     let tasks = app.tasks.get(s.transcript_id()).copied().unwrap_or(0);
                     let text = if !note.is_empty() {
                         note.to_string()
-                    } else if tasks > 0 && s.status == "idle" {
+                    } else if tasks > 0 && s.status == "background" {
                         trf("{count} background tasks running", &[("count", &tasks.to_string())])
                     } else if !s.waiting_for.is_empty() {
                         s.waiting_for.clone()

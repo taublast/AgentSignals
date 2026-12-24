@@ -167,5 +167,8 @@
  "Hand sessions their messages": "Sitzungen ihre Nachrichten geben",
  "Adds hooks to Claude Code: a session gets the messages other agents left it when its turn ends, on your next prompt and when it starts, even if it does not watch its inbox.": "Fügt Claude Code Hooks hinzu: Eine Sitzung erhält die Nachrichten anderer Agenten am Ende ihres Zuges, bei deiner nächsten Eingabe und beim Start, auch wenn sie ihren Posteingang nicht beobachtet.",
  "Memory and CPU in the title": "Speicher und CPU im Titel",
- "The window title shows how much of the computer's memory and processor is in use, every 3 seconds.": "Der Fenstertitel zeigt alle 3 Sekunden, wie viel Arbeitsspeicher und Prozessor des Computers belegt sind."
+ "The window title shows how much of the computer's memory and processor is in use, every 3 seconds.": "Der Fenstertitel zeigt alle 3 Sekunden, wie viel Arbeitsspeicher und Prozessor des Computers belegt sind.",
+ "in background": "im Hintergrund",
+ "working in background": "arbeitet im Hintergrund",
+ "Its turn ended, but background tasks it started still run: it is still working.": "Sein Zug ist vorbei, aber gestartete Hintergrundaufgaben laufen noch: Es arbeitet weiter."
 }

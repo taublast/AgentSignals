@@ -470,8 +470,10 @@ pub fn diff(old: &HashMap<u32, Session>, new: &HashMap<u32, Session>, now: u64) 
             Some(o) if o.status == n.status => {}
             Some(_) if n.status == "waiting" => events.push(event(n, "waiting", 0)),
             // A turn that ended with a question is finished too: the session stopped and waits.
-            Some(o) if o.status == "busy" && (n.status == "idle" || n.status == "question") => events.push(event(n, "finished", now.saturating_sub(o.since_ms))),
-            Some(o) if n.status == "busy" && (o.status == "idle" || o.status == "question") => events.push(event(n, "resumed", 0)),
+            Some(o) if o.status == "busy" && matches!(n.status.as_str(), "idle" | "question" | "background") => events.push(event(n, "finished", now.saturating_sub(o.since_ms))),
+            // Its last background task ended.
+            Some(o) if o.status == "background" && n.status == "idle" => events.push(event(n, "tasks_done", 0)),
+            Some(o) if n.status == "busy" && matches!(o.status.as_str(), "idle" | "question" | "background") => events.push(event(n, "resumed", 0)),
             Some(_) => {}
         }
     }
@@ -599,8 +601,9 @@ pub fn sort_sessions(list: &mut [Session]) {
         let rank = match s.status.as_str() {
             "waiting" => 0,
             "busy" => 1,
-            "question" => 2,
-            _ => 3,
+            "background" => 2,
+            "question" => 3,
+            _ => 4,
         };
         // Within a status, the newest change on top: the question asked last, the session that
         // started working or waiting last, the one that finished last.
@@ -672,6 +675,17 @@ mod tests {
             kinds,
             vec![(1, "finished".into(), 9_000), (3, "waiting".into(), 0), (4, "closed".into(), 0), (6, "started".into(), 0)]
         );
+    }
+
+    #[test]
+    fn background_transitions() {
+        let old = map(&[s(1, "busy", 1_000), s(2, "background", 0), s(3, "background", 0)]);
+        let new = map(&[s(1, "background", 9_000), s(2, "idle", 0), s(3, "busy", 0)]);
+        let kinds: Vec<(u32, String)> = diff(&old, &new, 10_000).into_iter().map(|e| (e.pid, e.kind)).collect();
+        assert_eq!(kinds, vec![(1, "finished".into()), (2, "tasks_done".into()), (3, "resumed".into())]);
+        let mut list = vec![s(1, "idle", 0), s(2, "question", 0), s(3, "background", 0), s(4, "busy", 0), s(5, "waiting", 0)];
+        sort_sessions(&mut list);
+        assert_eq!(list.iter().map(|x| x.status.as_str()).collect::<Vec<_>>(), ["waiting", "busy", "background", "question", "idle"]);
     }
 
     #[test]

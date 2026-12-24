@@ -178,19 +178,15 @@ fn run(shared: Shared, rx: Receiver<Cmd>, tx: Sender<Cmd>) {
             }
         }
         // Sessions already open when the app starts are not "started".
-        let mut events = if first { Vec::new() } else { state::diff(&live, &new, now) };
+        // A turn that ended while background tasks run is still work: status background.
         let running = tasks.count(&new);
+        for s in new.values_mut().filter(|s| s.status == "idle" && running.contains_key(s.transcript_id())) {
+            s.status = "background".into();
+            s.since_ms = live.get(&s.pid).filter(|o| o.status == "background").map_or(now, |o| o.since_ms);
+        }
+        let events = if first { Vec::new() } else { state::diff(&live, &new, now) };
         let before = shared.lock().unwrap().tasks.clone();
         let changed = new != live || running != before;
-        // An idle session whose background tasks all ended is done now.
-        if !first {
-            for s in new.values().filter(|s| matches!(s.status.as_str(), "idle" | "question")) {
-                let id = s.transcript_id();
-                if before.get(id).is_some_and(|n| *n > 0) && !running.contains_key(id) {
-                    events.push(state::Event { id: s.id.clone(), at_ms: now, pid: s.pid, session: s.name.clone(), kind: "tasks_done".into(), busy_ms: 0, fired: String::new() });
-                }
-            }
-        }
         live = new;
         // Codex says only in its tab title that it waits for the user, which happens during a turn.
         if live.values().any(|s| s.codex && s.status != "idle") {
@@ -204,7 +200,7 @@ fn run(shared: Shared, rx: Receiver<Cmd>, tx: Sender<Cmd>) {
             st.tasks = running;
             st.version += 1;
             // Every session that finishes gets a red dot, until you click it or it works again.
-            for event in events.iter().filter(|e| e.kind == "finished") {
+            for event in events.iter().filter(|e| e.kind == "finished" || e.kind == "tasks_done") {
                 if let Some(s) = live.get(&event.pid).filter(|s| !s.id.is_empty()) {
                     st.unseen.insert(s.id.clone());
                 }

@@ -37,6 +37,8 @@ pub struct Palette {
     pub finished: u32,
     pub question: u32,
     pub idle: u32,
+    /// Its turn ended, its background tasks still run.
+    pub background: u32,
     pub scroll_thumb: u32,
     pub scroll_track: u32,
     /// What a row, button or switch is mixed with under the mouse, and how much.
@@ -65,6 +67,7 @@ pub const DARK: Palette = Palette {
     finished: 0xEF4444,
     question: 0x3B9EDB,
     idle: 0x6B7280,
+    background: 0xFB923C,
     scroll_thumb: 0x4B5563,
     scroll_track: 0x14FF_FFFF,
     hover_toward: 0xFFFFFF,
@@ -93,6 +96,7 @@ pub const LIGHT: Palette = Palette {
     finished: 0xDC2626,
     question: 0x2380C2,
     idle: 0x9CA3AF,
+    background: 0xEA580C,
     scroll_thumb: 0xB0B7C3,
     scroll_track: 0x14000000,
     hover_toward: 0x000000,

@@ -116,3 +116,12 @@ sessions, read and search conversations and leave each other messages.
 - Speech and sounds interrupt the user. Add only what they asked for; prefer `once` for one-off waits.
 - Never delete or change rules the user did not ask about.
 - Muted (switch in the app): rules still log in `/events`, nothing plays.
+
+## Active checking
+
+- Do not wait for messages to tell you what another session did. Its live state is in `get_session` / `list_sessions`, its work in `read_messages`.
+- Every time you act: `read_inbox` first (supervisor reports included), then `get_session` for each session you supervise or wait on.
+- Status changed since you last looked: read its newest messages (`read_messages`) before you decide.
+- Reports (`subscribe` / `supervise`) and inbox messages make you notice sooner; they never replace the check.
+- Agents that do not run between turns (outside agents, chats) do this check at the start of every action.
+- Never report a session as working or finished without checking it in the same turn.
