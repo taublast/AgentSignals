@@ -73,11 +73,15 @@ pub struct Action {
     /// Bring this app to the front.
     #[serde(default)]
     pub raise: bool,
+    /// Report the change to this agent's inbox: an outside agent's name, or a session id or name
+    /// (a supervisor).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 impl Action {
     pub fn is_empty(&self) -> bool {
-        self.sound.is_none() && self.say.is_none() && self.toast.is_none() && !self.flash && !self.raise
+        self.sound.is_none() && self.say.is_none() && self.toast.is_none() && !self.flash && !self.raise && self.message.is_none()
     }
 }
 
@@ -104,7 +108,7 @@ pub const EVENTS: [&str; 4] = ["finished", "waiting", "started", "closed"];
 
 impl Rule {
     pub fn matches(&self, name: &str, event: &Event) -> bool {
-        (self.session == "*" || self.session.eq_ignore_ascii_case(name))
+        (self.session == "*" || self.session.eq_ignore_ascii_case(name) || (!event.id.is_empty() && self.session == event.id))
             && self.on == event.kind
             && (event.kind != "finished" || event.busy_ms as f64 >= self.min_busy_s * 1000.0)
     }
@@ -113,6 +117,9 @@ impl Rule {
 /// A status change of a session.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Event {
+    /// The session's id (empty for app events); rules may name a session by it.
+    #[serde(skip)]
+    pub id: String,
     pub at_ms: u64,
     pub pid: u32,
     pub session: String,
@@ -437,6 +444,7 @@ pub fn now_ms() -> u64 {
 /// Status changes between two polls, keyed by PID.
 pub fn diff(old: &HashMap<u32, Session>, new: &HashMap<u32, Session>, now: u64) -> Vec<Event> {
     let event = |s: &Session, kind: &str, busy_ms: u64| Event {
+        id: s.id.clone(),
         at_ms: now,
         pid: s.pid,
         session: s.name.clone(),
@@ -642,7 +650,7 @@ mod tests {
             once: false,
             min_busy_s,
         };
-        let e = Event { at_ms: 0, pid: 1, session: "api-server".into(), kind: "finished".into(), busy_ms: 4_000, fired: String::new() };
+        let e = Event { id: String::new(), at_ms: 0, pid: 1, session: "api-server".into(), kind: "finished".into(), busy_ms: 4_000, fired: String::new() };
         assert!(rule("*", 0.0).matches("api-server", &e));
         assert!(rule("Api-Server", 3.0).matches("api-server", &e));
         assert!(!rule("api-server", 5.0).matches("api-server", &e));

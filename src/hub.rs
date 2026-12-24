@@ -429,6 +429,38 @@ pub fn send(shared: &Shared, out: Outgoing) -> Result<Value> {
 }
 
 /// An outside agent's mailbox key: its name, lowercase, letters, digits and dashes.
+/// Tells a supervisor (an outside agent's name, or a session) that a supervised session changed
+/// status, with the end of its last answer; what it did, for the event log.
+pub fn report(shared: &Shared, event: &crate::state::Event, waiting: &str, to: &str) -> String {
+    let id = sessions(shared).into_iter().find(|s| s.pid == Some(event.pid) && s.status != "closed").map(|s| s.session_id).unwrap_or_default();
+    let last = (!id.is_empty())
+        .then(|| messages(shared, &id, None, 4, false).ok())
+        .flatten()
+        .and_then(|p| p.messages.into_iter().rev().find(|m| m.role == "assistant"))
+        .map(|m| m.text.chars().take(500).collect::<String>())
+        .unwrap_or_default();
+    let what = match event.kind.as_str() {
+        "waiting" if !waiting.is_empty() => format!("waits for you: {waiting}"),
+        kind => kind.to_string(),
+    };
+    let mut text = format!("{} {what} (session_id {id})", event.session);
+    if !last.is_empty() {
+        text.push_str(&format!("\nLast answer: {last}"));
+    }
+    let to_session = session(shared, to).ok().filter(|s| s.status != "closed");
+    let out = Outgoing {
+        session_id: to_session.as_ref().map(|s| s.session_id.clone()).unwrap_or_default(),
+        to_agent: if to_session.is_some() { String::new() } else { to.to_string() },
+        text,
+        from: "agent-signals".into(),
+        ..Default::default()
+    };
+    match send(shared, out) {
+        Ok(_) => format!("reported to {to}"),
+        Err(e) => format!("report to {to} failed: {}", e.message),
+    }
+}
+
 /// Outside agents that have a mailbox here (sent or got a message): their names, for to_agent.
 pub fn agents() -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(crate::state::data_dir().join("mailbox"))

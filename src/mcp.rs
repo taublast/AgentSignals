@@ -183,6 +183,29 @@ fn call(name: &str, a: &Value, shared: &Shared) -> hub::Result<Vec<Value>> {
                 vec![json!({"type": "resource", "resource": {"uri": format!("agent-signals://attachment/{name}"), "mimeType": if att.mime.is_empty() { "application/octet-stream" } else { &att.mime }, "blob": att.data}})]
             }
         }
+        "supervise" | "unsupervise" => {
+            let session = hub::session(shared, &need("session_id")?)?;
+            let supervisor = need("supervisor")?;
+            let mut st = shared.lock().unwrap();
+            let ids: Vec<u32> = st.rules.iter().filter(|r| (r.session == session.session_id || r.session.eq_ignore_ascii_case(&session.name)) && r.action.message.as_deref() == Some(supervisor.as_str())).map(|r| r.id).collect();
+            for id in ids {
+                st.remove_rule(id);
+            }
+            if name == "supervise" {
+                for on in ["finished", "waiting"] {
+                    st.add_rule(crate::state::Rule {
+                        id: 0,
+                        // By id: the session's name can change (a new one is named after its first prompt).
+                        session: session.session_id.clone(),
+                        on: on.into(),
+                        action: crate::state::Action { message: Some(supervisor.clone()), ..Default::default() },
+                        once: false,
+                        min_busy_s: 0.0,
+                    });
+                }
+            }
+            text(json!({"session_id": session.session_id, "name": session.name, "supervisor": supervisor, "supervised": name == "supervise"}))
+        }
         "start_session" => {
             let (allowed, mode) = {
                 let st = shared.lock().unwrap();
@@ -260,6 +283,8 @@ fn tools() -> Value {
         {"name": "get_attachment", "title": "Get attachment", "annotations": ro,
          "description": "An attachment of a mailbox message, as image or file content.",
          "inputSchema": {"type": "object", "properties": {"session_id": id, "agent": {"type": "string", "description": "instead of session_id, for an outside agent's message"}, "message_id": {"type": "string"}, "index": {"type": "integer", "default": 0}}, "required": ["message_id"]}},
+        {"name": "supervise", "description": "Makes supervisor (an outside agent's name such as grok, or a session_id) get a message in its inbox each time this session finishes a turn or waits for the user, with the end of its last answer. Done by Agent Signals itself from the session's status, no help from the supervised agent. Kept across restarts.", "inputSchema": {"type": "object", "required": ["session_id", "supervisor"], "properties": {"session_id": id, "supervisor": {"type": "string"}}}},
+        {"name": "unsupervise", "description": "Stops the reports supervise started for this session and supervisor.", "inputSchema": {"type": "object", "required": ["session_id", "supervisor"], "properties": {"session_id": id, "supervisor": {"type": "string"}}}},
         {"name": "start_session", "description": "Starts a new Claude Code (agent claude, default) or Codex (agent codex) session in a new terminal tab, with prompt as its first message, in cwd (default: the user's home folder). Only when the user allowed it in Agent Signals Settings; the session runs in the permission mode the user chose there. Waits up to 30 s for the session to appear and returns it (state started), else state starting.", "inputSchema": {"type": "object", "required": ["prompt"], "properties": {"agent": {"type": "string", "enum": ["claude", "codex"]}, "prompt": {"type": "string"}, "cwd": {"type": "string"}, "name": {"type": "string", "description": "session name (Claude Code)"}}}},
         {"name": "set_note", "title": "Set note",
          "description": "A line shown under the session's row in Agent Signals; empty text clears it.",

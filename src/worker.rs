@@ -216,7 +216,18 @@ fn run(shared: Shared, rx: Receiver<Cmd>, tx: Sender<Cmd>) {
                 let tab = live.get(&event.pid).map_or(String::new(), tab_title);
                 let fired: Vec<String> = rules
                     .iter()
-                    .map(|rule| if muted { "muted".into() } else { execute(&signals, &tx, &rule.action, &event.session, &waiting, &tab) })
+                    .map(|rule| {
+                        // A report to a supervisor is not a sound: it goes out muted too.
+                        let report = rule.action.message.as_ref().map(|to| crate::hub::report(&shared, &event, &waiting, to));
+                        let signal = if rule.action.message.is_some() && rule.action.sound.is_none() && rule.action.say.is_none() && rule.action.toast.is_none() && !rule.action.flash && !rule.action.raise {
+                            String::new()
+                        } else if muted {
+                            "muted".into()
+                        } else {
+                            execute(&signals, &tx, &rule.action, &event.session, &waiting, &tab)
+                        };
+                        [signal, report.unwrap_or_default()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(", ")
+                    })
                     .collect();
                 event.fired = fired.join("; ");
                 fired_events.push(event);
@@ -299,11 +310,11 @@ fn remember(
 
 /// A session that could not be reopened, and why, in Recent.
 fn log_failed(shared: &Shared, label: &str, why: String) {
-    shared.lock().unwrap().log(Event { at_ms: state::now_ms(), pid: 0, session: label.into(), kind: "not reopened".into(), busy_ms: 0, fired: why });
+    shared.lock().unwrap().log(Event { id: String::new(), at_ms: state::now_ms(), pid: 0, session: label.into(), kind: "not reopened".into(), busy_ms: 0, fired: why });
 }
 
 fn log_reopen(st: &mut state::State, count: usize) {
-    st.log(Event { at_ms: state::now_ms(), pid: 0, session: format!("{count} sessions"), kind: "reopened".into(), busy_ms: 0, fired: String::new() });
+    st.log(Event { id: String::new(), at_ms: state::now_ms(), pid: 0, session: format!("{count} sessions"), kind: "reopened".into(), busy_ms: 0, fired: String::new() });
 }
 
 /// Reopens a closed session, in `mode` when given, else in the mode it last ran in.
@@ -318,7 +329,7 @@ fn reopen_one(shared: &Shared, memory: &mut Memory, id: String, mode: Option<Str
     match restore::reopen_one(s.clone(), &memory.reopen_home_in, mode) {
         Ok(()) => {
             memory.reopening.insert(id, Instant::now());
-            shared.lock().unwrap().log(Event { at_ms: state::now_ms(), pid: 0, session: s.label, kind: "reopened".into(), busy_ms: 0, fired: String::new() });
+            shared.lock().unwrap().log(Event { id: String::new(), at_ms: state::now_ms(), pid: 0, session: s.label, kind: "reopened".into(), busy_ms: 0, fired: String::new() });
         }
         Err(why) => log_failed(shared, &s.label, why),
     }
@@ -372,6 +383,7 @@ fn command(signals: &Signals, shared: &Shared, memory: &mut Memory, tx: &Sender<
             let tab = shared.lock().unwrap().sessions.iter().find(|s| s.name.eq_ignore_ascii_case(&name)).map_or(String::new(), tab_title);
             let fired = if muted { "muted".into() } else { execute(signals, tx, &action, &name, "", &tab) };
             shared.lock().unwrap().log(Event {
+                id: String::new(),
                 at_ms: state::now_ms(),
                 pid: 0,
                 session: name,
@@ -400,7 +412,7 @@ fn command(signals: &Signals, shared: &Shared, memory: &mut Memory, tx: &Sender<
                     e
                 }
             };
-            shared.lock().unwrap().log(Event { at_ms: state::now_ms(), pid, session: name, kind: "stop".into(), busy_ms: 0, fired });
+            shared.lock().unwrap().log(Event { id: String::new(), at_ms: state::now_ms(), pid, session: name, kind: "stop".into(), busy_ms: 0, fired });
         }
         Cmd::Focus(name) => {
             // Asked for by the user (a row or a notification): seen, also where the tab in front
@@ -422,7 +434,7 @@ fn command(signals: &Signals, shared: &Shared, memory: &mut Memory, tx: &Sender<
                     };
                     let mut st = shared.lock().unwrap();
                     st.notice = notice;
-                    st.log(Event { at_ms: state::now_ms(), pid: 0, session: name, kind: "focus".into(), busy_ms: 0, fired });
+                    st.log(Event { id: String::new(), at_ms: state::now_ms(), pid: 0, session: name, kind: "focus".into(), busy_ms: 0, fired });
                 }
                 None => tab_command(signals, shared, name, "focus", Signals::focus_tab),
             }
@@ -454,7 +466,7 @@ fn tab_command(signals: &Signals, shared: &Shared, name: String, kind: &str, run
     };
     let mut st = shared.lock().unwrap();
     st.notice = notice;
-    st.log(Event { at_ms: state::now_ms(), pid: 0, session: name, kind: kind.into(), busy_ms: 0, fired });
+    st.log(Event { id: String::new(), at_ms: state::now_ms(), pid: 0, session: name, kind: kind.into(), busy_ms: 0, fired });
 }
 
 /// Runs an action; returns what it did, errors included.
