@@ -1,0 +1,109 @@
+---
+name: agent-signals
+description: Use the Agent Signals desktop app to watch the Claude Code sessions on this machine and signal the user (sound, spoken text, notification, taskbar or Dock flash, focus a terminal tab). Trigger on "agent signals", "signals app", "play a sound when <agent> finishes", "say it out loud when", "notify me when", "tell me when <session> is done / needs input", "which agents are busy", "show a status for", "track the agents".
+---
+
+# Agent Signals
+
+Windows and macOS app in `<app-folder>` with a local HTTP API on `http://127.0.0.1:47801`. It lists every
+live Claude Code session on this machine (it reads `~/.claude/sessions` itself) and runs signals.
+`GET /` prints the API.
+
+## Start it when it is not running
+
+Windows:
+
+```powershell
+try { Invoke-RestMethod http://127.0.0.1:47801/sessions | Out-Null } catch {
+    Start-Process "<app-folder>\target\release\agentsignals.exe"
+    Start-Sleep 2
+}
+```
+
+macOS (the downloaded app in Applications, or the build in `<app-folder>`):
+
+```sh
+curl -s -o /dev/null http://127.0.0.1:47801/sessions || open -a "Agent Signals" || ("<app-folder>/target/release/agentsignals" &)
+```
+
+Not built yet: run `cargo build --release` in `<app-folder>` (see its README).
+
+## Turn the user's request into a rule
+
+The app watches the sessions itself; a rule fires even when no agent is around. Do not poll the
+sessions yourself to fire signals: add a rule.
+
+| The user says | Rule |
+|---|---|
+| "every time api-server finishes, play a sound" | `{session:"api-server", on:"finished", sound:"tada"}` (macOS: `"Glass"`; names from `GET /sounds`) |
+| "say it out loud when build-bot finishes" | `{session:"build-bot", on:"finished", say:"{name} finished"}` |
+| "tell me when build-bot is done" (one time) | `{session:"build-bot", on:"finished", say:"{name} finished", toast:"{name} finished", once:true}` |
+| "warn me when any agent needs me" | `{session:"*", on:"waiting", say:"{name} needs you", flash:true}` |
+| "ignore quick answers" | add `min_busy_s: 30` to a `finished` rule |
+
+- `on`: `finished` (busy to idle), `waiting` (asks for input or has a dialog open), `started`, `closed`.
+- `session`: the exact name from `GET /sessions` (case does not matter), or `*`. Check the name
+  there first.
+- Actions, any mix: `sound` (a name from `GET /sounds`, or a full path to a sound file), `say` (spoken),
+  `toast` (+ optional `title`), `flash`, `raise`. Text takes `{name}` and `{waiting}`.
+- Rules persist across restarts. List with `GET /rules`, remove with `DELETE /rules/<id>`.
+  Tell the user which rule you added (its id) and how it will sound.
+
+```powershell
+$r = @{ session = "api-server"; on = "finished"; sound = "tada"; say = "{name} finished" } | ConvertTo-Json
+Invoke-RestMethod -Method Post http://127.0.0.1:47801/rules -Body $r -ContentType application/json
+```
+
+```sh
+curl -s http://127.0.0.1:47801/rules -d '{"session":"api-server","on":"finished","sound":"Glass","say":"{name} finished"}'
+```
+
+## Other calls
+
+- Signal now: `POST /signal {say:"build done", sound:"chimes", session:"<your name>"}`.
+- A status line under a session: `POST /note {session:"<name>", text:"packing 3 of 7"}`; empty
+  `text` clears it.
+- `POST /focus {session}` selects that session's terminal tab (Windows Terminal, or Terminal.app on macOS). Only when the user asks: it
+  changes what they are looking at.
+- Tint a session's row: `POST /tint {session:"<name>", color:"#3B82F6"}`; empty `color` clears it,
+  `GET /tints` lists them. Only when the user asks.
+- `GET /events`: the last 50 status changes and what fired. Read it to check a rule worked.
+
+## Talking to other agents (MCP)
+
+Agents of any kind (Claude Code, Codex, Grok and others) reach the app as an MCP server: they see the
+sessions, read and search conversations and leave each other messages.
+
+- Connect: command `agentsignals mcp` (stdio; Windows puts it on the user's PATH, macOS:
+  `"/Applications/Agent Signals.app/Contents/MacOS/agentsignals" mcp`), or Streamable HTTP at
+  `http://127.0.0.1:47801/mcp` with `Authorization: Bearer <token>`. The token is the file `mcp-token`
+  in the app's data folder (`%APPDATA%\AgentSignals`, `~/Library/Application Support/AgentSignals`);
+  the stdio command reads it itself.
+- Add it to an agent once (all its sessions then get the tools and the welcome text that tells
+  them to watch their inbox; already running sessions get it after a restart):
+  - Claude Code: `claude mcp add --scope user agent-signals -- "<command>" mcp`
+  - Codex: `codex mcp add agent-signals -- "<command>" mcp`
+  - Others (Grok Bot, Cursor): a stdio server with command `agentsignals`, args `mcp`.
+  `<command>` is the full path, so tools started before the PATH change find it too: Windows
+  `%LOCALAPPDATA%\Programs\AgentSignals\agentsignals.exe`, macOS
+  `/Applications/Agent Signals.app/Contents/MacOS/agentsignals`.
+- Tools: `list_sessions`, `get_session`, `read_messages` (pass `next_cursor` back as `since`),
+  `list_agents` (outside agents to message with `to_agent`), `search_messages`, `wait_for_reply` (short, max 30 s, call again with the cursor),
+  `send_message`, `read_inbox`, `wait_for_inbox`, `get_attachment`, `set_note`, `start_session` (only when the user turned on Let agents start sessions in Settings; the session runs in the permission mode chosen there). Use `session_id`
+  everywhere; a unique name also works.
+- Send: `send_message {session_id, from:"<your name>", text}` to a session, or
+  `{to_agent:"grok", ...}` to an outside agent. The receiver reads it with `read_inbox`
+  (`{session_id}` for a session, `{agent:"grok"}` for an outside agent). Attachments: up to 8 MB
+  each, base64 `data` or a local `path`; `read_inbox` lists them without content, `get_attachment`
+  fetches one.
+- Be woken by new messages instead of polling: in Claude Code, run
+  `agentsignals watch-inbox <your session name>` in the background (Monitor); it prints one line per
+  message the moment it arrives. Other clients call `wait_for_inbox` with the `last_ms` of the
+  previous call as `after_ms`.
+- A session's row in the app shows "📨 N from <sender>" until the session reads its inbox.
+
+## Manners
+
+- Speech and sounds interrupt the user. Add only what they asked for; prefer `once` for one-off waits.
+- Never delete or change rules the user did not ask about.
+- Muted (switch in the app): rules still log in `/events`, nothing plays.

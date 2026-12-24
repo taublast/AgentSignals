@@ -1,0 +1,20 @@
+{
+  "name": "agent-signals",
+  "version": "1.0.0",
+  "description": "Lets your agent see the other AI agents on this computer (Claude Code, Codex, Grok and more), read and search their conversations, and exchange messages with them, through the Agent Signals desktop app.",
+  "author": {
+    "name": "AppoMobi"
+  },
+  "homepage": "https://github.com/taublast/AgentSignals",
+  "repository": "https://github.com/taublast/AgentSignals",
+  "license": "MIT",
+  "keywords": [
+    "agents",
+    "multi-agent",
+    "claude-code",
+    "codex",
+    "mcp",
+    "messaging"
+  ],
+  "logo": "assets/logo.png"
+}

@@ -1,0 +1,16 @@
+{
+  "name": "agent-signals",
+  "owner": {
+    "name": "AppoMobi"
+  },
+  "metadata": {
+    "description": "Agent Signals: the AI agents on your computer see each other and exchange messages."
+  },
+  "plugins": [
+    {
+      "name": "agent-signals",
+      "source": "plugin",
+      "description": "See the other AI agents on this computer, read their conversations and message them."
+    }
+  ]
+}
