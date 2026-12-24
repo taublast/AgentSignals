@@ -1,0 +1,628 @@
+//! What agents can see and exchange, independent of how they reach it: the session list (live
+//! and closed), each session's conversation, search, and the mailbox agents leave messages in.
+//! The MCP server (`mcp.rs`) speaks it today; any other transport (a remote relay, a web app)
+//! calls the same functions and gets the same JSON.
+
+use crate::state::Shared;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Seek, SeekFrom};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+/// A conversation read in one call: at most this many messages.
+pub const MAX_LIMIT: usize = 200;
+/// Largest attachment accepted or returned inline (bytes before base64).
+pub const MAX_ATTACHMENT: usize = 8 << 20;
+/// How much of a transcript's end is read for its newest messages, at most.
+const TAIL_BYTES: u64 = 16 << 20;
+
+/// Why a call failed: a code clients can branch on and a sentence for people.
+#[derive(Debug)]
+pub struct Error {
+    pub code: &'static str,
+    pub message: String,
+}
+
+fn err(code: &'static str, message: impl Into<String>) -> Error {
+    Error { code, message: message.into() }
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// One session as agents see it.
+#[derive(Clone, Debug, Serialize)]
+pub struct SessionInfo {
+    /// Stable id: Claude Code's session id or Codex's thread id.
+    pub session_id: String,
+    pub name: String,
+    /// `claude` or `codex`.
+    pub agent: &'static str,
+    /// `busy`, `idle`, `waiting`, `question` or `closed`.
+    pub status: String,
+    /// What a waiting session waits for, or the question it asked.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub waiting_for: String,
+    pub cwd: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub note: String,
+    /// Epoch ms the status started (closed: when it closed, 0 when unknown).
+    pub since_ms: u64,
+    /// Where it runs: `terminal`, `vscode`, `background` (a job without a window) or `closed`.
+    pub place: &'static str,
+    /// Its process, while it runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    /// Its Remote Control session (claude.ai/code), when Remote Control is on.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub remote: String,
+    /// The file its conversation is kept in on this computer.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub transcript: String,
+    /// Messages other agents left for it that it has not read.
+    pub unread: usize,
+}
+
+/// Every session: the live ones in the order the window shows them, then the closed ones the app
+/// remembers.
+pub fn sessions(shared: &Shared) -> Vec<SessionInfo> {
+    let st = shared.lock().unwrap();
+    let mut list: Vec<SessionInfo> = st
+        .sessions
+        .iter()
+        .map(|s| SessionInfo {
+            session_id: s.transcript_id().to_string(),
+            name: s.name.clone(),
+            agent: if s.codex { "codex" } else { "claude" },
+            status: s.status.clone(),
+            waiting_for: s.waiting_for.clone(),
+            cwd: s.cwd.clone(),
+            title: s.title.clone(),
+            note: st.note(&s.name).to_string(),
+            since_ms: s.since_ms,
+            place: if s.vscode {
+                "vscode"
+            } else if s.background {
+                "background"
+            } else {
+                "terminal"
+            },
+            pid: Some(s.pid),
+            remote: s.remote.clone(),
+            transcript: String::new(),
+            unread: 0,
+        })
+        .collect();
+    for saved in st.reopen.iter().chain(&st.inactive) {
+        if list.iter().any(|s| s.session_id == saved.id) {
+            continue;
+        }
+        let name = if saved.name.is_empty() { saved.label.clone() } else { saved.name.clone() };
+        list.push(SessionInfo {
+            session_id: saved.id.clone(),
+            note: st.note(&name).to_string(),
+            name,
+            agent: if saved.codex { "codex" } else { "claude" },
+            status: "closed".into(),
+            waiting_for: String::new(),
+            cwd: saved.cwd.clone(),
+            title: String::new(),
+            since_ms: saved.closed_at,
+            place: "closed",
+            pid: None,
+            remote: String::new(),
+            transcript: String::new(),
+            unread: 0,
+        });
+    }
+    drop(st);
+    for s in &mut list {
+        s.transcript = transcript_of(s).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        s.unread = mailbox::unread(&s.session_id);
+    }
+    list
+}
+
+/// One session by id (or by name when no id matches and the name is unique).
+pub fn session(shared: &Shared, id: &str) -> Result<SessionInfo> {
+    let all = sessions(shared);
+    if let Some(s) = all.iter().find(|s| s.session_id == id) {
+        return Ok(s.clone());
+    }
+    let named: Vec<&SessionInfo> = all.iter().filter(|s| s.name.eq_ignore_ascii_case(id)).collect();
+    match named.as_slice() {
+        [one] => Ok((*one).clone()),
+        [] => Err(err("unknown_session", format!("no session {id}; list_sessions gives the ids"))),
+        _ => Err(err("ambiguous_session", format!("{} sessions are named {id}; use the session_id", named.len()))),
+    }
+}
+
+fn transcript_of(s: &SessionInfo) -> Option<PathBuf> {
+    if s.agent == "codex" { crate::codex::rollout(&s.session_id) } else { crate::restore::transcript(&s.session_id) }
+}
+
+/// One message of a conversation.
+#[derive(Clone, Debug, Serialize)]
+pub struct Message {
+    /// Its place in the transcript (a byte offset): pass it as `since` to read what came after.
+    pub id: u64,
+    /// `user` or `assistant`.
+    pub role: &'static str,
+    pub at_ms: u64,
+    pub text: String,
+    /// A step the agent narrated while working, not the reply that ended its turn (Codex only).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub commentary: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<Image>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Image {
+    pub mime: String,
+    /// Base64, as the transcript keeps it.
+    pub data: String,
+}
+
+/// A page of a conversation.
+#[derive(Debug, Serialize)]
+pub struct Page {
+    pub messages: Vec<Message>,
+    /// Pass as `since` to get only what is new.
+    pub next_cursor: u64,
+}
+
+/// The conversation's messages after `since` (oldest first), or its newest `limit` without it.
+pub fn messages(shared: &Shared, id: &str, since: Option<u64>, limit: usize, images: bool) -> Result<Page> {
+    let s = session(shared, id)?;
+    let path = transcript_of(&s).ok_or_else(|| err("no_transcript", format!("no conversation file found for {}", s.name)))?;
+    read_page(&path, s.agent == "codex", since, limit.clamp(1, MAX_LIMIT), images)
+}
+
+fn read_page(path: &std::path::Path, codex: bool, since: Option<u64>, limit: usize, images: bool) -> Result<Page> {
+    let mut file = std::fs::File::open(path).map_err(|e| err("io", e.to_string()))?;
+    let len = file.metadata().map_err(|e| err("io", e.to_string()))?.len();
+    // From the cursor on, or the end of the file for the newest messages.
+    let start = match since {
+        Some(c) => c.min(len),
+        None => len.saturating_sub(TAIL_BYTES),
+    };
+    file.seek(SeekFrom::Start(start)).map_err(|e| err("io", e.to_string()))?;
+    let mut reader = BufReader::new(file);
+    let mut offset = start;
+    // A read that starts mid-file skips its first, partial line.
+    if since.is_none() && start > 0 {
+        let mut skip = Vec::new();
+        offset += reader.read_until(b'\n', &mut skip).unwrap_or(0) as u64;
+    }
+    let mut list = Vec::new();
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let n = reader.read_until(b'\n', &mut line).map_err(|e| err("io", e.to_string()))?;
+        // A line still being written ends the page: it is read next time.
+        if n == 0 || line.last() != Some(&b'\n') {
+            break;
+        }
+        let at = offset;
+        offset += n as u64;
+        let text = String::from_utf8_lossy(&line);
+        let parsed = if codex { codex_message(&text) } else { claude_message(&text, images) };
+        if let Some(mut m) = parsed {
+            m.id = at;
+            list.push(m);
+            if since.is_some() && list.len() >= limit {
+                break;
+            }
+        }
+    }
+    if since.is_none() && list.len() > limit {
+        list.drain(..list.len() - limit);
+    }
+    Ok(Page { messages: list, next_cursor: offset })
+}
+
+/// A Claude Code transcript line as a message: a prompt the user typed or text Claude wrote.
+fn claude_message(line: &str, images: bool) -> Option<Message> {
+    let user = line.contains(r#""type":"user""#);
+    if !user && !line.contains(r#""type":"assistant""#) {
+        return None;
+    }
+    let v: Value = serde_json::from_str(line).ok()?;
+    let flag = |k: &str| v.get(k).and_then(Value::as_bool).unwrap_or(false);
+    if flag("isSidechain") || flag("isMeta") || flag("isCompactSummary") {
+        return None;
+    }
+    let content = v.get("message")?.get("content")?;
+    let mut text = String::new();
+    let mut pics = Vec::new();
+    match content {
+        Value::String(s) => text.push_str(s),
+        Value::Array(parts) => {
+            for p in parts {
+                match p.get("type").and_then(Value::as_str) {
+                    Some("text") => {
+                        if !text.is_empty() {
+                            text.push('\n');
+                        }
+                        text.push_str(p.get("text").and_then(Value::as_str).unwrap_or(""));
+                    }
+                    Some("image") if images => {
+                        let src = p.get("source")?;
+                        if let (Some(mime), Some(data)) = (src.get("media_type").and_then(Value::as_str), src.get("data").and_then(Value::as_str)) {
+                            pics.push(Image { mime: mime.into(), data: data.into() });
+                        }
+                    }
+                    // Tool calls and their results are the agent's work, not the conversation.
+                    _ => {}
+                }
+            }
+        }
+        _ => return None,
+    }
+    let text = text.trim().to_string();
+    // Slash commands, their output and messages relayed from other sessions start with a tag.
+    if (text.is_empty() && pics.is_empty()) || (user && text.starts_with('<')) {
+        return None;
+    }
+    Some(Message { id: 0, role: if user { "user" } else { "assistant" }, at_ms: at_ms(&v), text, commentary: false, images: pics })
+}
+
+/// A Codex rollout line as a message: a completed user or agent message item.
+fn codex_message(line: &str) -> Option<Message> {
+    if !line.contains(r#""item_completed""#) || !(line.contains(r#""type":"UserMessage""#) || line.contains(r#""type":"AgentMessage""#)) {
+        return None;
+    }
+    let v: Value = serde_json::from_str(line).ok()?;
+    let item = v.get("payload")?.get("item")?;
+    let user = item.get("type")?.as_str()? == "UserMessage";
+    let text: Vec<&str> = item.get("content")?.as_array()?.iter().filter_map(|c| c.get("text").and_then(Value::as_str)).collect();
+    let text = text.join("\n").trim().to_string();
+    if text.is_empty() {
+        return None;
+    }
+    let commentary = item.get("phase").and_then(Value::as_str) == Some("commentary");
+    Some(Message { id: 0, role: if user { "user" } else { "assistant" }, at_ms: at_ms(&v), text, commentary, images: Vec::new() })
+}
+
+fn at_ms(v: &Value) -> u64 {
+    v.get("timestamp").and_then(Value::as_str).and_then(crate::answers::epoch_ms).unwrap_or(0)
+}
+
+/// One search hit.
+#[derive(Debug, Serialize)]
+pub struct Hit {
+    pub session_id: String,
+    pub name: String,
+    pub message: Message,
+}
+
+/// Messages containing `query` (any case), newest sessions first; one session when `id` is given.
+/// Reads whole transcripts, so it is for when an agent asks, never on a timer.
+pub fn search(shared: &Shared, query: &str, id: Option<&str>, limit: usize) -> Result<Vec<Hit>> {
+    let query = query.to_lowercase();
+    if query.trim().is_empty() {
+        return Err(err("bad_request", "query is empty"));
+    }
+    let targets = match id {
+        Some(id) => vec![session(shared, id)?],
+        None => sessions(shared),
+    };
+    let limit = limit.clamp(1, MAX_LIMIT);
+    let mut hits = Vec::new();
+    for s in targets {
+        let Some(path) = transcript_of(&s) else { continue };
+        let Ok(file) = std::fs::File::open(&path) else { continue };
+        let mut offset = 0u64;
+        let mut found = Vec::new();
+        for line in BufReader::new(file).split(b'\n').map_while(|l| l.ok()) {
+            let at = offset;
+            offset += line.len() as u64 + 1;
+            let text = String::from_utf8_lossy(&line);
+            // Cheap test first: most lines never mention it.
+            if !text.to_lowercase().contains(&query) {
+                continue;
+            }
+            let m = if s.agent == "codex" { codex_message(&text) } else { claude_message(&text, false) };
+            if let Some(mut m) = m.filter(|m| m.text.to_lowercase().contains(&query)) {
+                m.id = at;
+                found.push(m);
+            }
+        }
+        // Newest first within a session.
+        for m in found.into_iter().rev() {
+            hits.push(Hit { session_id: s.session_id.clone(), name: s.name.clone(), message: m });
+            if hits.len() >= limit {
+                return Ok(hits);
+            }
+        }
+    }
+    Ok(hits)
+}
+
+/// Waits until the session writes a reply after `after` (a cursor), or its status changes to one
+/// that needs the user or ends its turn, or `timeout` passes.
+pub fn wait_for_reply(shared: &Shared, id: &str, after: Option<u64>, timeout: Duration) -> Result<Value> {
+    let s = session(shared, id)?;
+    let path = transcript_of(&s).ok_or_else(|| err("no_transcript", format!("no conversation file found for {}", s.name)))?;
+    let codex = s.agent == "codex";
+    let after = match after {
+        Some(a) => a,
+        None => std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0),
+    };
+    let start_status = s.status.clone();
+    let end = Instant::now() + timeout;
+    loop {
+        let page = read_page(&path, codex, Some(after), MAX_LIMIT, false)?;
+        let replies: Vec<Message> = page.messages.into_iter().filter(|m| m.role == "assistant" && !m.commentary).collect();
+        let now = session(shared, id)?;
+        let turn_over = now.status != start_status && matches!(now.status.as_str(), "idle" | "waiting" | "question" | "closed");
+        if !replies.is_empty() && (turn_over || now.status != "busy") {
+            return Ok(json!({"reason": "reply", "status": now.status, "messages": replies, "next_cursor": page.next_cursor}));
+        }
+        if turn_over {
+            return Ok(json!({"reason": "status", "status": now.status, "waiting_for": now.waiting_for, "messages": replies, "next_cursor": page.next_cursor}));
+        }
+        if Instant::now() >= end {
+            return Ok(json!({"reason": "timeout", "status": now.status, "messages": replies, "next_cursor": page.next_cursor}));
+        }
+        // ponytail: half-second re-read of the transcript's new bytes while a client waits; a file watch if many clients wait at once.
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+/// A message an agent sends.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct Outgoing {
+    pub session_id: String,
+    pub text: String,
+    /// Who sends it: a session id, a session name or an outside agent's name ("grok").
+    #[serde(default)]
+    pub from: String,
+    #[serde(default)]
+    pub attachments: Vec<mailbox::Attachment>,
+    /// The same key sent twice delivers once.
+    #[serde(default)]
+    pub idempotency_key: String,
+}
+
+/// Leaves a message in the session's mailbox and shows it on the session's row. The session reads
+/// it with `read_inbox`.
+pub fn send(shared: &Shared, out: Outgoing) -> Result<Value> {
+    let s = session(shared, &out.session_id)?;
+    if out.text.trim().is_empty() && out.attachments.is_empty() {
+        return Err(err("bad_request", "nothing to send: text or attachments"));
+    }
+    for a in &out.attachments {
+        a.check()?;
+    }
+    let (id, fresh) = mailbox::put(&s.session_id, &out)?;
+    if fresh {
+        let mut st = shared.lock().unwrap();
+        let from = if out.from.is_empty() { "an agent".to_string() } else { out.from.clone() };
+        let unread = mailbox::unread(&s.session_id);
+        st.notes.insert(s.name.to_lowercase(), format!("📨 {unread} from {from}"));
+        st.version += 1;
+    }
+    Ok(json!({"message_id": id, "state": "queued", "session_id": s.session_id, "note": "kept in the session's mailbox; it reads it with read_inbox"}))
+}
+
+/// The messages other agents left for a session; marks them read.
+pub fn inbox(shared: &Shared, id: &str, include_read: bool) -> Result<Value> {
+    let s = session(shared, id)?;
+    let list = mailbox::take(&s.session_id, include_read)?;
+    let mut st = shared.lock().unwrap();
+    if st.note(&s.name).starts_with("📨") {
+        st.notes.remove(&s.name.to_lowercase());
+        st.version += 1;
+    }
+    Ok(json!({"session_id": s.session_id, "messages": list}))
+}
+
+/// A file attached to a mailbox message, by message id and its place in the list.
+pub fn attachment(shared: &Shared, id: &str, message_id: &str, index: usize) -> Result<mailbox::Attachment> {
+    let s = session(shared, id)?;
+    let mut a = mailbox::find(&s.session_id, message_id)?.attachments.into_iter().nth(index).ok_or_else(|| err("unknown_attachment", "no such attachment"))?;
+    a.load()?;
+    Ok(a)
+}
+
+/// Messages between agents, one JSON Lines file per receiving session in the app's data folder.
+pub mod mailbox {
+    use super::{Error, Outgoing, Result, err};
+    use serde::{Deserialize, Serialize};
+    use std::io::Write;
+    use std::path::PathBuf;
+    use std::sync::Mutex;
+
+    /// One write or read at a time: the files are small and calls are rare.
+    static LOCK: Mutex<()> = Mutex::new(());
+
+    #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+    pub struct Attachment {
+        #[serde(default)]
+        pub name: String,
+        #[serde(default)]
+        pub mime: String,
+        /// Base64 content.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        pub data: String,
+        /// Or a file on this computer.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        pub path: String,
+    }
+
+    impl Attachment {
+        pub fn check(&self) -> Result<()> {
+            if self.data.is_empty() == self.path.is_empty() {
+                return Err(err("bad_request", "an attachment has either data (base64) or path"));
+            }
+            let size = if self.path.is_empty() { self.data.len() / 4 * 3 } else { std::fs::metadata(&self.path).map_err(|e| err("bad_request", format!("{}: {e}", self.path)))?.len() as usize };
+            if size > super::MAX_ATTACHMENT {
+                return Err(err("too_large", format!("{} is {size} bytes, the limit is {}", self.name, super::MAX_ATTACHMENT)));
+            }
+            Ok(())
+        }
+
+        /// The content inline (a path is read and encoded).
+        pub fn load(&mut self) -> Result<()> {
+            if self.data.is_empty() && !self.path.is_empty() {
+                let bytes = std::fs::read(&self.path).map_err(|e| err("io", format!("{}: {e}", self.path)))?;
+                if bytes.len() > super::MAX_ATTACHMENT {
+                    return Err(err("too_large", format!("{} is {} bytes, the limit is {}", self.path, bytes.len(), super::MAX_ATTACHMENT)));
+                }
+                self.data = super::base64(&bytes);
+            }
+            Ok(())
+        }
+    }
+
+    #[derive(Clone, Debug, Serialize, Deserialize)]
+    pub struct Letter {
+        pub message_id: String,
+        pub from: String,
+        pub text: String,
+        pub at_ms: u64,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pub attachments: Vec<Attachment>,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        pub idempotency_key: String,
+        #[serde(default)]
+        pub read: bool,
+    }
+
+    fn file(session: &str) -> PathBuf {
+        let safe: String = session.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
+        crate::state::data_dir().join("mailbox").join(format!("{safe}.jsonl"))
+    }
+
+    fn load(session: &str) -> Vec<Letter> {
+        std::fs::read_to_string(file(session)).unwrap_or_default().lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
+    }
+
+    fn save(session: &str, list: &[Letter]) -> Result<()> {
+        let path = file(session);
+        let io = |e: std::io::Error| Error { code: "io", message: e.to_string() };
+        std::fs::create_dir_all(path.parent().unwrap()).map_err(io)?;
+        let mut text = String::new();
+        for l in list {
+            text.push_str(&serde_json::to_string(l).unwrap());
+            text.push('\n');
+        }
+        std::fs::write(&path, text).map_err(io)
+    }
+
+    /// Adds a letter; the same idempotency key gives back the first one's id.
+    pub fn put(session: &str, out: &Outgoing) -> Result<(String, bool)> {
+        let _g = LOCK.lock().unwrap();
+        let list = load(session);
+        if !out.idempotency_key.is_empty()
+            && let Some(l) = list.iter().find(|l| l.idempotency_key == out.idempotency_key)
+        {
+            return Ok((l.message_id.clone(), false));
+        }
+        let at_ms = crate::state::now_ms();
+        let letter = Letter {
+            message_id: format!("m{at_ms}-{}", list.len()),
+            from: out.from.clone(),
+            text: out.text.clone(),
+            at_ms,
+            attachments: out.attachments.clone(),
+            idempotency_key: out.idempotency_key.clone(),
+            read: false,
+        };
+        let path = file(session);
+        std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| err("io", e.to_string()))?;
+        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path).map_err(|e| err("io", e.to_string()))?;
+        writeln!(f, "{}", serde_json::to_string(&letter).unwrap()).map_err(|e| err("io", e.to_string()))?;
+        Ok((letter.message_id, true))
+    }
+
+    pub fn unread(session: &str) -> usize {
+        let _g = LOCK.lock().unwrap();
+        load(session).iter().filter(|l| !l.read).count()
+    }
+
+    /// Unread letters (all with `include_read`), large attachments as references; marks them read.
+    pub fn take(session: &str, include_read: bool) -> Result<Vec<Letter>> {
+        let _g = LOCK.lock().unwrap();
+        let mut list = load(session);
+        let out: Vec<Letter> = list.iter().filter(|l| include_read || !l.read).cloned().collect();
+        if list.iter().any(|l| !l.read) {
+            list.iter_mut().for_each(|l| l.read = true);
+            save(session, &list)?;
+        }
+        Ok(out
+            .into_iter()
+            .map(|mut l| {
+                // Content stays in the mailbox; get_attachment fetches it.
+                for a in &mut l.attachments {
+                    a.data.clear();
+                }
+                l
+            })
+            .collect())
+    }
+
+    pub fn find(session: &str, message_id: &str) -> Result<Letter> {
+        let _g = LOCK.lock().unwrap();
+        load(session).into_iter().find(|l| l.message_id == message_id).ok_or_else(|| err("unknown_message", format!("no message {message_id}")))
+    }
+}
+
+/// Standard base64 with padding.
+pub fn base64(bytes: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for c in bytes.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            out.push(if i <= c.len() { T[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base64_matches_rfc() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn pages_follow_the_cursor() {
+        let path = std::env::temp_dir().join(format!("as-hub-{}.jsonl", std::process::id()));
+        let line = |t: &str, text: &str| format!("{{\"type\":\"{t}\",\"timestamp\":\"2026-12-24T10:00:00.000Z\",\"message\":{{\"content\":[{{\"type\":\"text\",\"text\":\"{text}\"}}]}}}}\n");
+        let mut body = line("user", "one") + &line("assistant", "two") + r#"{"type":"user","message":{"content":"<command-name>/x</command-name>"}}"# + "\n";
+        body += &line("user", "three");
+        std::fs::write(&path, &body).unwrap();
+        let all = read_page(&path, false, None, 10, false).unwrap();
+        assert_eq!(all.messages.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["one", "two", "three"]);
+        assert_eq!(all.next_cursor, body.len() as u64);
+        let last = read_page(&path, false, None, 1, false).unwrap();
+        assert_eq!(last.messages[0].text, "three");
+        let after = read_page(&path, false, Some(all.messages[1].id), 10, false).unwrap();
+        assert_eq!(after.messages.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["two", "three"]);
+        // A half-written line waits for the next read.
+        std::fs::write(&path, body.clone() + "{\"type\":\"user\"").unwrap();
+        assert_eq!(read_page(&path, false, Some(all.next_cursor), 10, false).unwrap().next_cursor, all.next_cursor);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn codex_lines() {
+        let user = r#"{"timestamp":"2026-12-18T16:00:45.921Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":[{"type":"text","text":"hi"}]}}}"#;
+        let note = r#"{"timestamp":"2026-12-18T16:00:45.921Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","content":[{"type":"Text","text":"looking"}],"phase":"commentary"}}}"#;
+        assert_eq!(codex_message(user).unwrap().role, "user");
+        assert!(codex_message(note).unwrap().commentary);
+    }
+}

@@ -25,6 +25,7 @@ GET    /events          last 50 status changes and what fired
 GET    /sounds          playable sound names
 GET    /version         this app's version
 POST   /quit            closes the app (a newer version taking over)
+POST   /mcp             MCP server (Streamable HTTP) for agents: sessions, conversations, search, messages between agents. Authorization: Bearer <token from the mcp-token file in the app's data folder>
 Text fields take {name} and {waiting}. Sounds: a name from GET /sounds or a full path to a sound file.
 ";
 
@@ -84,9 +85,13 @@ pub fn start(listener: TcpListener, shared: Shared, tx: Sender<Cmd>) {
         .name("http".into())
         .spawn(move || {
             for stream in listener.incoming().flatten() {
-                if let Err(e) = serve(stream, &shared, &tx) {
-                    eprintln!("http: {e}");
-                }
+                // A thread each: an MCP client waiting for a reply must not hold up the others.
+                let (shared, tx) = (shared.clone(), tx.clone());
+                std::thread::spawn(move || {
+                    if let Err(e) = serve(stream, &shared, &tx) {
+                        eprintln!("http: {e}");
+                    }
+                });
             }
         })
         .unwrap();
@@ -100,20 +105,31 @@ fn serve(mut stream: TcpStream, shared: &Shared, tx: &Sender<Cmd>) -> std::io::R
     let mut parts = line.split_whitespace();
     let (method, path) = (parts.next().unwrap_or("").to_string(), parts.next().unwrap_or("").to_string());
     let mut length = 0usize;
+    let mut headers = Vec::new();
     loop {
         let mut header = String::new();
         if reader.read_line(&mut header)? == 0 || header.trim().is_empty() {
             break;
         }
-        if let Some((k, v)) = header.split_once(':')
-            && k.trim().eq_ignore_ascii_case("content-length")
-        {
-            length = v.trim().parse().unwrap_or(0);
+        if let Some((k, v)) = header.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("content-length") {
+                length = v.trim().parse().unwrap_or(0);
+            }
+            headers.push((k.trim().to_string(), v.trim().to_string()));
         }
     }
-    let mut body = vec![0u8; length.min(1 << 20)];
+    let path = path.split('?').next().unwrap_or("").to_string();
+    // MCP calls carry attachments: a larger body.
+    let mut body = vec![0u8; length.min(if path == "/mcp" { 24 << 20 } else { 1 << 20 })];
     reader.read_exact(&mut body)?;
-    let (status, reply) = route(&method, path.split('?').next().unwrap_or(""), &body, shared, tx);
+    if path == "/mcp" {
+        // A long wait_for_reply.
+        stream.set_write_timeout(Some(Duration::from_secs(10)))?;
+        let (status, reply) = crate::mcp::handle(&method, &headers, &body, shared);
+        let text = reply.map(|v| v.to_string()).unwrap_or_default();
+        return write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len());
+    }
+    let (status, reply) = route(&method, &path, &body, shared, tx);
     let (kind, text) = match reply {
         Value::String(s) => ("text/plain; charset=utf-8", s),
         v => ("application/json", v.to_string()),

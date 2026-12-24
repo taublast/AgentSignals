@@ -4,6 +4,8 @@
 mod answers;
 mod codex;
 mod http;
+mod hub;
+mod mcp;
 mod i18n;
 mod icons;
 mod restore;
