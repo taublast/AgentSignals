@@ -660,7 +660,11 @@ fn on_main(work: impl FnOnce(MainThreadMarker) + Send + 'static) {
 /// windows of winit's besides.
 fn own_window(mtm: MainThreadMarker) -> Option<objc2::rc::Retained<NSWindow>> {
     let app = NSApplication::sharedApplication(mtm);
-    app.windows().into_iter().find(|w| w.title().to_string() == crate::window_title())
+    // The title can carry memory and CPU use after the name.
+    app.windows().into_iter().find(|w| {
+        let t = w.title().to_string();
+        t == crate::window_title() || t.starts_with(&format!("{} · RAM", crate::window_title()))
+    })
 }
 
 /// Makes this app's Dock icon jump until the user comes to it.
@@ -1189,4 +1193,84 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(root);
     }
+}
+
+/// Memory in use and CPU busy, in percent; CPU since the last call (`prev` keeps the counters).
+/// Memory as Activity Monitor counts it: active, wired and compressed pages.
+pub fn system_usage(prev: &mut Option<(u64, u64)>) -> Option<(f64, f64)> {
+    #[repr(C)]
+    #[derive(Default)]
+    struct Vm64 {
+        free: u32,
+        active: u32,
+        inactive: u32,
+        wire: u32,
+        zero_fill: u64,
+        reactivations: u64,
+        pageins: u64,
+        pageouts: u64,
+        faults: u64,
+        cow_faults: u64,
+        lookups: u64,
+        hits: u64,
+        purges: u64,
+        purgeable: u32,
+        speculative: u32,
+        decompressions: u64,
+        compressions: u64,
+        swapins: u64,
+        swapouts: u64,
+        compressor: u32,
+        throttled: u32,
+        external: u32,
+        internal: u32,
+        total_uncompressed: u64,
+    }
+    unsafe extern "C" {
+        fn mach_host_self() -> u32;
+        fn host_statistics(host: u32, flavor: i32, info: *mut i32, count: *mut u32) -> i32;
+        fn host_statistics64(host: u32, flavor: i32, info: *mut i32, count: *mut u32) -> i32;
+    }
+    let host = unsafe { mach_host_self() };
+    // HOST_CPU_LOAD_INFO: user, system, idle, nice ticks.
+    let mut ticks = [0u32; 4];
+    let mut n = 4u32;
+    if unsafe { host_statistics(host, 3, ticks.as_mut_ptr().cast(), &mut n) } != 0 {
+        return None;
+    }
+    let idle = u64::from(ticks[2]);
+    let total: u64 = ticks.iter().map(|t| u64::from(*t)).sum();
+    let cpu = match prev.replace((idle, total)) {
+        Some((i0, t0)) if total > t0 => 100.0 * (1.0 - idle.wrapping_sub(i0) as f64 / (total - t0) as f64),
+        _ => 0.0,
+    };
+    // HOST_VM_INFO64.
+    let mut vm = Vm64::default();
+    let mut n = (std::mem::size_of::<Vm64>() / 4) as u32;
+    if unsafe { host_statistics64(host, 4, (&mut vm as *mut Vm64).cast(), &mut n) } != 0 {
+        return None;
+    }
+    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as f64;
+    let mut size = 0u64;
+    let mut len = std::mem::size_of::<u64>();
+    let name = c"hw.memsize";
+    if unsafe { libc::sysctlbyname(name.as_ptr(), (&mut size as *mut u64).cast(), &mut len, std::ptr::null_mut(), 0) } != 0 || size == 0 {
+        return None;
+    }
+    let used = f64::from(vm.active + vm.wire + vm.compressor) * page;
+    Some(((100.0 * used / size as f64).clamp(0.0, 100.0), cpu.clamp(0.0, 100.0)))
+}
+
+/// Sets the app window's title; false when the window is not there yet.
+pub fn set_title(title: &str) -> bool {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let title = title.to_string();
+    on_main(move |mtm| {
+        let found = own_window(mtm);
+        if let Some(w) = &found {
+            w.setTitle(&objc2_foundation::NSString::from_str(&title));
+        }
+        let _ = tx.send(found.is_some());
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap_or(false)
 }

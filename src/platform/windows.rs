@@ -524,9 +524,11 @@ fn own_window() -> Option<HWND> {
         if pid != unsafe { GetCurrentProcessId() } {
             return true.into();
         }
-        let mut buf = [0u16; 64];
+        let mut buf = [0u16; 128];
         let n = unsafe { GetWindowTextW(hwnd, &mut buf) } as usize;
-        if String::from_utf16_lossy(&buf[..n]) == crate::window_title() {
+        // The title can carry memory and CPU use after the name.
+        let text = String::from_utf16_lossy(&buf[..n]);
+        if text == crate::window_title() || text.starts_with(&format!("{} · RAM", crate::window_title())) {
             *found = Some(hwnd);
             return false.into();
         }
@@ -799,4 +801,29 @@ after"));
         assert!(text.contains(&format!("CWD=[{}]", folder.display())), "{text}");
         let _ = std::fs::remove_dir_all(root);
     }
+}
+
+/// Memory in use and CPU busy, in percent; CPU is measured since the last call (`prev` keeps its
+/// counters), so the first call gives memory and 0.
+pub fn system_usage(prev: &mut Option<(u64, u64)>) -> Option<(f64, f64)> {
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut mem = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    unsafe { GlobalMemoryStatusEx(&mut mem) }.ok()?;
+    let (mut idle, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default());
+    unsafe { windows::Win32::System::Threading::GetSystemTimes(Some(&mut idle), Some(&mut kernel), Some(&mut user)) }.ok()?;
+    let t = |f: FILETIME| (u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime);
+    // Kernel time includes idle time.
+    let (idle, total) = (t(idle), t(kernel) + t(user));
+    let cpu = match prev.replace((idle, total)) {
+        Some((i0, t0)) if total > t0 => 100.0 * (1.0 - (idle - i0) as f64 / (total - t0) as f64),
+        _ => 0.0,
+    };
+    Some((f64::from(mem.dwMemoryLoad), cpu.clamp(0.0, 100.0)))
+}
+
+/// Sets the app window's title; false when the window is not there yet.
+pub fn set_title(title: &str) -> bool {
+    let Some(hwnd) = own_window() else { return false };
+    unsafe { windows::Win32::UI::WindowsAndMessaging::SetWindowTextW(hwnd, &HSTRING::from(title)) }.is_ok()
 }

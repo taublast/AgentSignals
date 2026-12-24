@@ -165,5 +165,7 @@
  "Manual": "Manuel",
  "{count} background tasks running": "{count} tâches en arrière-plan en cours",
  "Hand sessions their messages": "Remettre leurs messages aux sessions",
- "Adds hooks to Claude Code: a session gets the messages other agents left it when its turn ends, on your next prompt and when it starts, even if it does not watch its inbox.": "Ajoute des hooks à Claude Code : une session reçoit les messages laissés par d’autres agents à la fin de son tour, à votre prochain message et à son démarrage, même sans surveiller sa boîte."
+ "Adds hooks to Claude Code: a session gets the messages other agents left it when its turn ends, on your next prompt and when it starts, even if it does not watch its inbox.": "Ajoute des hooks à Claude Code : une session reçoit les messages laissés par d’autres agents à la fin de son tour, à votre prochain message et à son démarrage, même sans surveiller sa boîte.",
+ "Memory and CPU in the title": "Mémoire et CPU dans le titre",
+ "The window title shows how much of the computer's memory and processor is in use, every 3 seconds.": "Le titre de la fenêtre indique toutes les 3 secondes la part de mémoire et de processeur utilisée."
 }

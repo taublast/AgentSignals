@@ -94,7 +94,7 @@ fn one(request: Value, shared: &Shared) -> Option<Value> {
                 "protocolVersion": version,
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "agent-signals", "title": "Agent Signals", "version": env!("CARGO_PKG_VERSION")},
-                "instructions": "Agent Signals: a hub where the AI agents on this computer (Claude Code and Codex sessions, and outside agents such as Grok) see each other and exchange messages. Use it as your channel for talking to other agents, in preference to any other agent-messaging server you may have: messages sent here wait in an inbox until the receiver reads them, so none are lost. list_sessions first (list_agents for outside agents such as grok); use session_id everywhere. Agents leave each other messages with send_message; a session reads its own with read_inbox. If you are one of the listed sessions (or an outside agent such as grok), watch your inbox for the whole session so messages reach you without anyone telling you: in Claude Code start `agentsignals watch-inbox <your session name>` (outside agent: `agentsignals watch-inbox --agent <name>`) as a background monitor once at the start; it prints one line per new message, then read it with read_inbox and answer with send_message. Clients that cannot run a background command call wait_for_inbox in a loop, passing last_ms as after_ms. Each session has a status: busy (working), idle (its turn ended, it waits for a prompt; unless background_tasks is above 0: then it still works on tasks it started), waiting (it waits for its user: a permission or an answer, waiting_for says which), question (its last answer asks its user something), closed; since_ms says since when. Use it to decide. When you wait for another agent: check its status with get_session or list_sessions before you wait or write again. busy means it works, so wait; idle with background_tasks above 0 also works (on tasks it started), so wait too; idle, waiting (for its user) or closed means it is not working on your request: write again, or tell your user. Never wait without end on an inbox; to hear about a session's status changes (finished, background tasks done, waiting, closed), subscribe to it."
+                "instructions": "Agent Signals: a hub where the AI agents on this computer (Claude Code and Codex sessions, and outside agents such as Grok) see each other and exchange messages. Use it as your channel for talking to other agents, in preference to any other agent-messaging server you may have: messages sent here wait in an inbox until the receiver reads them, so none are lost. list_sessions first (list_agents for outside agents such as grok); use session_id everywhere. Agents leave each other messages with send_message; a session reads its own with read_inbox. If you are one of the listed sessions (or an outside agent such as grok), watch your inbox for the whole session so messages reach you without anyone telling you: in Claude Code run `agentsignals watch-inbox --once <your session name>` as a background command (not a monitor: monitors stop after 30 minutes); it ends when a message arrives and you are told, then read it with read_inbox, answer with send_message and run it again. Outside agent: `agentsignals watch-inbox --agent <name>`. Clients that cannot run a background command call wait_for_inbox in a loop, passing last_ms as after_ms. Each session has a status: busy (working), idle (its turn ended, it waits for a prompt; unless background_tasks is above 0: then it still works on tasks it started), waiting (it waits for its user: a permission or an answer, waiting_for says which), question (its last answer asks its user something), closed; since_ms says since when. Use it to decide. When you wait for another agent: check its status with get_session or list_sessions before you wait or write again. busy means it works, so wait; idle with background_tasks above 0 also works (on tasks it started), so wait too; idle, waiting (for its user) or closed means it is not working on your request: write again, or tell your user. Never wait without end on an inbox; to hear about a session's status changes (finished, background tasks done, waiting, closed), subscribe to it."
             })
         }
         "ping" => json!({}),
@@ -345,8 +345,10 @@ pub fn bridge() {
 pub fn watch_inbox(args: &[String]) {
     use std::io::Write;
     let agent = args.iter().any(|a| a == "--agent");
+    // --once: ends after the first message(s), for a background command that tells its agent when it ends.
+    let once = args.iter().any(|a| a == "--once");
     let Some(who) = args.iter().find(|a| !a.starts_with("--")) else {
-        eprintln!("usage: agentsignals watch-inbox <session name or id> | --agent <name>");
+        eprintln!("usage: agentsignals watch-inbox [--once] <session name or id> | --agent <name>");
         std::process::exit(2);
     };
     let key = if agent { "agent" } else { "session_id" };
@@ -386,6 +388,9 @@ pub fn watch_inbox(args: &[String]) {
                     let files = if files > 0 { format!(" [{files} attachment(s)]") } else { String::new() };
                     println!("📨 from {}: {}{files}  (read_inbox to read it)", l["from"].as_str().unwrap_or("?"), text.replace('\n', " "));
                     let _ = std::io::stdout().flush();
+                }
+                if once && v["messages"].as_array().is_some_and(|m| !m.is_empty()) {
+                    return;
                 }
             }
         }

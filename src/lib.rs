@@ -101,6 +101,7 @@ struct App {
     check_updates: bool,
     allow_start: bool,
     start_mode: String,
+    show_usage: bool,
     /// The delivery hooks are in the user's Claude Code settings (read from there, not saved here).
     deliver_hooks: bool,
     reopen_home_in: String,
@@ -620,6 +621,7 @@ fn save_settings(app: &App) {
     st.check_updates = app.check_updates;
     st.allow_start = app.allow_start;
     st.start_mode = app.start_mode.clone();
+    st.show_usage = app.show_usage;
     st.settings_changed();
 }
 
@@ -669,6 +671,15 @@ fn settings_page(app: &mut App) -> Build<SkiaShape> {
                 |app| app.detect_questions,
                 |app, _cx, on| {
                     app.detect_questions = on;
+                    save_settings(app);
+                },
+            ),
+            setting_switch(
+                tr("Memory and CPU in the title"),
+                tr("The window title shows how much of the computer's memory and processor is in use, every 3 seconds."),
+                |app| app.show_usage,
+                |app, _cx, on| {
+                    app.show_usage = on;
                     save_settings(app);
                 },
             ),
@@ -2102,6 +2113,7 @@ fn sync(app: &mut App, cx: &mut Cx) {
         app.check_updates = st.check_updates;
         app.allow_start = st.allow_start;
         app.start_mode = st.start_mode.clone();
+        app.show_usage = st.show_usage;
         app.reopen_home_in = st.reopen_home_in.clone();
         app.pins = st.pins.clone();
         let read = st.answers.clone();
@@ -2187,6 +2199,30 @@ pub fn watch_inbox(args: &[String]) {
     mcp::watch_inbox(args);
 }
 
+/// While the setting is on, the PC's memory and CPU use in the window title, every 3 seconds; the
+/// plain title again when it goes off. One system call each, the title set only when it changes.
+fn usage_in_title(shared: Shared) {
+    std::thread::spawn(move || {
+        let mut prev = None;
+        let mut shown = String::new();
+        loop {
+            let title = if shared.lock().unwrap().show_usage {
+                match platform::system_usage(&mut prev) {
+                    Some((ram, cpu)) => format!("{} · RAM {ram:.0}% · CPU {cpu:.0}%", window_title()),
+                    None => window_title().to_string(),
+                }
+            } else {
+                prev = None;
+                window_title().to_string()
+            };
+            if title != shown && platform::set_title(&title) {
+                shown = title;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(3));
+        }
+    });
+}
+
 pub fn run() {
     // A release build has no console: a panic would vanish with the process. Keep it in a file.
     std::panic::set_hook(Box::new(|info| {
@@ -2209,6 +2245,7 @@ pub fn run() {
     };
     let shared: Shared = Arc::new(Mutex::new(State::load()));
     let tx = worker::start(shared.clone());
+    usage_in_title(shared.clone());
     http::start(listener, shared.clone(), tx.clone());
     update::start(shared.clone());
     // `agentsignals mcp` by name, for agents' clients.
@@ -2252,6 +2289,7 @@ pub fn run() {
             check_updates: true,
             allow_start: false,
             deliver_hooks: hooks::installed(),
+            show_usage: false,
             start_mode: String::new(),
             reopen_home_in: String::new(),
             start_at_login: false,
@@ -2338,6 +2376,7 @@ mod menu_keys {
             check_updates: true,
             allow_start: false,
             deliver_hooks: hooks::installed(),
+            show_usage: false,
             start_mode: String::new(),
             reopen_home_in: String::new(),
             start_at_login: false,

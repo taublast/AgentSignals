@@ -205,6 +205,8 @@ pub struct State {
     /// start in ("default", "acceptEdits", "auto", "bypassPermissions").
     pub allow_start: bool,
     pub start_mode: String,
+    /// The PC's memory and CPU use in the window title.
+    pub show_usage: bool,
     /// Where sessions started in the home folder reopen (sessions.json, kept by the worker).
     pub reopen_home_in: String,
     /// Answers the user pinned in Answers, kept in pins.json with their text.
@@ -252,6 +254,8 @@ struct Settings {
     allow_start: bool,
     #[serde(default = "ask")]
     start_mode: String,
+    #[serde(default)]
+    show_usage: bool,
 }
 
 fn ask() -> String {
@@ -269,7 +273,7 @@ fn yes() -> bool {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { tints: Default::default(), skipped_update: String::new(), theme: dark(), language: String::new(), detect_questions: true, check_updates: true, allow_start: false, start_mode: ask() }
+        Settings { tints: Default::default(), skipped_update: String::new(), theme: dark(), language: String::new(), detect_questions: true, check_updates: true, allow_start: false, start_mode: ask(), show_usage: false }
     }
 }
 
@@ -303,6 +307,7 @@ impl State {
             check_updates: settings.check_updates,
             allow_start: settings.allow_start,
             start_mode: settings.start_mode,
+            show_usage: settings.show_usage,
             ..State::default()
         }
     }
@@ -341,6 +346,7 @@ impl State {
             check_updates: self.check_updates,
             allow_start: self.allow_start,
             start_mode: self.start_mode.clone(),
+            show_usage: self.show_usage,
         };
         save_later(settings_path(), serde_json::to_vec_pretty(&settings).unwrap());
     }

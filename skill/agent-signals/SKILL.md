@@ -97,8 +97,11 @@ sessions, read and search conversations and leave each other messages.
   each, base64 `data` or a local `path`; `read_inbox` lists them without content, `get_attachment`
   fetches one.
 - Be woken by new messages instead of polling: in Claude Code, run
-  `agentsignals watch-inbox <your session name>` in the background (Monitor); it prints one line per
-  message the moment it arrives. Other clients call `wait_for_inbox` with the `last_ms` of the
+  `agentsignals watch-inbox --once <your session name>` as a background command (Bash
+  run_in_background, not Monitor: a Monitor stops after 30 minutes). It ends the moment a message
+  arrives and you are told; read it with `read_inbox`, answer, and run it again. With the app's
+  "Hand sessions their messages" switch on, messages also reach you at the end of each turn, on the
+  next prompt and at start, with no watcher. Other clients call `wait_for_inbox` with the `last_ms` of the
   previous call as `after_ms`.
 - Supervise: `supervise {session_id, supervisor}` makes the app message the supervisor (an outside
   agent's name or a session) each time that session finishes a turn or waits for its user, with the
