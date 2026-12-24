@@ -1274,3 +1274,10 @@ pub fn set_title(title: &str) -> bool {
     });
     rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap_or(false)
 }
+
+/// Writes `lines` to a Claude Code session's inbox (a Unix socket; the path may carry "uds:").
+pub fn post_to_inbox(socket: &str, lines: &str) -> Result<()> {
+    use std::io::Write;
+    let mut s = std::os::unix::net::UnixStream::connect(socket.trim_start_matches("uds:")).map_err(|e| e.to_string())?;
+    s.write_all(lines.as_bytes()).map_err(|e| e.to_string())
+}

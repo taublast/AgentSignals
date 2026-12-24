@@ -2186,7 +2186,7 @@ fn follow_system_theme(app: &mut App, theme: SystemTheme, cx: &mut Cx) {
     rebuild(app, cx);
 }
 
-static STARTED: OnceLock<(Shared, Sender<Cmd>)> = OnceLock::new();
+pub(crate) static STARTED: OnceLock<(Shared, Sender<Cmd>)> = OnceLock::new();
 
 /// `agentsignals mcp`: see `mcp::bridge`.
 pub fn mcp_bridge() {

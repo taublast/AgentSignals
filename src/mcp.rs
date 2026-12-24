@@ -171,6 +171,11 @@ fn call(name: &str, a: &Value, shared: &Shared) -> hub::Result<Vec<Value>> {
             let out: Outgoing = serde_json::from_value(a.clone()).map_err(|e| hub::Error { code: "bad_request", message: e.to_string() })?;
             text(hub::send(shared, out)?)
         }
+        // From `agentsignals hook`: the session's own Claude Code inbox (not listed as a tool).
+        "register_inbox" => {
+            hub::register_inbox(&need("session_id")?, &need("socket")?, &s("token"));
+            text(json!({"registered": true}))
+        }
         "read_inbox" => match (s("session_id"), s("agent")) {
             (id, agent) if id.is_empty() == agent.is_empty() => return Err(hub::Error { code: "bad_request", message: "give session_id (a session's inbox) or agent (an outside agent's, e.g. grok)".into() }),
             (id, _) if !id.is_empty() => text(hub::inbox(shared, &id, b("include_read"))?),
@@ -445,6 +450,13 @@ pub fn hook(kind: &str) {
     let id = serde_json::from_str::<Value>(&input).ok().and_then(|v| v["session_id"].as_str().map(String::from)).unwrap_or_default();
     if id.is_empty() {
         return;
+    }
+    // The session's Claude Code inbox: Agent Signals posts new messages there, which starts a
+    // turn in an idle session (Claude Code's cross-session messaging).
+    if let Ok(socket) = std::env::var("CLAUDE_CODE_MESSAGING_SOCKET") {
+        let token = std::env::var("CLAUDE_CODE_MESSAGING_TOKEN").unwrap_or_default();
+        let reg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "register_inbox", "arguments": {"session_id": id, "socket": socket, "token": token}}}).to_string();
+        let _ = forward(&reg);
     }
     let line = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "read_inbox", "arguments": {"session_id": id}}}).to_string();
     let Ok(Some(body)) = forward(&line) else { return };

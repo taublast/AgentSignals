@@ -452,7 +452,14 @@ pub fn send(shared: &Shared, out: Outgoing) -> Result<Value> {
         for a in &out.attachments {
             a.check()?;
         }
-        let (id, _) = mailbox::put(&agent_box(&out.to_agent)?, &out)?;
+        let (id, fresh) = mailbox::put(&agent_box(&out.to_agent)?, &out)?;
+        // An outside agent runs only when its user acts: the user is told, with a toast.
+        if fresh && let Some((_, tx)) = crate::STARTED.get() {
+            let from = if out.from.is_empty() { "an agent" } else { out.from.as_str() };
+            let first: String = out.text.chars().take(160).collect();
+            let action = crate::state::Action { toast: Some(format!("From {from}: {}", first.replace('\n', " "))), title: Some(format!("New message for {}", out.to_agent)), ..Default::default() };
+            let _ = tx.send(crate::worker::Cmd::Signal(action, String::new()));
+        }
         return Ok(json!({"message_id": id, "state": "queued", "to_agent": out.to_agent}));
     }
     let s = session(shared, &out.session_id)?;
@@ -461,6 +468,7 @@ pub fn send(shared: &Shared, out: Outgoing) -> Result<Value> {
     }
     let (id, fresh) = mailbox::put(&s.session_id, &out)?;
     if fresh {
+        wake(&s.session_id, &id, &out);
         let mut st = shared.lock().unwrap();
         let from = if out.from.is_empty() { "an agent".to_string() } else { out.from.clone() };
         let unread = mailbox::unread(&s.session_id);
@@ -468,6 +476,47 @@ pub fn send(shared: &Shared, out: Outgoing) -> Result<Value> {
         st.version += 1;
     }
     Ok(json!({"message_id": id, "state": "queued", "session_id": s.session_id, "note": "kept in the session's mailbox; it reads it with read_inbox"}))
+}
+
+/// Claude Code sessions' own inboxes (socket, token) by session id, as their hooks report them.
+/// Kept in memory only: the token is the session's secret.
+static INBOXES: std::sync::Mutex<Option<std::collections::HashMap<String, (String, String)>>> = std::sync::Mutex::new(None);
+
+pub fn register_inbox(session_id: &str, socket: &str, token: &str) {
+    INBOXES.lock().unwrap().get_or_insert_default().insert(session_id.to_string(), (socket.to_string(), token.to_string()));
+}
+
+/// The line Claude Code's inbox takes for a message (a user turn), after the auth line.
+pub(crate) fn inbox_lines(token: &str, from: &str, text: &str, attachments: usize, message_id: &str) -> String {
+    let mut body = format!("Agent Signals message from {from}:\n{text}");
+    if attachments > 0 {
+        body.push_str(&format!("\n({attachments} attachment(s): get_attachment with message_id {message_id})"));
+    }
+    body.push_str("\n\nReply with the Agent Signals send_message tool (to_agent: the sender) when an answer is expected.");
+    format!(
+        "{}\n{}\n",
+        json!({"type": "auth", "token": token}),
+        json!({"type": "user", "message": {"role": "user", "content": body}})
+    )
+}
+
+/// Hands a new message to the session through its Claude Code inbox, which starts a turn when the
+/// session is idle; marked read once handed over. Without a known inbox it stays for the hooks
+/// and read_inbox. Off the caller's thread: the pipe may take a moment.
+fn wake(session_id: &str, message_id: &str, out: &Outgoing) {
+    let Some((socket, token)) = INBOXES.lock().unwrap().as_ref().and_then(|m| m.get(session_id).cloned()) else { return };
+    let lines = inbox_lines(&token, if out.from.is_empty() { "an agent" } else { &out.from }, &out.text, out.attachments.len(), message_id);
+    let (session_id, message_id) = (session_id.to_string(), message_id.to_string());
+    std::thread::spawn(move || {
+        if crate::platform::post_to_inbox(&socket, &lines).is_ok() {
+            mailbox::mark_read(&session_id, &message_id);
+        } else {
+            // The session ended or restarted: its next hook registers the new inbox.
+            if let Some(m) = INBOXES.lock().unwrap().as_mut() {
+                m.remove(&session_id);
+            }
+        }
+    });
 }
 
 /// Tells a supervisor (an outside agent's name, or a session) that a supervised session changed
@@ -728,6 +777,15 @@ pub mod mailbox {
         Ok((letter.message_id, true))
     }
 
+    pub fn mark_read(session: &str, message_id: &str) {
+        let _g = LOCK.lock().unwrap();
+        let mut list = load(session);
+        if let Some(l) = list.iter_mut().find(|l| l.message_id == message_id && !l.read) {
+            l.read = true;
+            let _ = save(session, &list);
+        }
+    }
+
     pub fn unread(session: &str) -> usize {
         let _g = LOCK.lock().unwrap();
         load(session).iter().filter(|l| !l.read).count()
@@ -812,5 +870,19 @@ mod tests {
         let note = r#"{"timestamp":"2026-12-18T16:00:45.921Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","content":[{"type":"Text","text":"looking"}],"phase":"commentary"}}}"#;
         assert_eq!(codex_message(user).unwrap().role, "user");
         assert!(codex_message(note).unwrap().commentary);
+    }
+}
+
+#[cfg(test)]
+mod inbox_tests {
+    #[test]
+    fn inbox_lines_are_auth_then_user_turn() {
+        let text = super::inbox_lines("tok", "grok", "hi\nthere", 1, "m1");
+        let lines: Vec<serde_json::Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(lines[0], serde_json::json!({"type": "auth", "token": "tok"}));
+        assert_eq!(lines[1]["type"], "user");
+        let body = lines[1]["message"]["content"].as_str().unwrap();
+        assert!(body.starts_with("Agent Signals message from grok:\nhi\nthere") && body.contains("message_id m1"));
+        assert!(text.ends_with('\n'));
     }
 }

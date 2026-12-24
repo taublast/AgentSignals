@@ -827,3 +827,10 @@ pub fn set_title(title: &str) -> bool {
     let Some(hwnd) = own_window() else { return false };
     unsafe { windows::Win32::UI::WindowsAndMessaging::SetWindowTextW(hwnd, &HSTRING::from(title)) }.is_ok()
 }
+
+/// Writes `lines` to a Claude Code session's inbox (a named pipe).
+pub fn post_to_inbox(socket: &str, lines: &str) -> Result<()> {
+    use std::io::Write;
+    let mut pipe = std::fs::OpenOptions::new().write(true).open(socket).map_err(|e| e.to_string())?;
+    pipe.write_all(lines.as_bytes()).map_err(|e| e.to_string())
+}
