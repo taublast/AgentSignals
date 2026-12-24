@@ -18,9 +18,11 @@ pub enum Cmd {
     Signal(Action, String),
     Focus(String),
     /// Close the session's terminal tab (confirmed in the UI).
-    CloseTab(String),
+    /// A session's name and process.
+    CloseTab(String, u32),
     /// End a background job no terminal tab shows (confirmed in the UI).
-    StopJob(String),
+    /// A background job's name and process.
+    StopJob(String, u32),
     Topmost(bool),
     /// The window's title bar in the app's theme: dark or light, `None` as the system's.
     TitleBar(Option<bool>),
@@ -35,7 +37,8 @@ pub enum Cmd {
     /// A closed session reopened in a permission mode: id, mode.
     ReopenAs(String, String),
     /// A running session's tab closed and the session reopened in a permission mode: name, mode.
-    RestartAs(String, String),
+    /// A session's name and process, and the mode.
+    RestartAs(String, u32, String),
     /// Remove a closed session from the list (its id).
     Forget(String),
     /// Settings: the folder sessions started in the home folder reopen in (empty: as started).
@@ -355,10 +358,18 @@ fn command(signals: &Signals, shared: &Shared, memory: &mut Memory, tx: &Sender<
         }
         Cmd::ReopenOne(id) => reopen_one(shared, memory, id, None),
         Cmd::ReopenAs(id, mode) => reopen_one(shared, memory, id, Some(mode)),
-        Cmd::RestartAs(name, mode) => {
-            let found = shared.lock().unwrap().sessions.iter().find(|s| s.name.eq_ignore_ascii_case(&name)).map(|s| (s.id.clone(), s.pid));
-            let Some((id, pid)) = found else { return };
-            tab_command(signals, shared, name.clone(), "close", Signals::close_tab);
+        Cmd::RestartAs(name, pid, mode) => {
+            let found = shared.lock().unwrap().sessions.iter().find(|s| s.pid == pid).map(|s| (s.id.clone(), tab_title(s)));
+            let Some((id, title)) = found else { return };
+            let _ = signals.close_tab(&title);
+            // Another tab may share the title: the old process must end before the conversation reopens.
+            let soon = Instant::now() + Duration::from_secs(3);
+            while platform::pid_alive(pid) && Instant::now() < soon {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            if platform::pid_alive(pid) {
+                let _ = platform::end_process(pid);
+            }
             // The conversation reopens only once its process is gone: never two on one conversation.
             let until = Instant::now() + Duration::from_secs(10);
             while platform::pid_alive(pid) && Instant::now() < until {
@@ -402,9 +413,7 @@ fn command(signals: &Signals, shared: &Shared, memory: &mut Memory, tx: &Sender<
                 }
             }
         }
-        Cmd::StopJob(name) => {
-            let pid = shared.lock().unwrap().sessions.iter().find(|s| s.background && s.name.eq_ignore_ascii_case(&name)).map(|s| s.pid);
-            let Some(pid) = pid else { return };
+        Cmd::StopJob(name, pid) => {
             let fired = match platform::end_process(pid) {
                 Ok(()) => "done".to_string(),
                 Err(e) => {
@@ -439,7 +448,28 @@ fn command(signals: &Signals, shared: &Shared, memory: &mut Memory, tx: &Sender<
                 None => tab_command(signals, shared, name, "focus", Signals::focus_tab),
             }
         }
-        Cmd::CloseTab(name) => tab_command(signals, shared, name, "close", Signals::close_tab),
+        Cmd::CloseTab(name, pid) => {
+            // The tab is found by its title, which another tab can share (a reopened session next
+            // to the dead tab of its old process): the session is closed only when its process ends.
+            let title = shared.lock().unwrap().sessions.iter().find(|s| s.pid == pid).map(tab_title).unwrap_or_else(|| name.clone());
+            let tab = signals.close_tab(&title);
+            let until = Instant::now() + Duration::from_secs(3);
+            while platform::pid_alive(pid) && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            let fired = if !platform::pid_alive(pid) {
+                "done".to_string()
+            } else {
+                match platform::end_process(pid) {
+                    Ok(()) => format!("ended its process ({})", match tab { Ok(true) => "another tab had its title", Ok(false) => "no tab with its title", Err(_) => "tab not reachable" }),
+                    Err(e) => {
+                        shared.lock().unwrap().notice = Some(Notice::Failed(e.clone()));
+                        format!("failed: {e}")
+                    }
+                }
+            };
+            shared.lock().unwrap().log(Event { id: String::new(), at_ms: state::now_ms(), pid, session: name, kind: "close".into(), busy_ms: 0, fired });
+        }
         Cmd::Topmost(on) => platform::set_topmost(on),
         Cmd::TitleBar(dark) => platform::set_title_bar(dark),
         Cmd::WindowReady => platform::no_maximize(),

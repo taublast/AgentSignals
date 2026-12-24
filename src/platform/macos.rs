@@ -939,6 +939,14 @@ pub fn end_process(pid: u32) -> Result<()> {
     Ok(())
 }
 
+/// When the computer started, epoch ms (`kern.boottime`: "{ sec = 1700000000, usec = 0 } ...").
+pub fn boot_ms() -> Option<u64> {
+    let out = Command::new("sysctl").args(["-n", "kern.boottime"]).output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let sec: u64 = text.split("sec =").nth(1)?.split(',').next()?.trim().parse().ok()?;
+    Some(sec * 1000)
+}
+
 /// Other running copies of this program (bridges agents started), by process id.
 pub fn other_copies() -> Vec<u32> {
     let me = std::process::id();

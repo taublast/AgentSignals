@@ -21,6 +21,7 @@
 //! - Settings: `system_dark()` (the system's light or dark mode), `starts_at_login()`,
 //!   `set_start_at_login(on) -> Result<()>` (this program, where it is now, starts at sign-in).
 //! - `launch_app()`: starts this program as the app, detached, for a bridge that found it closed.
+//! - `boot_ms() -> Option<u64>`: when the computer started.
 //! - `parent_pid(pid) -> Option<u32>`: the process that started it; `other_copies()`: pids of other running copies of this program.
 //! - `pid_alive(pid)`; `end_process(pid) -> Result<()>`; `process_started_ms(pid) -> Option<u64>`: when the process started, epoch ms.
 //! - Folders: `home_dir()` (where `.claude` lives), `data_dir()` (the per-user app data folder;

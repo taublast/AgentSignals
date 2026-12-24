@@ -659,6 +659,12 @@ pub fn end_process(pid: u32) -> Result<()> {
     }
 }
 
+/// When the computer started, epoch ms.
+pub fn boot_ms() -> Option<u64> {
+    let up = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() };
+    Some(crate::state::now_ms().saturating_sub(up))
+}
+
 /// Other running copies of this program (bridges agents started), by process id.
 pub fn other_copies() -> Vec<u32> {
     use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};

@@ -57,6 +57,9 @@ pub struct Memory {
     gone: HashMap<String, Instant>,
     /// Ids being reopened, and since when.
     pub reopening: HashMap<String, Instant>,
+    /// When sessions.json was last written before this start (epoch ms, 0 unknown): sessions that
+    /// were running then were closed by a reboot only if the computer started after it.
+    written_ms: u64,
 }
 
 fn path() -> PathBuf {
@@ -65,11 +68,12 @@ fn path() -> PathBuf {
 
 impl Memory {
     pub fn load() -> Memory {
+        let written_ms = std::fs::metadata(path()).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as u64);
         let mut file: File = std::fs::read(path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         // A session without a conversation (closed before its first message) cannot be resumed;
         // the running ones come back with the first poll.
         file.sessions.retain(|s| conversation(s).is_some());
-        Memory { saved: file.sessions, reopen_home_in: file.reopen_home_in, seen: HashSet::new(), gone: HashMap::new(), reopening: HashMap::new() }
+        Memory { saved: file.sessions, reopen_home_in: file.reopen_home_in, seen: HashSet::new(), gone: HashMap::new(), reopening: HashMap::new(), written_ms }
     }
 
     pub fn save(&self) {
@@ -82,15 +86,28 @@ impl Memory {
 
     /// Remembered sessions that were open when the app last ran and are not running now: what a
     /// reboot closed.
-    pub fn closed(&self, live: &[Session]) -> Vec<Saved> {
-        newest_per_name(self.saved.iter().filter(|s| s.closed_at == 0 && !self.seen.contains(&s.id) && !live.iter().any(|l| l.id == s.id)).cloned().collect())
+    /// Without a reboot since then they were closed while the app was not running: they are marked
+    /// closed (as of the last write) and not offered.
+    pub fn closed(&mut self, live: &[Session]) -> Vec<Saved> {
+        let stopped: Vec<String> = self.saved.iter().filter(|s| s.closed_at == 0 && !self.seen.contains(&s.id) && !live.iter().any(|l| l.id == s.id)).map(|s| s.id.clone()).collect();
+        if stopped.is_empty() {
+            return Vec::new();
+        }
+        let rebooted = self.written_ms == 0 || platform::boot_ms().is_none_or(|boot| boot > self.written_ms);
+        if !rebooted {
+            for s in self.saved.iter_mut().filter(|s| stopped.contains(&s.id)) {
+                s.closed_at = self.written_ms;
+            }
+            self.save();
+            return Vec::new();
+        }
+        self.saved.iter().filter(|s| stopped.contains(&s.id)).cloned().collect()
     }
 
-    /// Every remembered session that is not running, the last closed first. A name a running session
-    /// has is that session's: no closed row under the same name.
+    /// Every remembered session that is not running, the last closed first; sessions are told apart
+    /// by id, so two conversations with one name are two rows.
     pub fn inactive(&self, live: &[Session]) -> Vec<Saved> {
-        let named_live = |s: &Saved| !s.name.is_empty() && live.iter().any(|l| l.named && l.name.eq_ignore_ascii_case(&s.name));
-        let mut list: Vec<Saved> = newest_per_name(self.saved.iter().filter(|s| !live.iter().any(|l| l.id == s.id) && !named_live(s)).cloned().collect());
+        let mut list: Vec<Saved> = self.saved.iter().filter(|s| !live.iter().any(|l| l.id == s.id)).cloned().collect();
         list.sort_by_cached_key(|s| (std::cmp::Reverse(if s.closed_at == 0 { u64::MAX } else { s.closed_at }), s.label.to_lowercase()));
         list
     }
@@ -172,26 +189,6 @@ impl Memory {
         }
         self.save();
     }
-}
-
-/// One conversation per name: of remembered sessions sharing a name, the one whose transcript was
-/// written last stays (an older conversation under the same name is not reopened or listed beside
-/// it). Sessions without a name of their own all stay.
-fn newest_per_name(list: Vec<Saved>) -> Vec<Saved> {
-    let written = |s: &Saved| conversation(s).and_then(|p| p.metadata().ok()).and_then(|m| m.modified().ok());
-    let mut keep: Vec<Saved> = Vec::new();
-    for s in list {
-        if s.name.is_empty() {
-            keep.push(s);
-            continue;
-        }
-        match keep.iter_mut().find(|k| k.name.eq_ignore_ascii_case(&s.name)) {
-            Some(k) if written(&s) > written(k) => *k = s,
-            Some(_) => {}
-            None => keep.push(s),
-        }
-    }
-    keep
 }
 
 /// The transcript of a session, in whichever project folder Claude Code put it.
@@ -472,12 +469,13 @@ mod tests {
     #[test]
     fn inactive_last_closed_first() {
         let saved = |id: &str, closed_at| Saved { id: id.into(), label: id.into(), closed_at, ..Saved::default() };
-        let memory = Memory {
+        let mut memory = Memory {
             saved: vec![saved("a", 100), saved("live", 0), saved("b", 0), saved("c", 300)],
             reopen_home_in: String::new(),
             seen: HashSet::new(),
             gone: HashMap::new(),
             reopening: HashMap::new(),
+            written_ms: 0,
         };
         let live = [Session { pid: 1, id: "live".into(), name: "live".into(), named: true, interactive: true, vscode: false, background: false, codex: false, conversation: String::new(), title: String::new(), remote: String::new(), status: "idle".into(), waiting_for: String::new(), cwd: String::new(), since_ms: 0 }];
         // Open when the app last saw it (a reboot closed it) first, then the last closed.

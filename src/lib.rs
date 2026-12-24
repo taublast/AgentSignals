@@ -136,6 +136,8 @@ struct AnswersView {
 
 struct Menu {
     name: String,
+    /// The running session's process (0 for a closed one): close acts on it, not on the name.
+    pid: u32,
     /// A closed session's id: the menu offers Reopen and Remove.
     closed: Option<String>,
     /// Where it was opened: the palette opens there too.
@@ -1640,7 +1642,7 @@ fn menu_panel() -> Build<SkiaShape> {
                                 .on_tapped(|_me, app: &mut App, cx| {
                                     let background = menu_is_background(app);
                                     if let Some(m) = app.menu.take() {
-                                        let _ = app.tx.send(if background { Cmd::StopJob(m.name) } else { Cmd::CloseTab(m.name) });
+                                        let _ = app.tx.send(if background { Cmd::StopJob(m.name, m.pid) } else { Cmd::CloseTab(m.name, m.pid) });
                                     }
                                     menu_done(app, cx);
                                 }),
@@ -1712,7 +1714,7 @@ fn mode_item(text: &str, mode: &'static str) -> Build<SkiaShape> {
             if let Some(m) = app.menu.take() {
                 let _ = app.tx.send(match m.closed {
                     Some(id) => Cmd::ReopenAs(id, mode.into()),
-                    None => Cmd::RestartAs(m.name, mode.into()),
+                    None => Cmd::RestartAs(m.name, m.pid, mode.into()),
                 });
             }
             menu_done(app, cx);
@@ -1829,7 +1831,7 @@ fn session_row(pid: u32, name: String) -> Build<SkiaShape> {
             }
         })
         .on_context_menu(move |_me, app: &mut App, cx, at| {
-            open_menu(app, cx, Menu { name: menu.clone(), closed: None, at: at.location, confirm: false, modes: false });
+            open_menu(app, cx, Menu { name: menu.clone(), pid, closed: None, at: at.location, confirm: false, modes: false });
             true
         })
         .children((
@@ -1948,7 +1950,7 @@ fn closed_row(id: String, name: String) -> Build<SkiaShape> {
         })
         .on_context_menu(move |_me, app: &mut App, cx, at| {
             let name = app.inactive(&menu).map_or(String::new(), |s| s.label.clone());
-            open_menu(app, cx, Menu { name, closed: Some(menu.clone()), at: at.location, confirm: false, modes: false });
+            open_menu(app, cx, Menu { name, pid: 0, closed: Some(menu.clone()), at: at.location, confirm: false, modes: false });
             true
         })
         .children((
@@ -2378,7 +2380,7 @@ mod menu_keys {
     }
 
     fn open(host: &mut Headless<App>) {
-        let menu = Menu { name: "api".into(), closed: None, at: Point::new(20.0, 20.0), confirm: false, modes: false };
+        let menu = Menu { name: "api".into(), pid: 0, closed: None, at: Point::new(20.0, 20.0), confirm: false, modes: false };
         open_menu(&mut host.ui.state, &mut host.ui.tree.cx(), menu);
         host.ui.state_changed();
         host.settle();
