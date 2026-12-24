@@ -437,6 +437,26 @@ fn agent_box(name: &str) -> Result<String> {
     Ok(format!("agent-{key}"))
 }
 
+/// Waits for a message to a session (`id`) or an outside agent (`agent`): returns as soon as one
+/// is unread, or after `timeout`. Does not mark it read: `read_inbox` does.
+pub fn wait_for_inbox(shared: &Shared, id: Option<&str>, agent: Option<&str>, after_ms: u64, timeout: Duration) -> Result<Value> {
+    let (key, who) = match (id, agent) {
+        (Some(id), None) => {
+            let s = session(shared, id)?;
+            (s.session_id.clone(), json!({"session_id": s.session_id}))
+        }
+        (None, Some(a)) => (agent_box(a)?, json!({"agent": a})),
+        _ => return Err(err("bad_request", "give session_id or agent")),
+    };
+    let new = mailbox::wait(&key, after_ms, timeout);
+    let mut v = who;
+    v["reason"] = json!(if new.is_empty() { "timeout" } else { "message" });
+    // Pass back as after_ms to wait for the next ones.
+    v["last_ms"] = json!(new.iter().map(|l| l.at_ms).max().unwrap_or(after_ms));
+    v["messages"] = json!(new);
+    Ok(v)
+}
+
 /// The messages left for an outside agent; marks them read.
 pub fn agent_inbox(name: &str, include_read: bool) -> Result<Value> {
     Ok(json!({"agent": name, "messages": mailbox::take(&agent_box(name)?, include_read)?}))
@@ -477,8 +497,32 @@ pub mod mailbox {
     use std::path::PathBuf;
     use std::sync::Mutex;
 
-    /// One write or read at a time: the files are small and calls are rare.
-    static LOCK: Mutex<()> = Mutex::new(());
+    /// One write or read at a time: the files are small and calls are rare. The number counts
+    /// letters put: waiters on `ARRIVED` wake when it moves.
+    static LOCK: Mutex<u64> = Mutex::new(0);
+    static ARRIVED: std::sync::Condvar = std::sync::Condvar::new();
+
+    /// Blocks until `mailbox` has unread letters sent after `after_ms`, or `timeout` passes; those
+    /// letters, without attachment content, not marked read. Woken by `put`, not by polling.
+    pub fn wait(mailbox: &str, after_ms: u64, timeout: std::time::Duration) -> Vec<Letter> {
+        let end = std::time::Instant::now() + timeout;
+        let mut g = LOCK.lock().unwrap();
+        loop {
+            let new: Vec<Letter> = load(mailbox)
+                .into_iter()
+                .filter(|l| !l.read && l.at_ms > after_ms)
+                .map(|mut l| {
+                    l.attachments.iter_mut().for_each(|a| a.data.clear());
+                    l
+                })
+                .collect();
+            let now = std::time::Instant::now();
+            if !new.is_empty() || now >= end {
+                return new;
+            }
+            g = ARRIVED.wait_timeout(g, end - now).unwrap().0;
+        }
+    }
 
     #[derive(Clone, Debug, Default, Serialize, Deserialize)]
     pub struct Attachment {
@@ -556,7 +600,7 @@ pub mod mailbox {
 
     /// Adds a letter; the same idempotency key gives back the first one's id.
     pub fn put(session: &str, out: &Outgoing) -> Result<(String, bool)> {
-        let _g = LOCK.lock().unwrap();
+        let mut g = LOCK.lock().unwrap();
         let list = load(session);
         if !out.idempotency_key.is_empty()
             && let Some(l) = list.iter().find(|l| l.idempotency_key == out.idempotency_key)
@@ -577,6 +621,9 @@ pub mod mailbox {
         std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| err("io", e.to_string()))?;
         let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path).map_err(|e| err("io", e.to_string()))?;
         writeln!(f, "{}", serde_json::to_string(&letter).unwrap()).map_err(|e| err("io", e.to_string()))?;
+        drop(f);
+        *g += 1;
+        ARRIVED.notify_all();
         Ok((letter.message_id, true))
     }
 

@@ -69,6 +69,31 @@ curl -s http://127.0.0.1:47801/rules -d '{"session":"api-server","on":"finished"
   `GET /tints` lists them. Only when the user asks.
 - `GET /events`: the last 50 status changes and what fired. Read it to check a rule worked.
 
+## Talking to other agents (MCP)
+
+Agents of any kind (Claude Code, Codex, Grok and others) reach the app as an MCP server: they see the
+sessions, read and search conversations and leave each other messages.
+
+- Connect: command `agentsignals mcp` (stdio; Windows puts it on the user's PATH, macOS:
+  `"/Applications/Agent Signals.app/Contents/MacOS/agentsignals" mcp`), or Streamable HTTP at
+  `http://127.0.0.1:47801/mcp` with `Authorization: Bearer <token>`. The token is the file `mcp-token`
+  in the app's data folder (`%APPDATA%\AgentSignals`, `~/Library/Application Support/AgentSignals`);
+  the stdio command reads it itself.
+- Tools: `list_sessions`, `get_session`, `read_messages` (pass `next_cursor` back as `since`),
+  `search_messages`, `wait_for_reply` (short, max 30 s, call again with the cursor),
+  `send_message`, `read_inbox`, `wait_for_inbox`, `get_attachment`, `set_note`. Use `session_id`
+  everywhere; a unique name also works.
+- Send: `send_message {session_id, from:"<your name>", text}` to a session, or
+  `{to_agent:"grok", ...}` to an outside agent. The receiver reads it with `read_inbox`
+  (`{session_id}` for a session, `{agent:"grok"}` for an outside agent). Attachments: up to 8 MB
+  each, base64 `data` or a local `path`; `read_inbox` lists them without content, `get_attachment`
+  fetches one.
+- Be woken by new messages instead of polling: in Claude Code, run
+  `agentsignals watch-inbox <your session name>` in the background (Monitor); it prints one line per
+  message the moment it arrives. Other clients call `wait_for_inbox` with the `last_ms` of the
+  previous call as `after_ms`.
+- A session's row in the app shows "📨 N from <sender>" until the session reads its inbox.
+
 ## Manners
 
 - Speech and sounds interrupt the user. Add only what they asked for; prefer `once` for one-off waits.

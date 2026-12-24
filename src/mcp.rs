@@ -158,6 +158,11 @@ fn call(name: &str, a: &Value, shared: &Shared) -> hub::Result<Vec<Value>> {
         }
         "search_messages" => text(json!(hub::search(shared, &need("query")?, a.get("session_id").and_then(Value::as_str).filter(|s| !s.is_empty()), n("limit").unwrap_or(20) as usize)?)),
         "wait_for_reply" => text(hub::wait_for_reply(shared, &need("session_id")?, n("after"), Duration::from_secs(n("timeout_s").unwrap_or(DEFAULT_WAIT_S).min(MAX_WAIT_S)))?),
+        "wait_for_inbox" => {
+            let (id, agent) = (s("session_id"), s("agent"));
+            let timeout = Duration::from_secs(n("timeout_s").unwrap_or(DEFAULT_WAIT_S).min(MAX_WAIT_S));
+            text(hub::wait_for_inbox(shared, Some(id.as_str()).filter(|x| !x.is_empty()), Some(agent.as_str()).filter(|x| !x.is_empty()), n("after_ms").unwrap_or(0), timeout)?)
+        }
         "send_message" => {
             let out: Outgoing = serde_json::from_value(a.clone()).map_err(|e| hub::Error { code: "bad_request", message: e.to_string() })?;
             text(hub::send(shared, out)?)
@@ -217,6 +222,9 @@ fn tools() -> Value {
         {"name": "read_inbox", "title": "Read inbox",
          "description": "Messages left for a session (session_id) or for an outside agent (agent, e.g. grok); marks them read. Attachments come without content: fetch them with get_attachment.",
          "inputSchema": {"type": "object", "properties": {"session_id": id, "agent": {"type": "string"}, "include_read": {"type": "boolean"}}}},
+        {"name": "wait_for_inbox", "title": "Wait for a message", "annotations": ro,
+         "description": "Blocks until an unread message newer than after_ms is in a mailbox (session_id, or agent for an outside agent), or timeout_s passes (default 10, max 30); woken the moment a message is sent, no polling. Returns reason (message|timeout), the new messages (not marked read, attachments without content) and last_ms: pass it as after_ms to wait for the next ones. A Claude Code session can be woken by running `agentsignals watch-inbox <its session name>` in the background (Monitor): it prints one line per new message.",
+         "inputSchema": {"type": "object", "properties": {"session_id": id, "agent": {"type": "string"}, "after_ms": {"type": "integer", "description": "only messages sent after this (last_ms of the previous call); default 0"}, "timeout_s": {"type": "integer", "default": DEFAULT_WAIT_S, "maximum": MAX_WAIT_S}}}},
         {"name": "get_attachment", "title": "Get attachment", "annotations": ro,
          "description": "An attachment of a mailbox message, as image or file content.",
          "inputSchema": {"type": "object", "properties": {"session_id": id, "agent": {"type": "string", "description": "instead of session_id, for an outside agent's message"}, "message_id": {"type": "string"}, "index": {"type": "integer", "default": 0}}, "required": ["message_id"]}},
@@ -252,6 +260,60 @@ pub fn bridge() {
         };
         if writeln!(stdout, "{}", answer.replace('\n', " ")).and_then(|_| stdout.flush()).is_err() {
             return;
+        }
+    }
+}
+
+/// `agentsignals watch-inbox <session or agent>`: prints one line for each message that arrives in
+/// that mailbox, as it arrives (the app wakes it), and keeps watching. For agents whose client can
+/// be woken by a command's output (Claude Code's Monitor, a background shell). `--agent` watches
+/// an outside agent's mailbox.
+pub fn watch_inbox(args: &[String]) {
+    use std::io::Write;
+    let agent = args.iter().any(|a| a == "--agent");
+    let Some(who) = args.iter().find(|a| !a.starts_with("--")) else {
+        eprintln!("usage: agentsignals watch-inbox <session name or id> | --agent <name>");
+        std::process::exit(2);
+    };
+    let key = if agent { "agent" } else { "session_id" };
+    // Messages already waiting when it starts are announced too.
+    let mut after = 0u64;
+    let mut down = false;
+    loop {
+        let call = |name: &str, extra: Value| {
+            let mut a = json!({key: who});
+            if let (Some(a), Some(e)) = (a.as_object_mut(), extra.as_object()) {
+                a.extend(e.clone());
+            }
+            let line = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": a}}).to_string();
+            forward(&line).and_then(|b| b.ok_or_else(|| "no answer".to_string())).and_then(|b| {
+                let v: Value = serde_json::from_str(&b).map_err(|e| e.to_string())?;
+                let r = &v["result"];
+                let t = r["content"][0]["text"].as_str().unwrap_or("{}");
+                let inner: Value = serde_json::from_str(t).unwrap_or(Value::Null);
+                if r["isError"].as_bool() == Some(true) { Err(inner["message"].as_str().unwrap_or(t).to_string()) } else { Ok(inner) }
+            })
+        };
+        match call("wait_for_inbox", json!({"timeout_s": MAX_WAIT_S, "after_ms": after})) {
+            Err(e) => {
+                if !down {
+                    eprintln!("agentsignals watch-inbox: {e}");
+                    down = true;
+                }
+                // The app is closed or restarting: try again a little later.
+                std::thread::sleep(Duration::from_secs(5));
+            }
+            Ok(v) => {
+                down = false;
+                after = v["last_ms"].as_u64().unwrap_or(after);
+                for l in v["messages"].as_array().into_iter().flatten() {
+                    let text: String = l["text"].as_str().unwrap_or("").chars().take(300).collect();
+                    let files = l["attachments"].as_array().map_or(0, Vec::len);
+                    let files = if files > 0 { format!(" [{files} attachment(s)]") } else { String::new() };
+                    println!("📨 from {}: {}{files}  (read_inbox to read it)", l["from"].as_str().unwrap_or("?"), text.replace('\n', " "));
+                    let _ = std::io::stdout().flush();
+                }
+            }
         }
     }
 }

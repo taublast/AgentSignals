@@ -2121,6 +2121,11 @@ pub fn mcp_bridge() {
     mcp::bridge();
 }
 
+/// `agentsignals watch-inbox`: see `mcp::watch_inbox`.
+pub fn watch_inbox(args: &[String]) {
+    mcp::watch_inbox(args);
+}
+
 pub fn run() {
     // A release build has no console: a panic would vanish with the process. Keep it in a file.
     std::panic::set_hook(Box::new(|info| {
