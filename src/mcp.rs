@@ -352,12 +352,33 @@ pub fn watch_inbox(args: &[String]) {
 }
 
 /// One message to the app: its answer, `None` for an accepted notification.
+/// Connects to the app; when it is not running, starts it (once per bridge) and waits for it, so a
+/// session opened before Agent Signals still gets connected.
+fn connect() -> std::result::Result<(std::net::TcpStream, String), String> {
+    static LAUNCHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let path = crate::state::data_dir().join("mcp-token");
+    let addr = (std::net::Ipv4Addr::LOCALHOST, crate::http::PORT).into();
+    let end = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Ok(s) = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(2)) {
+            let token = std::fs::read_to_string(&path).map_err(|_| format!("no Agent Signals token at {}", path.display()))?;
+            return Ok((s, token));
+        }
+        // ponytail: two bridges starting at the same second may both launch the app; the second
+        // copy cannot take the port. A single-instance lock in the app fixes it if it shows up.
+        if !LAUNCHED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            crate::platform::launch_app().map_err(|e| format!("Agent Signals is not running and could not be started: {e}"))?;
+        }
+        if std::time::Instant::now() >= end {
+            return Err("Agent Signals is not running: start the app, then try again".into());
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
 fn forward(line: &str) -> std::result::Result<Option<String>, String> {
     use std::io::{Read, Write};
-    let path = crate::state::data_dir().join("mcp-token");
-    let token = std::fs::read_to_string(&path).map_err(|_| format!("no Agent Signals token at {}: start Agent Signals once, it creates it", path.display()))?;
-    let addr = (std::net::Ipv4Addr::LOCALHOST, crate::http::PORT).into();
-    let mut s = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(2)).map_err(|_| "Agent Signals is not running: start the app, then try again".to_string())?;
+    let (mut s, token) = connect()?;
     // wait_for_reply waits up to MAX_WAIT_S.
     let _ = s.set_read_timeout(Some(Duration::from_secs(MAX_WAIT_S + 15)));
     let request = format!(

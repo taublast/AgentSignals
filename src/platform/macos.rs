@@ -329,6 +329,22 @@ fn find_tab(name: &str) -> Result<Option<Tab>> {
 /// counts what a scripted Terminal starts as the scripting app's, so Claude Code's own file access
 /// would ask for permissions in Agent Signals' name. Opened as a file, it is Terminal's, like a
 /// session started by hand. The file removes itself as it starts.
+/// Starts the app the bridge belongs to: its bundle through `open`, else this binary detached.
+pub fn launch_app() -> Result<()> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let bundle = exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app"));
+    let mut app = match bundle {
+        Some(b) => {
+            let mut c = Command::new("open");
+            c.arg(b);
+            c
+        }
+        None => Command::new(&exe),
+    };
+    crate::restore::without_claude_markers(&mut app);
+    app.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
 pub fn open_session(cwd: &str, command: &[String], _group: Option<&str>, title: Option<&str>) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let unset: Vec<String> = crate::restore::claude_markers().iter().map(|k| format!("unset {k};")).collect();

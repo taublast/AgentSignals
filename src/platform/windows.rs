@@ -237,6 +237,15 @@ pub fn open_url(url: &str) {
     let _ = std::process::Command::new("explorer.exe").arg(url).spawn();
 }
 
+/// Starts this exe as the app (no arguments), detached from the caller, so it outlives a bridge
+/// started by an agent.
+pub fn launch_app() -> Result<()> {
+    // Through Explorer: a child of this process would inherit the agent's stdio pipes and keep
+    // them open after the bridge exits.
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    std::process::Command::new("explorer.exe").arg(exe).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
 pub fn open_session(cwd: &str, command: &[String], group: Option<&str>, title: Option<&str>) -> Result<()> {
     let mut wt = std::process::Command::new("wt");
     wt.args(wt_args(cwd, command, group.unwrap_or("0"), title));
