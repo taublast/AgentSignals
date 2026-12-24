@@ -465,7 +465,6 @@ pub fn send(shared: &Shared, out: Outgoing) -> Result<Value> {
     Ok(json!({"message_id": id, "state": "queued", "session_id": s.session_id, "note": "kept in the session's mailbox; it reads it with read_inbox"}))
 }
 
-/// An outside agent's mailbox key: its name, lowercase, letters, digits and dashes.
 /// Tells a supervisor (an outside agent's name, or a session) that a supervised session changed
 /// status, with the end of its last answer; what it did, for the event log.
 pub fn report(shared: &Shared, event: &crate::state::Event, waiting: &str, to: &str) -> String {
@@ -510,6 +509,7 @@ pub fn agents() -> Vec<String> {
     names
 }
 
+/// An outside agent's mailbox key: its name, lowercase, letters, digits and dashes.
 fn agent_box(name: &str) -> Result<String> {
     let key: String = name.trim().to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
     if key.trim_matches('-').is_empty() {
