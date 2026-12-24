@@ -24,7 +24,7 @@ pub struct Error {
     pub message: String,
 }
 
-fn err(code: &'static str, message: impl Into<String>) -> Error {
+pub(crate) fn err(code: &'static str, message: impl Into<String>) -> Error {
     Error { code, message: message.into() }
 }
 
@@ -476,7 +476,8 @@ pub fn report(shared: &Shared, event: &crate::state::Event, waiting: &str, to: &
     let now = sessions(shared).into_iter().find(|s| s.pid == Some(event.pid) && s.status != "closed");
     let asks = now.as_ref().is_some_and(|s| s.status == "question");
     let tasks = now.as_ref().map_or(0, |s| s.background_tasks);
-    let id = now.map(|s| s.session_id).unwrap_or_default();
+    let id = now.as_ref().map(|s| s.session_id.clone()).unwrap_or_else(|| event.id.clone());
+    let now_state = now;
     let last = (!id.is_empty())
         .then(|| messages(shared, &id, None, 4, false).ok())
         .flatten()
@@ -487,9 +488,18 @@ pub fn report(shared: &Shared, event: &crate::state::Event, waiting: &str, to: &
         "waiting" if !waiting.is_empty() => format!("waits for its user: {waiting}"),
         "finished" if asks => "finished and asks its user a question".to_string(),
         "finished" if tasks > 0 => format!("finished its turn and still runs {tasks} background task(s): it is still working"),
+        "tasks_done" => "finished its background tasks".to_string(),
+        "resumed" => "works again".to_string(),
+        "closed" => "was closed".to_string(),
         kind => kind.to_string(),
     };
     let mut text = format!("{} {what} (session_id {id})", event.session);
+    if let Some(s) = &now_state {
+        text.push_str(&format!("\nStatus: {}, background tasks: {}", s.status, s.background_tasks));
+        if !s.waiting_for.is_empty() {
+            text.push_str(&format!(", waiting for: {}", s.waiting_for));
+        }
+    }
     if !last.is_empty() {
         text.push_str(&format!("\nLast answer: {last}"));
     }

@@ -726,6 +726,11 @@ pub fn set_topmost(on: bool) {
     });
 }
 
+/// The exe agents and hooks run: the bundle's own.
+pub fn command_exe() -> Option<PathBuf> {
+    std::env::current_exe().ok()
+}
+
 /// The app bundle's own exe is the command (`/Applications/Agent Signals.app/Contents/MacOS/agentsignals mcp`): nothing to install.
 pub fn install_command() -> Result<()> {
     Ok(())

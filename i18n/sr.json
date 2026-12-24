@@ -163,5 +163,7 @@
  "Auto": "Auto",
  "Bypass permissions": "Zaobiđi dozvole",
  "Manual": "Ručno",
- "{count} background tasks running": "Pozadinskih zadataka u toku: {count}"
+ "{count} background tasks running": "Pozadinskih zadataka u toku: {count}",
+ "Hand sessions their messages": "Predaj sesijama njihove poruke",
+ "Adds hooks to Claude Code: a session gets the messages other agents left it when its turn ends, on your next prompt and when it starts, even if it does not watch its inbox.": "Dodaje hookove u Claude Code: sesija dobija poruke drugih agenata na kraju svog poteza, uz tvoju sledeću poruku i pri pokretanju, čak i kad ne prati svoje sanduče."
 }

@@ -163,5 +163,7 @@
  "Auto": "Авто",
  "Bypass permissions": "Без проверки прав",
  "Manual": "Вручную",
- "{count} background tasks running": "Фоновых задач: {count}"
+ "{count} background tasks running": "Фоновых задач: {count}",
+ "Hand sessions their messages": "Передавать сессиям их сообщения",
+ "Adds hooks to Claude Code: a session gets the messages other agents left it when its turn ends, on your next prompt and when it starts, even if it does not watch its inbox.": "Добавляет хуки в Claude Code: сессия получает сообщения других агентов в конце своего хода, при вашем следующем сообщении и при запуске, даже если не следит за входящими."
 }

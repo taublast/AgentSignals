@@ -176,6 +176,12 @@ fn command_dir() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Programs").join("AgentSignals"))
 }
 
+/// The exe agents and hooks run: the copy on the PATH, else this one.
+pub fn command_exe() -> Option<PathBuf> {
+    let copy = command_dir()?.join("agentsignals.exe");
+    if copy.is_file() { Some(copy) } else { std::env::current_exe().ok() }
+}
+
 /// Keeps a copy of this exe in `command_dir` (refreshed when this one is newer or a different
 /// size) and that folder on the user's PATH. Run off the UI thread: it copies the exe once per build.
 pub fn install_command() -> Result<()> {

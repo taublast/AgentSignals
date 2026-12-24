@@ -8,6 +8,10 @@ fn main() {
         agentsignals::mcp_bridge();
         return;
     }
+    if std::env::args().nth(1).as_deref() == Some("hook") {
+        agentsignals::hook(&std::env::args().nth(2).unwrap_or_default());
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some("watch-inbox") {
         agentsignals::watch_inbox(&std::env::args().skip(2).collect::<Vec<_>>());
         return;

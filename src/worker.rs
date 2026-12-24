@@ -178,9 +178,19 @@ fn run(shared: Shared, rx: Receiver<Cmd>, tx: Sender<Cmd>) {
             }
         }
         // Sessions already open when the app starts are not "started".
-        let events = if first { Vec::new() } else { state::diff(&live, &new, now) };
+        let mut events = if first { Vec::new() } else { state::diff(&live, &new, now) };
         let running = tasks.count(&new);
-        let changed = new != live || running != shared.lock().unwrap().tasks;
+        let before = shared.lock().unwrap().tasks.clone();
+        let changed = new != live || running != before;
+        // An idle session whose background tasks all ended is done now.
+        if !first {
+            for s in new.values().filter(|s| matches!(s.status.as_str(), "idle" | "question")) {
+                let id = s.transcript_id();
+                if before.get(id).is_some_and(|n| *n > 0) && !running.contains_key(id) {
+                    events.push(state::Event { id: s.id.clone(), at_ms: now, pid: s.pid, session: s.name.clone(), kind: "tasks_done".into(), busy_ms: 0, fired: String::new() });
+                }
+            }
+        }
         live = new;
         // Codex says only in its tab title that it waits for the user, which happens during a turn.
         if live.values().any(|s| s.codex && s.status != "idle") {
@@ -239,7 +249,8 @@ fn run(shared: Shared, rx: Receiver<Cmd>, tx: Sender<Cmd>) {
                 fired_events.push(event);
             }
             let mut st = shared.lock().unwrap();
-            for event in fired_events {
+            // Sessions working again and ended background tasks are logged only when they fired something.
+            for event in fired_events.into_iter().filter(|e| !matches!(e.kind.as_str(), "resumed" | "tasks_done") || !e.fired.is_empty()) {
                 st.log(event);
             }
         }

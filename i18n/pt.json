@@ -163,5 +163,7 @@
  "Auto": "Auto",
  "Bypass permissions": "Ignorar permissões",
  "Manual": "Manual",
- "{count} background tasks running": "{count} tarefas em segundo plano em execução"
+ "{count} background tasks running": "{count} tarefas em segundo plano em execução",
+ "Hand sessions their messages": "Entregar às sessões as suas mensagens",
+ "Adds hooks to Claude Code: a session gets the messages other agents left it when its turn ends, on your next prompt and when it starts, even if it does not watch its inbox.": "Adiciona hooks ao Claude Code: uma sessão recebe as mensagens deixadas por outros agentes no fim do turno, na sua próxima mensagem e ao iniciar, mesmo sem vigiar a caixa."
 }

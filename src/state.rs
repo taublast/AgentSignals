@@ -462,6 +462,7 @@ pub fn diff(old: &HashMap<u32, Session>, new: &HashMap<u32, Session>, now: u64) 
             Some(_) if n.status == "waiting" => events.push(event(n, "waiting", 0)),
             // A turn that ended with a question is finished too: the session stopped and waits.
             Some(o) if o.status == "busy" && (n.status == "idle" || n.status == "question") => events.push(event(n, "finished", now.saturating_sub(o.since_ms))),
+            Some(o) if n.status == "busy" && (o.status == "idle" || o.status == "question") => events.push(event(n, "resumed", 0)),
             Some(_) => {}
         }
     }

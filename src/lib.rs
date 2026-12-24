@@ -2,6 +2,7 @@
 //! (sound, voice, toast, flash) that agents set up through a local HTTP API.
 
 mod answers;
+mod hooks;
 mod tasks;
 mod codex;
 mod http;
@@ -100,6 +101,8 @@ struct App {
     check_updates: bool,
     allow_start: bool,
     start_mode: String,
+    /// The delivery hooks are in the user's Claude Code settings (read from there, not saved here).
+    deliver_hooks: bool,
     reopen_home_in: String,
     start_at_login: bool,
     /// Why the last setting could not be applied (the start-at-login entry, a missing folder).
@@ -667,6 +670,18 @@ fn settings_page(app: &mut App) -> Build<SkiaShape> {
                 |app, _cx, on| {
                     app.detect_questions = on;
                     save_settings(app);
+                },
+            ),
+            setting_switch(
+                tr("Hand sessions their messages"),
+                tr("Adds hooks to Claude Code: a session gets the messages other agents left it when its turn ends, on your next prompt and when it starts, even if it does not watch its inbox."),
+                |app| app.deliver_hooks,
+                |app, _cx, on| match hooks::set(on) {
+                    Ok(()) => {
+                        app.deliver_hooks = on;
+                        app.settings_note.clear();
+                    }
+                    Err(e) => app.settings_note = e,
                 },
             ),
             setting_switch(
@@ -1992,6 +2007,8 @@ fn event_word(kind: &str) -> &'static str {
         "started" => tr("started"),
         "closed" => tr("closed"),
         "question" => tr("asked"),
+        "tasks_done" => tr("finished"),
+        "resumed" => tr("working"),
         _ => tr("signal"),
     }
 }
@@ -2160,6 +2177,11 @@ pub fn mcp_bridge() {
     mcp::bridge();
 }
 
+/// `agentsignals hook`: see `mcp::hook`.
+pub fn hook(kind: &str) {
+    mcp::hook(kind);
+}
+
 /// `agentsignals watch-inbox`: see `mcp::watch_inbox`.
 pub fn watch_inbox(args: &[String]) {
     mcp::watch_inbox(args);
@@ -2229,6 +2251,7 @@ pub fn run() {
             detect_questions: true,
             check_updates: true,
             allow_start: false,
+            deliver_hooks: hooks::installed(),
             start_mode: String::new(),
             reopen_home_in: String::new(),
             start_at_login: false,
@@ -2314,6 +2337,7 @@ mod menu_keys {
             detect_questions: true,
             check_updates: true,
             allow_start: false,
+            deliver_hooks: hooks::installed(),
             start_mode: String::new(),
             reopen_home_in: String::new(),
             start_at_login: false,

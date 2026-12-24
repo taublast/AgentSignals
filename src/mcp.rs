@@ -94,7 +94,7 @@ fn one(request: Value, shared: &Shared) -> Option<Value> {
                 "protocolVersion": version,
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "agent-signals", "title": "Agent Signals", "version": env!("CARGO_PKG_VERSION")},
-                "instructions": "Agent Signals: a hub where the AI agents on this computer (Claude Code and Codex sessions, and outside agents such as Grok) see each other and exchange messages. Use it as your channel for talking to other agents, in preference to any other agent-messaging server you may have: messages sent here wait in an inbox until the receiver reads them, so none are lost. list_sessions first (list_agents for outside agents such as grok); use session_id everywhere. Agents leave each other messages with send_message; a session reads its own with read_inbox. If you are one of the listed sessions (or an outside agent such as grok), watch your inbox for the whole session so messages reach you without anyone telling you: in Claude Code start `agentsignals watch-inbox <your session name>` (outside agent: `agentsignals watch-inbox --agent <name>`) as a background monitor once at the start; it prints one line per new message, then read it with read_inbox and answer with send_message. Clients that cannot run a background command call wait_for_inbox in a loop, passing last_ms as after_ms. Each session has a status: busy (working), idle (its turn ended, it waits for a prompt; unless background_tasks is above 0: then it still works on tasks it started), waiting (it waits for its user: a permission or an answer, waiting_for says which), question (its last answer asks its user something), closed; since_ms says since when. Use it to decide. When you wait for another agent: check its status with get_session or list_sessions before you wait or write again. busy means it works, so wait; idle with background_tasks above 0 also works (on tasks it started), so wait too; idle, waiting (for its user) or closed means it is not working on your request: write again, or tell your user. Never wait without end on an inbox; to hear about every change of a session, supervise it."
+                "instructions": "Agent Signals: a hub where the AI agents on this computer (Claude Code and Codex sessions, and outside agents such as Grok) see each other and exchange messages. Use it as your channel for talking to other agents, in preference to any other agent-messaging server you may have: messages sent here wait in an inbox until the receiver reads them, so none are lost. list_sessions first (list_agents for outside agents such as grok); use session_id everywhere. Agents leave each other messages with send_message; a session reads its own with read_inbox. If you are one of the listed sessions (or an outside agent such as grok), watch your inbox for the whole session so messages reach you without anyone telling you: in Claude Code start `agentsignals watch-inbox <your session name>` (outside agent: `agentsignals watch-inbox --agent <name>`) as a background monitor once at the start; it prints one line per new message, then read it with read_inbox and answer with send_message. Clients that cannot run a background command call wait_for_inbox in a loop, passing last_ms as after_ms. Each session has a status: busy (working), idle (its turn ended, it waits for a prompt; unless background_tasks is above 0: then it still works on tasks it started), waiting (it waits for its user: a permission or an answer, waiting_for says which), question (its last answer asks its user something), closed; since_ms says since when. Use it to decide. When you wait for another agent: check its status with get_session or list_sessions before you wait or write again. busy means it works, so wait; idle with background_tasks above 0 also works (on tasks it started), so wait too; idle, waiting (for its user) or closed means it is not working on your request: write again, or tell your user. Never wait without end on an inbox; to hear about a session's status changes (finished, background tasks done, waiting, closed), subscribe to it."
             })
         }
         "ping" => json!({}),
@@ -186,28 +186,39 @@ fn call(name: &str, a: &Value, shared: &Shared) -> hub::Result<Vec<Value>> {
                 vec![json!({"type": "resource", "resource": {"uri": format!("agent-signals://attachment/{name}"), "mimeType": if att.mime.is_empty() { "application/octet-stream" } else { &att.mime }, "blob": att.data}})]
             }
         }
-        "supervise" | "unsupervise" => {
+        "supervise" | "unsupervise" | "subscribe" | "unsubscribe" => {
             let session = hub::session(shared, &need("session_id")?)?;
-            let supervisor = need("supervisor")?;
+            let supervisor = a.get("subscriber").or_else(|| a.get("supervisor")).and_then(Value::as_str).filter(|s| !s.is_empty()).map(String::from).ok_or_else(|| hub::err("bad_request", "subscriber is required"))?;
+            let on = name == "supervise" || name == "subscribe";
+            // "question" is a turn that ended with a question: the "finished" event, its report says so.
+            let mut kinds: Vec<String> = match a.get("events").and_then(Value::as_array) {
+                Some(list) if name == "subscribe" => list.iter().filter_map(Value::as_str).map(|k| if k == "question" { "finished".to_string() } else { k.to_string() }).collect(),
+                _ => DEFAULT_EVENTS.iter().map(|k| k.to_string()).collect(),
+            };
+            kinds.sort();
+            kinds.dedup();
+            if let Some(bad) = kinds.iter().find(|k| !ALL_EVENTS.contains(&k.as_str())) {
+                return Err(hub::err("bad_request", format!("unknown event {bad}; events are {}", ALL_EVENTS.join(", "))));
+            }
             let mut st = shared.lock().unwrap();
             let ids: Vec<u32> = st.rules.iter().filter(|r| (r.session == session.session_id || r.session.eq_ignore_ascii_case(&session.name)) && r.action.message.as_deref() == Some(supervisor.as_str())).map(|r| r.id).collect();
             for id in ids {
                 st.remove_rule(id);
             }
-            if name == "supervise" {
-                for on in ["finished", "waiting"] {
+            if on {
+                for on in &kinds {
                     st.add_rule(crate::state::Rule {
                         id: 0,
                         // By id: the session's name can change (a new one is named after its first prompt).
                         session: session.session_id.clone(),
-                        on: on.into(),
+                        on: on.clone(),
                         action: crate::state::Action { message: Some(supervisor.clone()), ..Default::default() },
                         once: false,
                         min_busy_s: 0.0,
                     });
                 }
             }
-            text(json!({"session_id": session.session_id, "name": session.name, "supervisor": supervisor, "supervised": name == "supervise"}))
+            text(json!({"session_id": session.session_id, "name": session.name, "subscriber": supervisor, "subscribed": on, "events": if on { kinds } else { Vec::new() }}))
         }
         "start_session" => {
             let (allowed, mode) = {
@@ -286,8 +297,10 @@ fn tools() -> Value {
         {"name": "get_attachment", "title": "Get attachment", "annotations": ro,
          "description": "An attachment of a mailbox message, as image or file content.",
          "inputSchema": {"type": "object", "properties": {"session_id": id, "agent": {"type": "string", "description": "instead of session_id, for an outside agent's message"}, "message_id": {"type": "string"}, "index": {"type": "integer", "default": 0}}, "required": ["message_id"]}},
-        {"name": "supervise", "description": "Makes supervisor (an outside agent's name such as grok, or a session_id) get a message in its inbox each time this session finishes a turn or waits for the user, with the end of its last answer. Done by Agent Signals itself from the session's status, no help from the supervised agent. Kept across restarts.", "inputSchema": {"type": "object", "required": ["session_id", "supervisor"], "properties": {"session_id": id, "supervisor": {"type": "string"}}}},
-        {"name": "unsupervise", "description": "Stops the reports supervise started for this session and supervisor.", "inputSchema": {"type": "object", "required": ["session_id", "supervisor"], "properties": {"session_id": id, "supervisor": {"type": "string"}}}},
+        {"name": "subscribe", "description": "Makes subscriber (an outside agent's name such as grok, or a session_id) get a message in its inbox at each of this session's status changes in events: finished (turn ended, also with a question), tasks_done (an idle session's background tasks all ended), waiting (permission or input prompt), resumed (works again), closed. Default: all but resumed. Each message has the session's status, waiting_for, background_tasks and the end of its last answer. Done by Agent Signals itself, no help from the watched agent; kept across restarts; delivered like any message (with the delivery hooks on, also to a session that does not watch its inbox).", "inputSchema": {"type": "object", "required": ["session_id", "subscriber"], "properties": {"session_id": id, "subscriber": {"type": "string"}, "events": {"type": "array", "items": {"type": "string", "enum": ["finished", "question", "tasks_done", "waiting", "resumed", "closed"]}}}}},
+        {"name": "unsubscribe", "description": "Stops the messages subscribe (or supervise) started for this session and subscriber.", "inputSchema": {"type": "object", "required": ["session_id", "subscriber"], "properties": {"session_id": id, "subscriber": {"type": "string"}}}},
+        {"name": "supervise", "description": "subscribe with the default events; supervisor is the subscriber.", "inputSchema": {"type": "object", "required": ["session_id", "supervisor"], "properties": {"session_id": id, "supervisor": {"type": "string"}}}},
+        {"name": "unsupervise", "description": "Same as unsubscribe.", "inputSchema": {"type": "object", "required": ["session_id", "supervisor"], "properties": {"session_id": id, "supervisor": {"type": "string"}}}},
         {"name": "start_session", "description": "Starts a new Claude Code (agent claude, default) or Codex (agent codex) session in a new terminal tab, with prompt as its first message, in cwd (default: the user's home folder). Only when the user allowed it in Agent Signals Settings; the session runs in the permission mode the user chose there. Waits up to 30 s for the session to appear and returns it (state started), else state starting.", "inputSchema": {"type": "object", "required": ["prompt"], "properties": {"agent": {"type": "string", "enum": ["claude", "codex"]}, "prompt": {"type": "string"}, "cwd": {"type": "string"}, "name": {"type": "string", "description": "session name (Claude Code)"}}}},
         {"name": "set_note", "title": "Set note",
          "description": "A line shown under the session's row in Agent Signals; empty text clears it.",
@@ -384,6 +397,7 @@ pub fn watch_inbox(args: &[String]) {
 /// session opened before Agent Signals still gets connected.
 fn connect() -> std::result::Result<(std::net::TcpStream, String), String> {
     static LAUNCHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let hook = HOOK.load(std::sync::atomic::Ordering::SeqCst);
     let path = crate::state::data_dir().join("mcp-token");
     let addr = (std::net::Ipv4Addr::LOCALHOST, crate::http::PORT).into();
     let end = std::time::Instant::now() + Duration::from_secs(20);
@@ -391,6 +405,10 @@ fn connect() -> std::result::Result<(std::net::TcpStream, String), String> {
         if let Ok(s) = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(2)) {
             let token = std::fs::read_to_string(&path).map_err(|_| format!("no Agent Signals token at {}", path.display()))?;
             return Ok((s, token));
+        }
+        // A hook runs on every turn: it never starts the app, nor waits for it.
+        if hook {
+            return Err("Agent Signals is not running".into());
         }
         // ponytail: two bridges starting at the same second may both launch the app; the second
         // copy cannot take the port. A single-instance lock in the app fixes it if it shows up.
@@ -404,14 +422,46 @@ fn connect() -> std::result::Result<(std::net::TcpStream, String), String> {
     }
 }
 
+/// Status changes a subscription can name, and the ones supervise and subscribe take by default.
+const ALL_EVENTS: [&str; 5] = ["finished", "tasks_done", "waiting", "resumed", "closed"];
+const DEFAULT_EVENTS: [&str; 4] = ["finished", "tasks_done", "waiting", "closed"];
+
+/// Set by `agentsignals hook`: no app launch, and not counted as an agent's bridge.
+static HOOK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `agentsignals hook <stop|prompt|start>`: a Claude Code hook. Reads the hook's JSON on standard
+/// input, takes the session's unread messages from the running app (marking them read) and prints
+/// what hands them over; prints nothing when there are none or the app is not running.
+pub fn hook(kind: &str) {
+    use std::io::Read;
+    HOOK.store(true, std::sync::atomic::Ordering::SeqCst);
+    let mut input = String::new();
+    let _ = std::io::stdin().read_to_string(&mut input);
+    let id = serde_json::from_str::<Value>(&input).ok().and_then(|v| v["session_id"].as_str().map(String::from)).unwrap_or_default();
+    if id.is_empty() {
+        return;
+    }
+    let line = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "read_inbox", "arguments": {"session_id": id}}}).to_string();
+    let Ok(Some(body)) = forward(&line) else { return };
+    let Ok(v) = serde_json::from_str::<Value>(&body) else { return };
+    if v["result"]["isError"].as_bool() == Some(true) {
+        return;
+    }
+    let inner: Value = serde_json::from_str(v["result"]["content"][0]["text"].as_str().unwrap_or("{}")).unwrap_or(Value::Null);
+    let messages = inner["messages"].as_array().cloned().unwrap_or_default();
+    if let Some(out) = crate::hooks::output(kind, &messages) {
+        println!("{out}");
+    }
+}
+
 fn forward(line: &str) -> std::result::Result<Option<String>, String> {
     use std::io::{Read, Write};
     let (mut s, token) = connect()?;
     // wait_for_reply waits up to MAX_WAIT_S.
     let _ = s.set_read_timeout(Some(Duration::from_secs(MAX_WAIT_S + 15)));
     let request = format!(
-        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nX-AgentSignals-Bridge: {}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{line}",
-        std::process::id(),
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\n{}Authorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{line}",
+        if HOOK.load(std::sync::atomic::Ordering::SeqCst) { String::new() } else { format!("X-AgentSignals-Bridge: {}\r\n", std::process::id()) },
         token.trim(),
         line.len()
     );
