@@ -710,6 +710,11 @@ pub fn set_topmost(on: bool) {
     });
 }
 
+/// The app bundle's own exe is the command (`/Applications/Agent Signals.app/Contents/MacOS/agentsignals mcp`): nothing to install.
+pub fn install_command() -> Result<()> {
+    Ok(())
+}
+
 /// A blocking error message, for when the app cannot start. AppleScript shows it: there is no
 /// application object yet to hang an alert on.
 pub fn error_box(text: &str) {

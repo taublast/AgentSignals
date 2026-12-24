@@ -170,6 +170,68 @@ pub fn set_start_at_login(on: bool) -> Result<()> {
     if err.is_ok() || !on { Ok(()) } else { Err(format!("the sign-in entry cannot be written: {err:?}")) }
 }
 
+/// The folder `agentsignals mcp` is started from: a fixed place on the user's PATH, so an agent's
+/// client can start the bridge by name wherever the user keeps the downloaded exe.
+fn command_dir() -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Programs").join("AgentSignals"))
+}
+
+/// Keeps a copy of this exe in `command_dir` (refreshed when this one is newer or a different
+/// size) and that folder on the user's PATH. Run off the UI thread: it copies the exe once per build.
+pub fn install_command() -> Result<()> {
+    let dir = command_dir().ok_or("LOCALAPPDATA is not set")?;
+    let target = dir.join("agentsignals.exe");
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    if !exe.eq(&target) {
+        let (Ok(me), there) = (std::fs::metadata(&exe), std::fs::metadata(&target)) else { return Err("this exe cannot be read".into()) };
+        let stale = match there {
+            Err(_) => true,
+            Ok(t) => t.len() != me.len() || t.modified().ok() < me.modified().ok(),
+        };
+        if stale {
+            std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            // A bridge an agent runs holds the old copy: it stays until the next start.
+            let fresh = dir.join("agentsignals.new");
+            std::fs::copy(&exe, &fresh).map_err(|e| format!("{}: {e}", fresh.display()))?;
+            if std::fs::rename(&fresh, &target).is_err() {
+                let _ = std::fs::remove_file(&fresh);
+            }
+        }
+    }
+    add_to_path(&dir)
+}
+
+/// Adds a folder to the user's PATH (HKCU\Environment), once, and tells running programs.
+fn add_to_path(dir: &Path) -> Result<()> {
+    use windows::Win32::System::Registry::{REG_EXPAND_SZ, RRF_NOEXPAND, RRF_RT_REG_EXPAND_SZ};
+    let key = w!("Environment");
+    let mut size = 0u32;
+    let flags = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND;
+    let mut path = String::new();
+    if unsafe { RegGetValueW(HKEY_CURRENT_USER, key, w!("Path"), flags, None, None, Some(&mut size)) }.is_ok() && size > 2 {
+        let mut buf = vec![0u16; size as usize / 2];
+        if unsafe { RegGetValueW(HKEY_CURRENT_USER, key, w!("Path"), flags, None, Some(buf.as_mut_ptr().cast()), Some(&mut size)) }.is_ok() {
+            path = String::from_utf16_lossy(&buf[..buf.iter().position(|c| *c == 0).unwrap_or(buf.len())]);
+        }
+    }
+    let wanted = dir.to_string_lossy();
+    if path.split(';').any(|p| p.trim_end_matches('\\').eq_ignore_ascii_case(wanted.trim_end_matches('\\'))) {
+        return Ok(());
+    }
+    let joined = if path.is_empty() { wanted.to_string() } else { format!("{};{wanted}", path.trim_end_matches(';')) };
+    let value: Vec<u16> = joined.encode_utf16().chain([0]).collect();
+    let err = unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, key, w!("Path"), REG_EXPAND_SZ.0, Some(value.as_ptr().cast()), (value.len() * 2) as u32) };
+    if err.is_err() {
+        return Err(format!("PATH cannot be written: {err:?}"));
+    }
+    // Programs started from now on (a new terminal, an agent's client) see the new PATH.
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE};
+        let _ = SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, windows::Win32::Foundation::WPARAM(0), LPARAM(w!("Environment").as_ptr() as isize), SMTO_ABORTIFHUNG, 2000, None);
+    }
+    Ok(())
+}
+
 /// Opens a web address in the default browser.
 pub fn open_url(url: &str) {
     let _ = std::process::Command::new("explorer.exe").arg(url).spawn();

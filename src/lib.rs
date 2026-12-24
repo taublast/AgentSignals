@@ -2145,6 +2145,12 @@ pub fn run() {
     let tx = worker::start(shared.clone());
     http::start(listener, shared.clone(), tx.clone());
     update::start(shared.clone());
+    // `agentsignals mcp` by name, for agents' clients.
+    std::thread::spawn(|| {
+        if let Err(e) = platform::install_command() {
+            eprintln!("agentsignals command: {e}");
+        }
+    });
     let _ = STARTED.set((shared, tx));
     drawnui::run_sized(window_title(), 380.0, 640.0, || {
         let (shared, tx) = STARTED.get().unwrap().clone();
