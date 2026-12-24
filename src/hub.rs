@@ -468,7 +468,9 @@ pub fn send(shared: &Shared, out: Outgoing) -> Result<Value> {
 /// Tells a supervisor (an outside agent's name, or a session) that a supervised session changed
 /// status, with the end of its last answer; what it did, for the event log.
 pub fn report(shared: &Shared, event: &crate::state::Event, waiting: &str, to: &str) -> String {
-    let id = sessions(shared).into_iter().find(|s| s.pid == Some(event.pid) && s.status != "closed").map(|s| s.session_id).unwrap_or_default();
+    let now = sessions(shared).into_iter().find(|s| s.pid == Some(event.pid) && s.status != "closed");
+    let asks = now.as_ref().is_some_and(|s| s.status == "question");
+    let id = now.map(|s| s.session_id).unwrap_or_default();
     let last = (!id.is_empty())
         .then(|| messages(shared, &id, None, 4, false).ok())
         .flatten()
@@ -476,7 +478,8 @@ pub fn report(shared: &Shared, event: &crate::state::Event, waiting: &str, to: &
         .map(|m| m.text.chars().take(500).collect::<String>())
         .unwrap_or_default();
     let what = match event.kind.as_str() {
-        "waiting" if !waiting.is_empty() => format!("waits for you: {waiting}"),
+        "waiting" if !waiting.is_empty() => format!("waits for its user: {waiting}"),
+        "finished" if asks => "finished and asks its user a question".to_string(),
         kind => kind.to_string(),
     };
     let mut text = format!("{} {what} (session_id {id})", event.session);
