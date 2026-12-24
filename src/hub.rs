@@ -482,7 +482,7 @@ pub fn report(shared: &Shared, event: &crate::state::Event, waiting: &str, to: &
         .then(|| messages(shared, &id, None, 4, false).ok())
         .flatten()
         .and_then(|p| p.messages.into_iter().rev().find(|m| m.role == "assistant"))
-        .map(|m| m.text.chars().take(500).collect::<String>())
+        .map(|m| m.text)
         .unwrap_or_default();
     let what = match event.kind.as_str() {
         "waiting" if !waiting.is_empty() => format!("waits for its user: {waiting}"),

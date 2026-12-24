@@ -285,7 +285,10 @@ pub fn color_text(rgb: u32) -> String {
 
 impl State {
     pub fn load() -> State {
-        let rules: Vec<Rule> = std::fs::read(rules_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let mut rules: Vec<Rule> = std::fs::read(rules_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        if upgrade_supervision(&mut rules) {
+            save_later(rules_path(), serde_json::to_vec_pretty(&rules).unwrap());
+        }
         let settings: Settings = std::fs::read(settings_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let tints = settings.tints.iter().filter_map(|(name, c)| Some((name.to_lowercase(), parse_color(c)?))).collect();
         let pins = std::fs::read(pins_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
@@ -520,6 +523,28 @@ fn own_finished(r: &Rule, name: &str) -> bool {
 }
 
 /// One of the session's own rules gives this signal when it finishes.
+/// Supervision made when supervise meant only finished and waiting gets the events it has now
+/// (tasks_done, closed); true when a rule was added.
+pub fn upgrade_supervision(rules: &mut Vec<Rule>) -> bool {
+    let mut add = Vec::new();
+    for r in rules.iter().filter(|r| r.on == "finished" && r.action.message.is_some()) {
+        let has = |on: &str| rules.iter().any(|o| o.on == on && o.session == r.session && o.action.message == r.action.message);
+        if has("waiting") {
+            for on in ["tasks_done", "closed"] {
+                if !has(on) {
+                    add.push(Rule { id: 0, session: r.session.clone(), on: on.into(), action: Action { message: r.action.message.clone(), ..Default::default() }, once: false, min_busy_s: 0.0 });
+                }
+            }
+        }
+    }
+    let changed = !add.is_empty();
+    for mut rule in add {
+        rule.id = rules.iter().map(|r| r.id).max().unwrap_or(0) + 1;
+        rules.push(rule);
+    }
+    changed
+}
+
 pub fn finished_signal(rules: &[Rule], name: &str, signal: Signal) -> bool {
     rules.iter().any(|r| own_finished(r, name) && signal.get(&r.action))
 }
@@ -693,5 +718,14 @@ mod tests {
         assert!(finished_signal(&rules, "api-server", Signal::Flash));
         toggle_finished_signal(&mut rules, "api-server", Signal::Flash, false);
         assert!(rules.is_empty(), "a rule left with nothing to do goes");
+    }
+
+    #[test]
+    fn old_supervision_gets_new_events() {
+        let r = |on: &str, to: Option<&str>| Rule { id: 0, session: "s1".into(), on: on.into(), action: Action { message: to.map(String::from), ..Default::default() }, once: false, min_busy_s: 0.0 };
+        let mut rules = vec![r("finished", Some("grok")), r("waiting", Some("grok")), r("finished", None)];
+        assert!(upgrade_supervision(&mut rules));
+        assert_eq!(rules.iter().filter(|x| x.action.message.is_some()).map(|x| x.on.as_str()).collect::<Vec<_>>(), ["finished", "waiting", "tasks_done", "closed"]);
+        assert!(!upgrade_supervision(&mut rules));
     }
 }
