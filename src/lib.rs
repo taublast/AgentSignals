@@ -2,6 +2,7 @@
 //! (sound, voice, toast, flash) that agents set up through a local HTTP API.
 
 mod answers;
+mod tasks;
 mod codex;
 mod http;
 mod hub;
@@ -70,6 +71,8 @@ struct App {
     tints: HashMap<String, u32>,
     /// Ids of sessions that finished and were not clicked since: their dots are red.
     unseen: std::collections::HashSet<String>,
+    /// Background tasks still running per session id (only sessions with some).
+    tasks: std::collections::HashMap<String, usize>,
     /// A newer release, and the version put off with Later: the banner shows the first unless it is the second.
     update: Option<update::Update>,
     skipped_update: String,
@@ -1868,8 +1871,11 @@ fn session_row(pid: u32, name: String) -> Build<SkiaShape> {
                 label("", 12).text_color(hex(pal().text_soft)).max_lines(2).observe(move |me, app: &App| {
                     let Some(s) = app.session(pid) else { return };
                     let note = app.notes.get(&s.name.to_lowercase()).map_or("", |n| n.as_str());
+                    let tasks = app.tasks.get(s.transcript_id()).copied().unwrap_or(0);
                     let text = if !note.is_empty() {
                         note.to_string()
+                    } else if tasks > 0 && s.status == "idle" {
+                        trf("{count} background tasks running", &[("count", &tasks.to_string())])
                     } else if !s.waiting_for.is_empty() {
                         s.waiting_for.clone()
                     } else if !s.title.is_empty() && !s.codex {
@@ -2070,6 +2076,7 @@ fn sync(app: &mut App, cx: &mut Cx) {
         app.inactive = st.inactive.clone();
         app.tints = st.tints.clone();
         app.unseen = st.unseen.clone();
+        app.tasks = st.tasks.clone();
         app.update = st.update.clone();
         app.install = st.install.clone();
         app.theme = st.theme.clone();
@@ -2208,6 +2215,7 @@ pub fn run() {
             inactive: Vec::new(),
             tints: HashMap::new(),
             unseen: Default::default(),
+            tasks: Default::default(),
             hovered: None,
             shell: Handle::default(),
             route: String::new(),
@@ -2292,6 +2300,7 @@ mod menu_keys {
             inactive: Vec::new(),
             tints: HashMap::new(),
             unseen: Default::default(),
+            tasks: Default::default(),
             hovered: None,
             shell: Handle::default(),
             route: String::new(),

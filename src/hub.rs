@@ -63,6 +63,9 @@ pub struct SessionInfo {
     pub transcript: String,
     /// Messages other agents left for it that it has not read.
     pub unread: usize,
+    /// Background tasks it still runs (shells, monitors, agents): an idle session with some is
+    /// still working on them. Claude Code only.
+    pub background_tasks: usize,
     /// Its agent is connected to Agent Signals (an `agentsignals mcp` bridge it started runs).
     pub connected: bool,
 }
@@ -125,6 +128,7 @@ pub fn sessions(shared: &Shared) -> Vec<SessionInfo> {
                 "terminal"
             },
             connected: connected.contains(&s.pid),
+            background_tasks: st.tasks.get(s.transcript_id()).copied().unwrap_or(0),
             pid: Some(s.pid),
             remote: s.remote.clone(),
             transcript: String::new(),
@@ -138,6 +142,7 @@ pub fn sessions(shared: &Shared) -> Vec<SessionInfo> {
         let name = if saved.name.is_empty() { saved.label.clone() } else { saved.name.clone() };
         list.push(SessionInfo {
             connected: false,
+            background_tasks: 0,
             session_id: saved.id.clone(),
             note: st.note(&name).to_string(),
             name,
@@ -470,6 +475,7 @@ pub fn send(shared: &Shared, out: Outgoing) -> Result<Value> {
 pub fn report(shared: &Shared, event: &crate::state::Event, waiting: &str, to: &str) -> String {
     let now = sessions(shared).into_iter().find(|s| s.pid == Some(event.pid) && s.status != "closed");
     let asks = now.as_ref().is_some_and(|s| s.status == "question");
+    let tasks = now.as_ref().map_or(0, |s| s.background_tasks);
     let id = now.map(|s| s.session_id).unwrap_or_default();
     let last = (!id.is_empty())
         .then(|| messages(shared, &id, None, 4, false).ok())
@@ -480,6 +486,7 @@ pub fn report(shared: &Shared, event: &crate::state::Event, waiting: &str, to: &
     let what = match event.kind.as_str() {
         "waiting" if !waiting.is_empty() => format!("waits for its user: {waiting}"),
         "finished" if asks => "finished and asks its user a question".to_string(),
+        "finished" if tasks > 0 => format!("finished its turn and still runs {tasks} background task(s): it is still working"),
         kind => kind.to_string(),
     };
     let mut text = format!("{} {what} (session_id {id})", event.session);

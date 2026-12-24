@@ -162,5 +162,6 @@
  "Accept edits": "Prihvati izmene",
  "Auto": "Auto",
  "Bypass permissions": "Zaobiđi dozvole",
- "Manual": "Ručno"
+ "Manual": "Ručno",
+ "{count} background tasks running": "Pozadinskih zadataka u toku: {count}"
 }

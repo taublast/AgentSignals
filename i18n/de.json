@@ -162,5 +162,6 @@
  "Accept edits": "Änderungen annehmen",
  "Auto": "Auto",
  "Bypass permissions": "Rechte umgehen",
- "Manual": "Manuell"
+ "Manual": "Manuell",
+ "{count} background tasks running": "{count} Hintergrundaufgaben laufen"
 }

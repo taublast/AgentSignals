@@ -109,6 +109,7 @@ fn run(shared: Shared, rx: Receiver<Cmd>, tx: Sender<Cmd>) {
     // The terminal tabs' titles at the last layout read.
     let mut tab_titles: Vec<String> = Vec::new();
     let mut turns = crate::turn::Turns::default();
+    let mut tasks = crate::tasks::Tasks::default();
     let mut codex = crate::codex::Codex::default();
     // The Codex sessions at the last read of the tab titles, and when.
     let mut codex_live: Vec<Session> = Vec::new();
@@ -178,7 +179,8 @@ fn run(shared: Shared, rx: Receiver<Cmd>, tx: Sender<Cmd>) {
         }
         // Sessions already open when the app starts are not "started".
         let events = if first { Vec::new() } else { state::diff(&live, &new, now) };
-        let changed = new != live;
+        let running = tasks.count(&new);
+        let changed = new != live || running != shared.lock().unwrap().tasks;
         live = new;
         // Codex says only in its tab title that it waits for the user, which happens during a turn.
         if live.values().any(|s| s.codex && s.status != "idle") {
@@ -189,6 +191,7 @@ fn run(shared: Shared, rx: Receiver<Cmd>, tx: Sender<Cmd>) {
             let mut sessions: Vec<Session> = live.values().cloned().collect();
             state::sort_sessions(&mut sessions);
             st.sessions = sessions;
+            st.tasks = running;
             st.version += 1;
             // Every session that finishes gets a red dot, until you click it or it works again.
             for event in events.iter().filter(|e| e.kind == "finished") {

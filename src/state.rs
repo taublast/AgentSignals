@@ -185,6 +185,8 @@ pub struct State {
     /// Ids of sessions that finished and were not clicked since: a red dot until
     /// the user clicks the row (or its notification), or the session works again.
     pub unseen: std::collections::HashSet<String>,
+    /// Background tasks still running per session id (transcript id), only sessions with some.
+    pub tasks: HashMap<String, usize>,
     /// A newer release on GitHub (`update`), and the version the user put off with Later (settings.json).
     pub update: Option<crate::update::Update>,
     pub skipped_update: String,

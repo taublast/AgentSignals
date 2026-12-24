@@ -162,5 +162,6 @@
  "Accept edits": "Принимать правки",
  "Auto": "Авто",
  "Bypass permissions": "Без проверки прав",
- "Manual": "Вручную"
+ "Manual": "Вручную",
+ "{count} background tasks running": "Фоновых задач: {count}"
 }
