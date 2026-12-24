@@ -155,5 +155,12 @@
  "🔕 Stop the sound": "🔕 Parar o som",
  "Permission mode": "Modo de permissões",
  "Restarts the session in this mode. A reply in progress stops.": "Reinicia a sessão neste modo. Uma resposta em curso para.",
- "Reopens the session in this mode.": "Reabre a sessão neste modo."
+ "Reopens the session in this mode.": "Reabre a sessão neste modo.",
+ "Let agents start sessions": "Permitir que agentes iniciem sessões",
+ "Agents connected to Agent Signals can open a new Claude Code or Codex session with a task of theirs.": "Agentes ligados ao Agent Signals podem abrir uma nova sessão do Claude Code ou Codex com uma tarefa deles.",
+ "Permissions of sessions agents start": "Permissões das sessões iniciadas por agentes",
+ "Accept edits": "Aceitar edições",
+ "Auto": "Auto",
+ "Bypass permissions": "Ignorar permissões",
+ "Manual": "Manual"
 }

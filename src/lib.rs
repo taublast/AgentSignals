@@ -95,6 +95,8 @@ struct App {
     language: String,
     detect_questions: bool,
     check_updates: bool,
+    allow_start: bool,
+    start_mode: String,
     reopen_home_in: String,
     start_at_login: bool,
     /// Why the last setting could not be applied (the start-at-login entry, a missing folder).
@@ -569,6 +571,14 @@ fn chip(text: &str, chosen: impl Fn(&App) -> bool + Clone + 'static, pick: impl 
         }),))
 }
 
+/// A permission mode for sessions agents start.
+fn start_mode(mode: &'static str, text: &str) -> Build<SkiaShape> {
+    chip(text, move |app: &App| app.start_mode == mode, move |app: &mut App, _cx| {
+        app.start_mode = mode.to_string();
+        save_settings(app);
+    })
+}
+
 /// A setting that is on or off: its name and what it does, the switch at the right.
 fn setting_switch(name: &str, about: &str, get: fn(&App) -> bool, set: fn(&mut App, &mut Cx, bool)) -> Build<SkiaLayout> {
     SkiaGrid::new().fill_x().column_definitions("*, Auto").column_spacing(12).children((
@@ -600,6 +610,8 @@ fn save_settings(app: &App) {
     st.language = app.language.clone();
     st.detect_questions = app.detect_questions;
     st.check_updates = app.check_updates;
+    st.allow_start = app.allow_start;
+    st.start_mode = app.start_mode.clone();
     st.settings_changed();
 }
 
@@ -652,6 +664,22 @@ fn settings_page(app: &mut App) -> Build<SkiaShape> {
                     save_settings(app);
                 },
             ),
+            setting_switch(
+                tr("Let agents start sessions"),
+                tr("Agents connected to Agent Signals can open a new Claude Code or Codex session with a task of theirs."),
+                |app| app.allow_start,
+                |app, _cx, on| {
+                    app.allow_start = on;
+                    save_settings(app);
+                },
+            ),
+            label(tr("Permissions of sessions agents start"), 14).text_color(hex(pal().text)).observe(|me, app: &App| me.set_is_visible(app.allow_start)),
+            SkiaWrap::new().spacing(8).accessibility_role(Aria::RADIO_GROUP).accessibility_label(tr("Permissions of sessions agents start")).observe(|me, app: &App| me.set_is_visible(app.allow_start)).children((
+                start_mode("default", tr("Manual")),
+                start_mode("acceptEdits", tr("Accept edits")),
+                start_mode("auto", tr("Auto")),
+                start_mode("bypassPermissions", tr("Bypass permissions")),
+            )),
             label(tr("Reopen home-folder sessions in"), 14).text_color(hex(pal().text)),
             SkiaEditor::new()
                 .fill_x()
@@ -2046,6 +2074,8 @@ fn sync(app: &mut App, cx: &mut Cx) {
         app.language = st.language.clone();
         app.detect_questions = st.detect_questions;
         app.check_updates = st.check_updates;
+        app.allow_start = st.allow_start;
+        app.start_mode = st.start_mode.clone();
         app.reopen_home_in = st.reopen_home_in.clone();
         app.pins = st.pins.clone();
         let read = st.answers.clone();
@@ -2188,6 +2218,8 @@ pub fn run() {
             language: String::new(),
             detect_questions: true,
             check_updates: true,
+            allow_start: false,
+            start_mode: String::new(),
             reopen_home_in: String::new(),
             start_at_login: false,
             settings_note: String::new(),
@@ -2270,6 +2302,8 @@ mod menu_keys {
             language: String::new(),
             detect_questions: true,
             check_updates: true,
+            allow_start: false,
+            start_mode: String::new(),
             reopen_home_in: String::new(),
             start_at_login: false,
             settings_note: String::new(),

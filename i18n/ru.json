@@ -155,5 +155,12 @@
  "🔕 Stop the sound": "🔕 Выключить звук",
  "Permission mode": "Режим разрешений",
  "Restarts the session in this mode. A reply in progress stops.": "Перезапускает сеанс в этом режиме. Текущий ответ прервётся.",
- "Reopens the session in this mode.": "Открывает сеанс заново в этом режиме."
+ "Reopens the session in this mode.": "Открывает сеанс заново в этом режиме.",
+ "Let agents start sessions": "Разрешить агентам запускать сессии",
+ "Agents connected to Agent Signals can open a new Claude Code or Codex session with a task of theirs.": "Агенты, подключённые к Agent Signals, могут открыть новую сессию Claude Code или Codex со своей задачей.",
+ "Permissions of sessions agents start": "Права сессий, запущенных агентами",
+ "Accept edits": "Принимать правки",
+ "Auto": "Авто",
+ "Bypass permissions": "Без проверки прав",
+ "Manual": "Вручную"
 }

@@ -91,7 +91,7 @@ fn one(request: Value, shared: &Shared) -> Option<Value> {
                 "protocolVersion": version,
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "agent-signals", "title": "Agent Signals", "version": env!("CARGO_PKG_VERSION")},
-                "instructions": "Agent Signals: a hub where the AI agents on this computer (Claude Code and Codex sessions, and outside agents such as Grok) see each other and exchange messages. list_sessions first; use session_id everywhere. Agents leave each other messages with send_message; a session reads its own with read_inbox. If you are one of the listed sessions (or an outside agent such as grok), watch your inbox for the whole session so messages reach you without anyone telling you: in Claude Code start `agentsignals watch-inbox <your session name>` (outside agent: `agentsignals watch-inbox --agent <name>`) as a background monitor once at the start; it prints one line per new message, then read it with read_inbox and answer with send_message. Clients that cannot run a background command call wait_for_inbox in a loop, passing last_ms as after_ms."
+                "instructions": "Agent Signals: a hub where the AI agents on this computer (Claude Code and Codex sessions, and outside agents such as Grok) see each other and exchange messages. list_sessions first (list_agents for outside agents such as grok); use session_id everywhere. Agents leave each other messages with send_message; a session reads its own with read_inbox. If you are one of the listed sessions (or an outside agent such as grok), watch your inbox for the whole session so messages reach you without anyone telling you: in Claude Code start `agentsignals watch-inbox <your session name>` (outside agent: `agentsignals watch-inbox --agent <name>`) as a background monitor once at the start; it prints one line per new message, then read it with read_inbox and answer with send_message. Clients that cannot run a background command call wait_for_inbox in a loop, passing last_ms as after_ms."
             })
         }
         "ping" => json!({}),
@@ -130,6 +130,7 @@ fn call(name: &str, a: &Value, shared: &Shared) -> hub::Result<Vec<Value>> {
             }
             text(json!(list))
         }
+        "list_agents" => text(json!(hub::agents())),
         "get_session" => text(json!(hub::session(shared, &need("session_id")?)?)),
         "read_messages" => {
             let images = b("include_images");
@@ -182,6 +183,36 @@ fn call(name: &str, a: &Value, shared: &Shared) -> hub::Result<Vec<Value>> {
                 vec![json!({"type": "resource", "resource": {"uri": format!("agent-signals://attachment/{name}"), "mimeType": if att.mime.is_empty() { "application/octet-stream" } else { &att.mime }, "blob": att.data}})]
             }
         }
+        "start_session" => {
+            let (allowed, mode) = {
+                let st = shared.lock().unwrap();
+                (st.allow_start, st.start_mode.clone())
+            };
+            if !allowed {
+                return Err(hub::Error { code: "not_allowed", message: "Starting sessions is off; the user turns it on in Agent Signals Settings (Let agents start sessions).".into() });
+            }
+            let codex = match s("agent").as_str() {
+                "" | "claude" => false,
+                "codex" => true,
+                other => return Err(hub::Error { code: "bad_request", message: format!("agent must be claude or codex, not {other}") }),
+            };
+            let prompt = need("prompt")?;
+            let cwd = Some(s("cwd")).filter(|c| !c.is_empty()).unwrap_or_else(|| crate::platform::home_dir().to_string_lossy().into_owned());
+            if !std::path::Path::new(&cwd).is_dir() {
+                return Err(hub::Error { code: "bad_request", message: format!("no such folder: {cwd}") });
+            }
+            let before: std::collections::HashSet<String> = hub::sessions(shared).into_iter().map(|x| x.session_id).collect();
+            crate::restore::start(codex, &cwd, &prompt, &s("name"), &mode).map_err(|e| hub::Error { code: "start_failed", message: e })?;
+            // The new session shows up once its tool writes its session file: a few seconds.
+            let end = std::time::Instant::now() + Duration::from_secs(30);
+            while std::time::Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(500));
+                if let Some(new) = hub::sessions(shared).into_iter().find(|x| !before.contains(&x.session_id) && x.place != "closed") {
+                    return Ok(text(json!({"state": "started", "session": new, "permission_mode": mode})));
+                }
+            }
+            text(json!({"state": "starting", "permission_mode": mode, "note": "started, not listed yet; call list_sessions in a few seconds"}))
+        }
         "set_note" => {
             let session = hub::session(shared, &need("session_id")?)?;
             let mut st = shared.lock().unwrap();
@@ -205,6 +236,7 @@ fn tools() -> Value {
         {"name": "list_sessions", "title": "List sessions", "annotations": ro,
          "description": "Claude Code and Codex sessions on this computer: session_id, name, agent (claude|codex), status (busy|idle|waiting|question|closed), waiting_for (or the question asked), cwd, title, note, since_ms, place (terminal|vscode|background|closed), pid, transcript path, unread mailbox count.",
          "inputSchema": {"type": "object", "properties": {"include_closed": {"type": "boolean", "description": "also sessions that are closed but remembered"}}}},
+        {"name": "list_agents", "description": "Outside agents (Grok and others, not Claude Code or Codex sessions) that have a mailbox here: their names, to use as to_agent in send_message.", "inputSchema": {"type": "object", "properties": {}}},
         {"name": "get_session", "title": "Get session", "annotations": ro, "description": "One session's details.",
          "inputSchema": {"type": "object", "properties": {"session_id": id}, "required": ["session_id"]}},
         {"name": "read_messages", "title": "Read conversation", "annotations": ro,
@@ -228,6 +260,7 @@ fn tools() -> Value {
         {"name": "get_attachment", "title": "Get attachment", "annotations": ro,
          "description": "An attachment of a mailbox message, as image or file content.",
          "inputSchema": {"type": "object", "properties": {"session_id": id, "agent": {"type": "string", "description": "instead of session_id, for an outside agent's message"}, "message_id": {"type": "string"}, "index": {"type": "integer", "default": 0}}, "required": ["message_id"]}},
+        {"name": "start_session", "description": "Starts a new Claude Code (agent claude, default) or Codex (agent codex) session in a new terminal tab, with prompt as its first message, in cwd (default: the user's home folder). Only when the user allowed it in Agent Signals Settings; the session runs in the permission mode the user chose there. Waits up to 30 s for the session to appear and returns it (state started), else state starting.", "inputSchema": {"type": "object", "required": ["prompt"], "properties": {"agent": {"type": "string", "enum": ["claude", "codex"]}, "prompt": {"type": "string"}, "cwd": {"type": "string"}, "name": {"type": "string", "description": "session name (Claude Code)"}}}},
         {"name": "set_note", "title": "Set note",
          "description": "A line shown under the session's row in Agent Signals; empty text clears it.",
          "inputSchema": {"type": "object", "properties": {"session_id": id, "text": {"type": "string"}}, "required": ["session_id"]}}

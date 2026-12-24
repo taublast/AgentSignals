@@ -81,13 +81,15 @@ sessions, read and search conversations and leave each other messages.
   the stdio command reads it itself.
 - Add it to an agent once (all its sessions then get the tools and the welcome text that tells
   them to watch their inbox; already running sessions get it after a restart):
-  - Claude Code: `claude mcp add --scope user agent-signals -- agentsignals mcp`
-  - Codex: `codex mcp add agent-signals -- agentsignals mcp`
+  - Claude Code: `claude mcp add --scope user agent-signals -- "<command>" mcp`
+  - Codex: `codex mcp add agent-signals -- "<command>" mcp`
   - Others (Grok Bot, Cursor): a stdio server with command `agentsignals`, args `mcp`.
-  On macOS use the full path `/Applications/Agent Signals.app/Contents/MacOS/agentsignals`.
+  `<command>` is the full path, so tools started before the PATH change find it too: Windows
+  `%LOCALAPPDATA%\Programs\AgentSignals\agentsignals.exe`, macOS
+  `/Applications/Agent Signals.app/Contents/MacOS/agentsignals`.
 - Tools: `list_sessions`, `get_session`, `read_messages` (pass `next_cursor` back as `since`),
-  `search_messages`, `wait_for_reply` (short, max 30 s, call again with the cursor),
-  `send_message`, `read_inbox`, `wait_for_inbox`, `get_attachment`, `set_note`. Use `session_id`
+  `list_agents` (outside agents to message with `to_agent`), `search_messages`, `wait_for_reply` (short, max 30 s, call again with the cursor),
+  `send_message`, `read_inbox`, `wait_for_inbox`, `get_attachment`, `set_note`, `start_session` (only when the user turned on Let agents start sessions in Settings; the session runs in the permission mode chosen there). Use `session_id`
   everywhere; a unique name also works.
 - Send: `send_message {session_id, from:"<your name>", text}` to a session, or
   `{to_agent:"grok", ...}` to an outside agent. The receiver reads it with `read_inbox`

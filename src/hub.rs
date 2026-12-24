@@ -429,6 +429,18 @@ pub fn send(shared: &Shared, out: Outgoing) -> Result<Value> {
 }
 
 /// An outside agent's mailbox key: its name, lowercase, letters, digits and dashes.
+/// Outside agents that have a mailbox here (sent or got a message): their names, for to_agent.
+pub fn agents() -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(crate::state::data_dir().join("mailbox"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().to_str()?.strip_prefix("agent-")?.strip_suffix(".jsonl").map(String::from))
+        .collect();
+    names.sort();
+    names
+}
+
 fn agent_box(name: &str) -> Result<String> {
     let key: String = name.trim().to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
     if key.trim_matches('-').is_empty() {

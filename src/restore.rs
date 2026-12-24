@@ -354,6 +354,30 @@ pub fn attach(cwd: &str, name: &str) -> Result<(), String> {
     platform::open_session(cwd, &[claude.to_string_lossy().into_owned(), "attach".into(), name.into()], None, Some(name))
 }
 
+/// Starts a new Claude Code or Codex session in `cwd` with `prompt` as its first message, in a new
+/// tab of the terminal window used last; `mode` is a Claude permission mode, mapped for Codex.
+pub fn start(codex_agent: bool, cwd: &str, prompt: &str, name: &str, mode: &str) -> Result<(), String> {
+    let mut args = Vec::new();
+    if codex_agent {
+        args.push(codex().ok_or("Codex (codex) not found")?.to_string_lossy().into_owned());
+        match mode {
+            "bypassPermissions" => args.push("--dangerously-bypass-approvals-and-sandbox".into()),
+            "acceptEdits" | "auto" => args.push("--full-auto".into()),
+            _ => {}
+        }
+    } else {
+        args.push(claude().ok_or("Claude Code (claude) not found")?.to_string_lossy().into_owned());
+        args.extend(["--permission-mode".into(), mode.to_string()]);
+        if !name.is_empty() {
+            args.extend(["-n".into(), name.to_string()]);
+        }
+    }
+    // ponytail: Windows Terminal re-splits its command line and drops double quotes inside an
+    // argument; single quotes keep the prompt readable. Pass the prompt through a file if exact text matters.
+    args.push(if cfg!(windows) { prompt.replace('"', "'") } else { prompt.to_string() });
+    platform::open_session(cwd, &args, None, Some(name).filter(|n| !n.is_empty()))
+}
+
 /// Opens the session's tab, in `mode`, else in the mode it ran in at the end (not the one it was
 /// first seen with).
 fn open_tab(s: &Saved, group: Option<&str>, mode: Option<String>) -> Result<(), String> {

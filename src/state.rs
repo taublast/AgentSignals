@@ -192,6 +192,10 @@ pub struct State {
     pub language: String,
     pub detect_questions: bool,
     pub check_updates: bool,
+    /// Connected agents may start new sessions (MCP start_session), and the permission mode those
+    /// start in ("default", "acceptEdits", "auto", "bypassPermissions").
+    pub allow_start: bool,
+    pub start_mode: String,
     /// Where sessions started in the home folder reopen (sessions.json, kept by the worker).
     pub reopen_home_in: String,
     /// Answers the user pinned in Answers, kept in pins.json with their text.
@@ -235,6 +239,14 @@ struct Settings {
     detect_questions: bool,
     #[serde(default = "yes")]
     check_updates: bool,
+    #[serde(default)]
+    allow_start: bool,
+    #[serde(default = "ask")]
+    start_mode: String,
+}
+
+fn ask() -> String {
+    "default".into()
 }
 
 // The look the app had before themes, for settings.json files written before them.
@@ -248,7 +260,7 @@ fn yes() -> bool {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { tints: Default::default(), skipped_update: String::new(), theme: dark(), language: String::new(), detect_questions: true, check_updates: true }
+        Settings { tints: Default::default(), skipped_update: String::new(), theme: dark(), language: String::new(), detect_questions: true, check_updates: true, allow_start: false, start_mode: ask() }
     }
 }
 
@@ -277,6 +289,8 @@ impl State {
             language: settings.language,
             detect_questions: settings.detect_questions,
             check_updates: settings.check_updates,
+            allow_start: settings.allow_start,
+            start_mode: settings.start_mode,
             ..State::default()
         }
     }
@@ -313,6 +327,8 @@ impl State {
             language: self.language.clone(),
             detect_questions: self.detect_questions,
             check_updates: self.check_updates,
+            allow_start: self.allow_start,
+            start_mode: self.start_mode.clone(),
         };
         save_later(settings_path(), serde_json::to_vec_pretty(&settings).unwrap());
     }

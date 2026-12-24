@@ -155,5 +155,12 @@
  "🔕 Stop the sound": "🔕 Zaustavi zvuk",
  "Permission mode": "Režim dozvola",
  "Restarts the session in this mode. A reply in progress stops.": "Ponovo pokreće sesiju u ovom režimu. Odgovor u toku se prekida.",
- "Reopens the session in this mode.": "Ponovo otvara sesiju u ovom režimu."
+ "Reopens the session in this mode.": "Ponovo otvara sesiju u ovom režimu.",
+ "Let agents start sessions": "Dozvoli agentima da pokreću sesije",
+ "Agents connected to Agent Signals can open a new Claude Code or Codex session with a task of theirs.": "Agenti povezani sa Agent Signals mogu da otvore novu Claude Code ili Codex sesiju sa svojim zadatkom.",
+ "Permissions of sessions agents start": "Dozvole sesija koje pokreću agenti",
+ "Accept edits": "Prihvati izmene",
+ "Auto": "Auto",
+ "Bypass permissions": "Zaobiđi dozvole",
+ "Manual": "Ručno"
 }
