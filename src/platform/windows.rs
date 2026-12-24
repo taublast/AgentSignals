@@ -834,3 +834,57 @@ pub fn post_to_inbox(socket: &str, lines: &str) -> Result<()> {
     let mut pipe = std::fs::OpenOptions::new().write(true).open(socket).map_err(|e| e.to_string())?;
     pipe.write_all(lines.as_bytes()).map_err(|e| e.to_string())
 }
+
+/// Values of `names` in another process's environment (one of this user's processes), read-only:
+/// its process block, as Process Explorer shows it. None when it cannot be read.
+pub fn process_env(pid: u32, names: &[&str]) -> Option<Vec<Option<String>>> {
+    use windows::Wdk::System::Threading::{NtQueryInformationProcess, ProcessBasicInformation};
+    use windows::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+    use windows::Win32::System::Threading::{PROCESS_BASIC_INFORMATION, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ};
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, false, pid).ok()?;
+        let read = |addr: usize, buf: &mut [u8]| ReadProcessMemory(handle, addr as *const _, buf.as_mut_ptr().cast(), buf.len(), None).is_ok();
+        let result = (|| {
+            let mut info = PROCESS_BASIC_INFORMATION::default();
+            let mut len = 0u32;
+            NtQueryInformationProcess(handle, ProcessBasicInformation, (&mut info as *mut PROCESS_BASIC_INFORMATION).cast(), std::mem::size_of::<PROCESS_BASIC_INFORMATION>() as u32, &mut len).ok().ok()?;
+            let ptr = |addr: usize| {
+                let mut b = [0u8; 8];
+                read(addr, &mut b).then(|| usize::from_le_bytes(b))
+            };
+            // 64-bit layouts: PEB.ProcessParameters at 0x20; in it Environment at 0x80 and
+            // EnvironmentSize at 0x3F0.
+            let params = ptr(info.PebBaseAddress as usize + 0x20)?;
+            let env = ptr(params + 0x80)?;
+            let size = ptr(params + 0x3F0)?.min(1 << 20);
+            let mut bytes = vec![0u8; size];
+            if !read(env, &mut bytes) {
+                return None;
+            }
+            let wide: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+            let text = String::from_utf16_lossy(&wide);
+            Some(names.iter().map(|n| text.split('\0').find_map(|kv| kv.strip_prefix(n)?.strip_prefix('=').map(String::from))).collect())
+        })();
+        let _ = CloseHandle(handle);
+        result
+    }
+}
+
+#[cfg(test)]
+mod env_tests {
+    #[test]
+    fn reads_own_environment() {
+        // SAFETY of the test: this process's own block.
+        unsafe { std::env::set_var("AS_ENV_PROBE", "x1") };
+        let got = super::process_env(std::process::id(), &["AS_ENV_PROBE", "AS_NOT_SET"]).unwrap();
+        assert_eq!(got, vec![Some("x1".to_string()), None]);
+    }
+
+    #[test]
+    #[ignore]
+    fn probe_pid() {
+        let pid: u32 = std::env::var("AS_PID").unwrap().parse().unwrap();
+        let got = super::process_env(pid, &["CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_SESSION_ID"]);
+        println!("probe {got:?}");
+    }
+}

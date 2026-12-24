@@ -1281,3 +1281,8 @@ pub fn post_to_inbox(socket: &str, lines: &str) -> Result<()> {
     let mut s = std::os::unix::net::UnixStream::connect(socket.trim_start_matches("uds:")).map_err(|e| e.to_string())?;
     s.write_all(lines.as_bytes()).map_err(|e| e.to_string())
 }
+
+/// Not implemented on macOS yet: there the session's hooks report its inbox.
+pub fn process_env(_pid: u32, _names: &[&str]) -> Option<Vec<Option<String>>> {
+    None
+}

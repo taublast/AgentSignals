@@ -110,6 +110,7 @@ fn run(shared: Shared, rx: Receiver<Cmd>, tx: Sender<Cmd>) {
     let mut tab_titles: Vec<String> = Vec::new();
     let mut turns = crate::turn::Turns::default();
     let mut tasks = crate::tasks::Tasks::default();
+    let mut inbox_tried = std::collections::HashSet::new();
     let mut codex = crate::codex::Codex::default();
     // The Codex sessions at the last read of the tab titles, and when.
     let mut codex_live: Vec<Session> = Vec::new();
@@ -193,6 +194,8 @@ fn run(shared: Shared, rx: Receiver<Cmd>, tx: Sender<Cmd>) {
             next_poll = next_poll.min(Instant::now() + CODEX_POLL);
         }
         if changed || !events.is_empty() {
+            // Outside the state lock: reading other processes takes a moment.
+            crate::hub::learn_inboxes(&live.values().cloned().collect::<Vec<_>>(), &mut inbox_tried);
             let mut st = shared.lock().unwrap();
             let mut sessions: Vec<Session> = live.values().cloned().collect();
             state::sort_sessions(&mut sessions);

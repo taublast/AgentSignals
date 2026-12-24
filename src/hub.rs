@@ -478,12 +478,34 @@ pub fn send(shared: &Shared, out: Outgoing) -> Result<Value> {
     Ok(json!({"message_id": id, "state": "queued", "session_id": s.session_id, "note": "kept in the session's mailbox; it reads it with read_inbox"}))
 }
 
-/// Claude Code sessions' own inboxes (socket, token) by session id, as their hooks report them.
-/// Kept in memory only: the token is the session's secret.
-static INBOXES: std::sync::Mutex<Option<std::collections::HashMap<String, (String, String)>>> = std::sync::Mutex::new(None);
+/// Claude Code sessions' own inboxes by session id: the process they belong to, address, token.
+/// Learned from the process's environment (`learn_inboxes`) and from the session's hooks; both give
+/// the same values for one process. Kept in memory only: the token is the session's secret.
+static INBOXES: std::sync::Mutex<Option<std::collections::HashMap<String, (u32, String, String)>>> = std::sync::Mutex::new(None);
 
-pub fn register_inbox(session_id: &str, socket: &str, token: &str) {
-    INBOXES.lock().unwrap().get_or_insert_default().insert(session_id.to_string(), (socket.to_string(), token.to_string()));
+/// From a hook: the hook runs inside the session's current process, so the entry is that one's.
+pub fn register_inbox(shared: &Shared, session_id: &str, socket: &str, token: &str) {
+    let Some(pid) = shared.lock().unwrap().sessions.iter().find(|s| s.transcript_id() == session_id || s.id == session_id).map(|s| s.pid) else { return };
+    INBOXES.lock().unwrap().get_or_insert_default().insert(session_id.to_string(), (pid, socket.to_string(), token.to_string()));
+}
+
+/// Reads the inbox of every running Claude Code session the app does not know yet (or whose
+/// process changed: a resumed session) from its process environment; drops entries of processes
+/// that ended. `tried` keeps the processes already read, so each is read once.
+pub fn learn_inboxes(sessions: &[crate::state::Session], tried: &mut std::collections::HashSet<u32>) {
+    let live: std::collections::HashMap<String, u32> = sessions.iter().filter(|s| !s.codex && !s.id.is_empty()).map(|s| (s.transcript_id().to_string(), s.pid)).collect();
+    tried.retain(|pid| live.values().any(|p| p == pid));
+    let mut g = INBOXES.lock().unwrap();
+    let map = g.get_or_insert_default();
+    map.retain(|id, (pid, ..)| live.get(id) == Some(pid));
+    let todo: Vec<(String, u32)> = live.iter().filter(|(id, pid)| !map.contains_key(*id) && !tried.contains(pid)).map(|(id, pid)| (id.clone(), *pid)).collect();
+    drop(g);
+    for (id, pid) in todo {
+        tried.insert(pid);
+        if let Some([Some(socket), token]) = crate::platform::process_env(pid, &["CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN"]).as_deref() {
+            INBOXES.lock().unwrap().get_or_insert_default().entry(id).or_insert((pid, socket.clone(), token.clone().unwrap_or_default()));
+        }
+    }
 }
 
 /// The line Claude Code's inbox takes for a message (a user turn), after the auth line.
@@ -504,13 +526,14 @@ pub(crate) fn inbox_lines(token: &str, from: &str, text: &str, attachments: usiz
 /// session is idle; marked read once handed over. Without a known inbox it stays for the hooks
 /// and read_inbox. Off the caller's thread: the pipe may take a moment.
 fn wake(session_id: &str, message_id: &str, out: &Outgoing) {
-    let Some((socket, token)) = INBOXES.lock().unwrap().as_ref().and_then(|m| m.get(session_id).cloned()) else { return };
+    let Some((_, socket, token)) = INBOXES.lock().unwrap().as_ref().and_then(|m| m.get(session_id).cloned()) else { return };
     let lines = inbox_lines(&token, if out.from.is_empty() { "an agent" } else { &out.from }, &out.text, out.attachments.len(), message_id);
     let (session_id, message_id) = (session_id.to_string(), message_id.to_string());
+    // Claimed before the post: a hook running meanwhile does not hand it over a second time.
+    mailbox::set_read(&session_id, &message_id, true);
     std::thread::spawn(move || {
-        if crate::platform::post_to_inbox(&socket, &lines).is_ok() {
-            mailbox::mark_read(&session_id, &message_id);
-        } else {
+        if crate::platform::post_to_inbox(&socket, &lines).is_err() {
+            mailbox::set_read(&session_id, &message_id, false);
             // The session ended or restarted: its next hook registers the new inbox.
             if let Some(m) = INBOXES.lock().unwrap().as_mut() {
                 m.remove(&session_id);
@@ -777,11 +800,11 @@ pub mod mailbox {
         Ok((letter.message_id, true))
     }
 
-    pub fn mark_read(session: &str, message_id: &str) {
+    pub fn set_read(session: &str, message_id: &str, read: bool) {
         let _g = LOCK.lock().unwrap();
         let mut list = load(session);
-        if let Some(l) = list.iter_mut().find(|l| l.message_id == message_id && !l.read) {
-            l.read = true;
+        if let Some(l) = list.iter_mut().find(|l| l.message_id == message_id && l.read != read) {
+            l.read = read;
             let _ = save(session, &list);
         }
     }

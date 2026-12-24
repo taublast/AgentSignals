@@ -173,7 +173,7 @@ fn call(name: &str, a: &Value, shared: &Shared) -> hub::Result<Vec<Value>> {
         }
         // From `agentsignals hook`: the session's own Claude Code inbox (not listed as a tool).
         "register_inbox" => {
-            hub::register_inbox(&need("session_id")?, &need("socket")?, &s("token"));
+            hub::register_inbox(shared, &need("session_id")?, &need("socket")?, &s("token"));
             text(json!({"registered": true}))
         }
         "read_inbox" => match (s("session_id"), s("agent")) {
