@@ -190,11 +190,22 @@ pub fn install_command() -> Result<()> {
         };
         if stale {
             std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-            // A bridge an agent runs holds the old copy: it stays until the next start.
+            // Bridges agents run hold the old copy. A running exe can be renamed, not replaced:
+            // move it aside, put the new one in its place; the old ones go once nothing runs them.
+            for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                if e.file_name().to_string_lossy().starts_with("agentsignals.old") {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
             let fresh = dir.join("agentsignals.new");
             std::fs::copy(&exe, &fresh).map_err(|e| format!("{}: {e}", fresh.display()))?;
-            if std::fs::rename(&fresh, &target).is_err() {
+            if target.exists() {
+                let aside = dir.join(format!("agentsignals.old-{}", std::process::id()));
+                let _ = std::fs::rename(&target, &aside);
+            }
+            if let Err(e) = std::fs::rename(&fresh, &target) {
                 let _ = std::fs::remove_file(&fresh);
+                return Err(format!("{}: {e}", target.display()));
             }
         }
     }
