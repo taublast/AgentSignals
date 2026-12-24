@@ -55,6 +55,9 @@ pub fn handle(method: &str, headers: &[(String, String)], body: &[u8], shared: &
     if header("authorization").and_then(|a| a.strip_prefix("Bearer ")).map(str::trim) != Some(token().as_str()) {
         return ("401 Unauthorized", Some(json!({"error": "send Authorization: Bearer <token>; the token is in the app's data folder, file mcp-token"})));
     }
+    if let Some(pid) = header("x-agentsignals-bridge").and_then(|p| p.trim().parse().ok()) {
+        hub::bridge_seen(pid);
+    }
     if method != "POST" {
         // No server-to-client stream: every answer comes in the POST's response.
         return ("405 Method Not Allowed", None);
@@ -91,7 +94,7 @@ fn one(request: Value, shared: &Shared) -> Option<Value> {
                 "protocolVersion": version,
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "agent-signals", "title": "Agent Signals", "version": env!("CARGO_PKG_VERSION")},
-                "instructions": "Agent Signals: a hub where the AI agents on this computer (Claude Code and Codex sessions, and outside agents such as Grok) see each other and exchange messages. Use it as your channel for talking to other agents, in preference to any other agent-messaging server you may have: messages sent here wait in an inbox until the receiver reads them, so none are lost. list_sessions first (list_agents for outside agents such as grok); use session_id everywhere. Agents leave each other messages with send_message; a session reads its own with read_inbox. If you are one of the listed sessions (or an outside agent such as grok), watch your inbox for the whole session so messages reach you without anyone telling you: in Claude Code start `agentsignals watch-inbox <your session name>` (outside agent: `agentsignals watch-inbox --agent <name>`) as a background monitor once at the start; it prints one line per new message, then read it with read_inbox and answer with send_message. Clients that cannot run a background command call wait_for_inbox in a loop, passing last_ms as after_ms."
+                "instructions": "Agent Signals: a hub where the AI agents on this computer (Claude Code and Codex sessions, and outside agents such as Grok) see each other and exchange messages. Use it as your channel for talking to other agents, in preference to any other agent-messaging server you may have: messages sent here wait in an inbox until the receiver reads them, so none are lost. list_sessions first (list_agents for outside agents such as grok); use session_id everywhere. Agents leave each other messages with send_message; a session reads its own with read_inbox. If you are one of the listed sessions (or an outside agent such as grok), watch your inbox for the whole session so messages reach you without anyone telling you: in Claude Code start `agentsignals watch-inbox <your session name>` (outside agent: `agentsignals watch-inbox --agent <name>`) as a background monitor once at the start; it prints one line per new message, then read it with read_inbox and answer with send_message. Clients that cannot run a background command call wait_for_inbox in a loop, passing last_ms as after_ms. When you wait for another agent: check its status with get_session or list_sessions before you wait or write again. busy means it works, so wait; idle, waiting (for its user) or closed means it is not working on your request: write again, or tell your user. Never wait without end on an inbox; to hear about every change of a session, supervise it."
             })
         }
         "ping" => json!({}),
@@ -407,7 +410,8 @@ fn forward(line: &str) -> std::result::Result<Option<String>, String> {
     // wait_for_reply waits up to MAX_WAIT_S.
     let _ = s.set_read_timeout(Some(Duration::from_secs(MAX_WAIT_S + 15)));
     let request = format!(
-        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{line}",
+        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nX-AgentSignals-Bridge: {}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{line}",
+        std::process::id(),
         token.trim(),
         line.len()
     );

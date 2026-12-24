@@ -941,6 +941,19 @@ pub fn end_process(pid: u32) -> Result<()> {
 
 /// Asking after a process without starting one: this runs for every session twice a second.
 /// Signal 0 only checks; a process of another user answers "not allowed", which means it is there.
+/// Other running copies of this program (bridges agents started), by process id.
+pub fn other_copies() -> Vec<u32> {
+    let me = std::process::id();
+    let out = Command::new("pgrep").args(["-x", "agentsignals"]).output().map(|o| o.stdout).unwrap_or_default();
+    String::from_utf8_lossy(&out).lines().filter_map(|l| l.trim().parse().ok()).filter(|p| *p != me).collect()
+}
+
+/// The process that started `pid`.
+pub fn parent_pid(pid: u32) -> Option<u32> {
+    let out = Command::new("ps").args(["-o", "ppid=", "-p", &pid.to_string()]).output().ok()?;
+    String::from_utf8_lossy(&out.stdout).trim().parse().ok().filter(|p: &u32| *p > 1)
+}
+
 pub fn pid_alive(pid: u32) -> bool {
     let pid = pid as i32;
     if pid <= 0 {

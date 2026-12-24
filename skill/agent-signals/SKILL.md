@@ -100,6 +100,12 @@ sessions, read and search conversations and leave each other messages.
   `agentsignals watch-inbox <your session name>` in the background (Monitor); it prints one line per
   message the moment it arrives. Other clients call `wait_for_inbox` with the `last_ms` of the
   previous call as `after_ms`.
+- Supervise: `supervise {session_id, supervisor}` makes the app message the supervisor (an outside
+  agent's name or a session) each time that session finishes a turn or waits for its user, with the
+  end of its last answer; `unsupervise` stops it. `list_sessions` marks sessions whose agent is
+  connected to Agent Signals (`connected`).
+- Waiting on another agent: check its status first. `busy` = wait; idle, waiting or closed = it is not
+  on your request, write again or tell the user. Never wait on an inbox without end.
 - A session's row in the app shows "📨 N from <sender>" until the session reads its inbox.
 
 ## Manners

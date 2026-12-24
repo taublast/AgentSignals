@@ -63,11 +63,46 @@ pub struct SessionInfo {
     pub transcript: String,
     /// Messages other agents left for it that it has not read.
     pub unread: usize,
+    /// Its agent is connected to Agent Signals (an `agentsignals mcp` bridge it started runs).
+    pub connected: bool,
+}
+
+/// Bridges (`agentsignals mcp`, `watch-inbox`) that called, with the processes above them.
+static BRIDGES: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<u32, Vec<u32>>>> = std::sync::LazyLock::new(Default::default);
+
+/// A bridge called: remember which processes started it (its agent's), once.
+pub fn bridge_seen(pid: u32) {
+    if BRIDGES.lock().unwrap().contains_key(&pid) {
+        return;
+    }
+    let mut chain = Vec::new();
+    let mut p = pid;
+    while chain.len() < 12 {
+        match crate::platform::parent_pid(p) {
+            Some(up) if !chain.contains(&up) => {
+                chain.push(up);
+                p = up;
+            }
+            _ => break,
+        }
+    }
+    BRIDGES.lock().unwrap().insert(pid, chain);
+}
+
+/// The session processes with a running bridge under them.
+fn connected_pids() -> std::collections::HashSet<u32> {
+    // Bridges started before this app (it restarted) are found once by looking for them.
+    static FOUND: std::sync::Once = std::sync::Once::new();
+    FOUND.call_once(|| crate::platform::other_copies().into_iter().for_each(bridge_seen));
+    let mut bridges = BRIDGES.lock().unwrap();
+    bridges.retain(|pid, _| crate::platform::pid_alive(*pid));
+    bridges.values().flatten().copied().collect()
 }
 
 /// Every session: the live ones in the order the window shows them, then the closed ones the app
 /// remembers.
 pub fn sessions(shared: &Shared) -> Vec<SessionInfo> {
+    let connected = connected_pids();
     let st = shared.lock().unwrap();
     let mut list: Vec<SessionInfo> = st
         .sessions
@@ -89,6 +124,7 @@ pub fn sessions(shared: &Shared) -> Vec<SessionInfo> {
             } else {
                 "terminal"
             },
+            connected: connected.contains(&s.pid),
             pid: Some(s.pid),
             remote: s.remote.clone(),
             transcript: String::new(),
@@ -101,6 +137,7 @@ pub fn sessions(shared: &Shared) -> Vec<SessionInfo> {
         }
         let name = if saved.name.is_empty() { saved.label.clone() } else { saved.name.clone() };
         list.push(SessionInfo {
+            connected: false,
             session_id: saved.id.clone(),
             note: st.note(&name).to_string(),
             name,
