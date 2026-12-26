@@ -446,6 +446,16 @@ fn command(signals: &Signals, shared: &Shared, memory: &mut Memory, tx: &Sender<
                     st.version += 1;
                 }
             }
+            let desktop = shared.lock().unwrap().sessions.iter().any(|s| s.desktop() && s.name.eq_ignore_ascii_case(&name));
+            if desktop {
+                let fired = match platform::focus_codex_app() {
+                    Ok(true) => "done".to_string(),
+                    Ok(false) => "the Codex app is not open".to_string(),
+                    Err(e) => e,
+                };
+                shared.lock().unwrap().log(Event { id: String::new(), at_ms: state::now_ms(), pid: 0, session: name, kind: "focus".into(), busy_ms: 0, fired });
+                return;
+            }
             let editor = shared.lock().unwrap().sessions.iter().find(|s| s.vscode && s.name.eq_ignore_ascii_case(&name)).map(|s| s.cwd.clone());
             match editor {
                 Some(cwd) => {

@@ -122,12 +122,15 @@ pub fn sessions(shared: &Shared) -> Vec<SessionInfo> {
             since_ms: s.since_ms,
             place: if s.vscode {
                 "vscode"
+            } else if s.desktop() {
+                "codex-app"
             } else if s.background {
                 "background"
             } else {
                 "terminal"
             },
-            connected: connected.contains(&s.pid),
+            // A Codex app thread has no process of its own: its bridge cannot be told apart.
+            connected: !s.desktop() && connected.contains(&s.pid),
             background_tasks: st.tasks.get(s.transcript_id()).copied().unwrap_or(0),
             pid: Some(s.pid),
             remote: s.remote.clone(),
