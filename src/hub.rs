@@ -520,7 +520,10 @@ pub fn send(shared: &Shared, mut out: Outgoing) -> Result<Value> {
         "waking it now"
     };
     if fresh {
-        if s.agent != "codex" && wake_claude { wake(shared, &s.session_id, &out); }
+        // Only an idle session is woken: Claude Code adds a long safety notice to everything that
+        // comes through its inbox, so a working session gets the message from the Stop hook at the
+        // end of its turn instead, without that notice.
+        if s.agent != "codex" && wake_claude && idle { wake(shared, &s.session_id, &out); }
         let mut st = shared.lock().unwrap();
         let from = if out.from.is_empty() { "an agent".to_string() } else { out.from.clone() };
         let unread = mailbox::unread(&s.session_id);
