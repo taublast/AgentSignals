@@ -1,4 +1,4 @@
-//! OpenAI Codex CLI sessions. Codex runs its conversations (threads) in one background server and
+//! OpenAI Codex sessions. Desktop and editor threads hold writer locks. Codex runs its conversations (threads) in one background server and
 //! writes each one to `~/.codex/sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl`; thread names are in
 //! `~/.codex/session_index.jsonl`. A terminal running Codex is titled `<spinner> <thread name> |
 //! <project>`, `[ ! ] Action Required | <thread name> | <project>` while it waits for the user: the
@@ -22,7 +22,7 @@ fn index_path() -> PathBuf {
 
 /// Codex is used on this machine: it has named a thread.
 pub fn used() -> bool {
-    index_path().is_file()
+    index_path().is_file() || home().join("thread-writer-locks").is_dir()
 }
 
 /// The frames of Codex's busy spinner in its tab title.
@@ -113,39 +113,83 @@ fn shown(name: &str) -> String {
     format!("{head}...")
 }
 
-/// The rollout file of a thread, wherever Codex put it.
+fn uuid(id: &str) -> bool {
+    id.len() == 36 && id.bytes().enumerate().all(|(i,b)| match i {
+        8 | 13 | 18 | 23 => b == b'-',
+        _ => b.is_ascii_hexdigit(),
+    })
+}
+
+// Paginated threads have rollout-<time>-<thread>_<segment>.jsonl.
+// Only the first UUID identifies the mailbox and conversation.
+fn rollout_id(path: &Path) -> Option<&str> {
+    let stem = path.file_name()?.to_str()?.strip_prefix("rollout-")?.strip_suffix(".jsonl")?;
+    let (thread, segment) = stem.split_once('_').unwrap_or((stem, ""));
+    let id = thread.get(thread.len().checked_sub(36)?..)?;
+    (uuid(id) && (segment.is_empty() || uuid(segment))).then_some(id)
+}
+
+static FOUND: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
+
 pub fn rollout(id: &str) -> Option<PathBuf> {
-    static FOUND: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
-    let found = FOUND.get_or_init(Default::default);
-    if let Some(p) = found.lock().unwrap().get(id).filter(|p| p.is_file()) {
+    let mut found = FOUND.get_or_init(Default::default).lock().unwrap();
+    if let Some(p) = found.get(id).filter(|p| p.is_file()) {
         return Some(p.clone());
     }
-    // ponytail: a thread whose rollout is gone walks the folders on every ask; cache misses if it shows up.
-    let mut all = HashMap::new();
+    found.clear();
     let mut dirs = vec![home().join("sessions")];
     while let Some(dir) = dirs.pop() {
-        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let path = e.path();
-            if path.is_dir() {
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
                 dirs.push(path);
-            } else if let Some(stem) = path.file_stem().and_then(|s| s.to_str()).filter(|s| s.starts_with("rollout-")) {
-                // rollout-2026-12-09T13-45-17-<36-character id>
-                if let Some(at) = stem.len().checked_sub(36) {
-                    all.insert(stem[at..].to_string(), path.clone());
+            } else if let Some(id) = rollout_id(&path) {
+                let slot = found.entry(id.to_owned()).or_default();
+                if slot.file_name() < path.file_name() {
+                    *slot = path;
                 }
             }
         }
     }
-    let path = all.get(id).cloned();
-    *found.lock().unwrap() = all;
-    path
+    found.get(id).cloned()
 }
 
-/// The folder a thread works in, from its rollout's first line.
-pub fn cwd(path: &Path) -> Option<String> {
+fn metadata(path: &Path) -> Option<Value> {
     use std::io::BufRead;
     let line = std::io::BufReader::new(std::fs::File::open(path).ok()?).lines().next()?.ok()?;
-    serde_json::from_str::<Value>(&line).ok()?.get("payload")?.get("cwd")?.as_str().map(str::to_string)
+    Some(serde_json::from_str::<Value>(&line).ok()?.get_mut("payload")?.take())
+}
+
+pub fn cwd(path: &Path) -> Option<String> {
+    metadata(path)?.get("cwd")?.as_str().map(str::to_string)
+}
+
+// Leftover files are not sessions. Never acquire an exclusive writer lock.
+fn held(path: &Path) -> bool {
+    let Ok(file) = std::fs::File::open(path) else { return false };
+    #[cfg(windows)]
+    {
+        use std::io::Read;
+        // Windows enforces byte-range locks even for zero-length files.
+        (&file).read(&mut [0]).is_err_and(|e| e.raw_os_error() == Some(33))
+    }
+    #[cfg(not(windows))]
+    {
+        matches!(file.try_lock_shared(), Err(std::fs::TryLockError::WouldBlock))
+    }
+}
+
+fn writers(dir: &Path) -> Vec<String> {
+    let mut ids = Vec::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let Some(id) = path.file_name().and_then(|s| s.to_str()).and_then(|s| s.strip_suffix(".lock")) else { continue };
+        if uuid(id) && held(&path) {
+            ids.push(id.to_string());
+        }
+    }
+    ids.sort();
+    ids
 }
 
 /// A turn runs: the rollout's last turn event started one.
@@ -178,6 +222,8 @@ pub struct Codex {
     threads: HashMap<String, (PathBuf, u64, bool, String)>,
     /// The folder of each rollout looked at for an unnamed thread.
     folders: HashMap<PathBuf, String>,
+    writers: Vec<String>,
+    editors: HashMap<String, bool>,
     /// The newest rollout and the index's length at the last `news()`.
     seen: (Option<PathBuf>, u64),
 }
@@ -202,11 +248,32 @@ impl Codex {
     /// The Codex sessions the terminal tabs titled `titles` show.
     pub fn sessions(&mut self, titles: &[String]) -> Vec<Session> {
         let tabs: Vec<Tab> = titles.iter().filter_map(|t| read_title(t)).collect();
-        if tabs.is_empty() {
-            return Vec::new();
-        }
+
         self.read_index();
         let mut out: Vec<Session> = Vec::new();
+        for id in &self.writers {
+            if !self.editors.contains_key(id) {
+                let Some(meta) = rollout(id).and_then(|p| metadata(&p)) else { continue };
+                if meta["id"] != *id || meta["source"] != "vscode" || meta["thread_source"].as_str().is_some_and(|s| s != "user") {
+                    continue;
+                }
+                self.editors.insert(id.clone(), meta["originator"] != "Codex Desktop");
+            }
+        }
+        self.editors.retain(|id, _| self.writers.contains(id));
+        for id in self.writers.clone() {
+            let Some(&vscode) = self.editors.get(&id) else { continue };
+            let (runs, cwd) = self.thread(&id);
+            let name = self.names.iter().find(|(i, _)| i == &id).map(|(_, n)| n.clone()).filter(|n| !n.is_empty());
+            out.push(Session {
+                pid: pid_of(&id), named: name.is_some(),
+                name: name.unwrap_or_else(|| format!("Codex-{}", &id[28..])), id,
+                interactive: false, vscode, background: false, codex: true,
+                conversation: String::new(), title: String::new(), remote: String::new(),
+                status: if runs { "busy" } else { "idle" }.into(),
+                waiting_for: String::new(), cwd, since_ms: 0,
+            });
+        }
         // Threads Codex has not named yet (id, folder), newest first; read when a title asks for them.
         let mut unnamed: Option<Vec<(String, String)>> = None;
         for tab in tabs {
@@ -217,7 +284,7 @@ impl Codex {
                 at.map(|i| (list.remove(i).0, tab.title.clone()))
             } else {
                 // Two threads under one name: the one named last.
-                self.names.iter().rev().find(|(_, n)| shown(n) == tab.name).cloned()
+                self.names.iter().rev().find(|(id, n)| !self.editors.contains_key(id) && shown(n) == tab.name).cloned()
             };
             let Some((id, name)) = found else { continue };
             if out.iter().any(|s| s.id == id) {
@@ -257,7 +324,13 @@ impl Codex {
     /// at the next timed read (Codex names a thread about 3 s after its first message).
     pub fn news(&mut self) -> bool {
         let now = (recent_rollouts().into_iter().next(), std::fs::metadata(index_path()).map_or(0, |m| m.len()));
-        let changed = now != self.seen;
+        let active = writers(&home().join("thread-writer-locks"));
+        let changed = now != self.seen || active != self.writers;
+        if now.0 != self.seen.0 || active != self.writers {
+            FOUND.get_or_init(Default::default).lock().unwrap().clear();
+            self.threads.clear();
+        }
+        self.writers = active;
         self.seen = now;
         changed
     }
@@ -266,8 +339,7 @@ impl Codex {
     fn unnamed(&mut self) -> Vec<(String, String)> {
         let mut list = Vec::new();
         for path in recent_rollouts() {
-            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { continue };
-            let Some(id) = stem.len().checked_sub(36).map(|at| stem[at..].to_string()) else { continue };
+            let Some(id) = rollout_id(&path).map(str::to_owned) else { continue };
             if self.names.iter().any(|(i, _)| *i == id) {
                 continue;
             }
@@ -308,6 +380,49 @@ impl Codex {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+
+    #[test]
+    fn paginated_rollouts_keep_thread_id() {
+        let id = "01a25ad6-2ca0-7f51-8b48-3e06f2508594";
+        let base = format!("rollout-2026-12-09T13-45-17-{id}");
+        for tail in ["", "_01a25ad6-2ca0-7f51-8b48-3e06f2508595"] {
+            assert_eq!(rollout_id(Path::new(&format!("{base}{tail}.jsonl"))), Some(id));
+        }
+        assert_eq!(rollout_id(Path::new("rollout-🧪12345678901234567890123456789012345.jsonl")), None);
+    }
+
+    #[test]
+    fn only_held_thread_locks_count() {
+        let dir = std::env::temp_dir().join(format!("as-writer-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let id = "01a25ad6-2ca0-7f51-8b48-3e06f2508594";
+        let path = dir.join(format!("{id}.lock"));
+        let file = std::fs::File::create(&path).unwrap();
+        assert!(writers(&dir).is_empty());
+        file.try_lock().unwrap();
+        assert_eq!(writers(&dir), [id]);
+        drop(file);
+        assert!(writers(&dir).is_empty());
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires running from a live Codex Desktop thread"]
+    fn live_desktop() {
+        let id = std::env::var("CODEX_THREAD_ID").unwrap();
+        let mut codex = Codex::default();
+        assert!(codex.news());
+        let sessions = codex.sessions(&[]);
+        for s in &sessions {
+            println!("{} {} {:?}", s.name, s.status, rollout(&s.id).unwrap().file_name());
+        }
+        let me = sessions.iter().find(|s| s.id == id).unwrap();
+        assert!(!me.vscode && !me.interactive && me.codex);
+        assert_eq!(me.status, "busy");
+        assert_eq!(sessions.iter().map(|s| s.pid).collect::<std::collections::HashSet<_>>().len(), sessions.len());
+    }
 
     #[test]
     fn titles() {
