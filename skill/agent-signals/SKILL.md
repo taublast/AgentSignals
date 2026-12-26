@@ -21,10 +21,19 @@ For Codex, `connected` means Agent Signals observed that thread make an MCP call
 still-running bridge. After Agent Signals restarts, this stays false until another call. Send
 messages by `session_id` even when it is false. Use `read_inbox` with your own thread ID.
 
-For automatic delivery, enable **Hand Codex sessions their messages** in Settings and review
-Agent Signals commands in Codex CLI with `/hooks`. Codex skips untrusted hooks. Trusted hooks
-check messages at session start, prompt submission and turn end. They cannot wake an idle thread.
-For active coordination, use bounded `wait_for_inbox` calls and check peer status between calls.
+Choose **Connect agents** on first run or in **Settings → Agents**. Agent Signals registers
+its MCP command with detected Claude Code and Codex clients. Restart open clients to load new tools.
+Existing custom registrations stay unchanged. Manual setup commands below remain available.
+
+**Wake idle Codex sessions** uses `codex queue` to notify an existing thread. It requires
+a Codex version with queue support. No hooks or daemon setup required. Send to `session_id`,
+not an outside mailbox with the same name. Agent Signals waits for busy threads to finish,
+then queues 1 inbox check per unread batch. Message contents stay in Agent Signals.
+On notification, call `read_inbox` with your own ID. A queued message remains unread
+until retrieved. Check recipient status and unread count before sending another page.
+
+Optional **Hand Codex sessions their messages** installs hooks for start, prompt submission
+and turn end. Review those commands in Codex CLI with `/hooks` only if using this option.
 
 ## Start it when it is not running
 

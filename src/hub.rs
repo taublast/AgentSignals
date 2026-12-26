@@ -486,16 +486,94 @@ pub fn send(shared: &Shared, out: Outgoing) -> Result<Value> {
     }
     let (id, fresh) = mailbox::put(&s.session_id, &out)?;
     if fresh {
-        wake(&s.session_id, &id, &out);
+        if s.agent != "codex" { wake(&s.session_id, &id, &out); }
         let mut st = shared.lock().unwrap();
         let from = if out.from.is_empty() { "an agent".to_string() } else { out.from.clone() };
         let unread = mailbox::unread(&s.session_id);
-        st.notes.insert(s.name.to_lowercase(), format!("📨 {unread} from {from}"));
+        if unread > 0 {
+            st.notes.insert(s.name.to_lowercase(), format!("📨 {unread} from {from}"));
+            if s.agent == "codex" && s.status != "closed" && st.wake_codex {
+                PAGES.lock().unwrap().request(&s.session_id, &id);
+                if let Some((_, tx)) = crate::STARTED.get() {
+                    let _ = tx.send(crate::worker::Cmd::FilesChanged);
+                }
+            }
+        }
         st.version += 1;
     }
     Ok(json!({"message_id": id, "state": "queued", "session_id": s.session_id, "note": "kept in the session's mailbox; it reads it with read_inbox"}))
 }
 
+
+// One page for all unread mail. The receiver, never the CLI exit code, acknowledges messages.
+#[derive(Default)]
+struct Pages(std::collections::HashMap<String, (String, bool)>);
+
+impl Pages {
+    fn request(&mut self, id: &str, message: &str) {
+        self.0.entry(id.to_owned()).or_insert_with(|| (message.to_owned(), false));
+    }
+
+    fn claim(&mut self, id: &str, status: &str) -> Option<String> {
+        let (message, claimed) = self.0.get_mut(id)?;
+        if *claimed || !matches!(status, "idle" | "question") { return None; }
+        *claimed = true;
+        Some(message.clone())
+    }
+
+    fn current(&self, id: &str, message: &str) -> bool {
+        self.0.get(id).is_some_and(|(m, _)| m == message)
+    }
+}
+
+static PAGES: std::sync::LazyLock<std::sync::Mutex<Pages>> = std::sync::LazyLock::new(Default::default);
+
+/// Only called by worker after refreshing session states. Busy threads get their page at turn end.
+pub fn dispatch_codex_pages(shared: &Shared, live: &std::collections::HashMap<u32, crate::state::Session>) {
+    if PAGES.lock().unwrap().0.is_empty() { return; }
+    let enabled = shared.lock().unwrap().wake_codex;
+    let mut pages = PAGES.lock().unwrap();
+    pages.0.retain(|id, _| enabled && live.values().any(|s| s.codex && &s.id == id));
+    for s in live.values().filter(|s| s.codex) {
+        let Some(batch) = pages.claim(&s.id, &s.status) else { continue };
+        let (id, name, shared) = (s.id.clone(), s.name.to_lowercase(), shared.clone());
+        std::thread::spawn(move || {
+            let result = crate::codex::queue_inbox(&id, || {
+                let enabled = shared.lock().unwrap().wake_codex;
+                enabled && PAGES.lock().unwrap().current(&id, &batch) && mailbox::unread(&id) > 0
+            });
+            if let Err(e) = result {
+                let mut st = shared.lock().unwrap();
+                let mut pages = PAGES.lock().unwrap();
+                if pages.current(&id, &batch) {
+                    pages.0.remove(&id);
+                    st.notes.insert(name, format!("📨 Codex wake failed — {e}"));
+                    st.version += 1;
+                }
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod page_tests {
+    #[test]
+    fn defer_and_coalesce_until_read() {
+        let mut pending = super::Pages::default();
+        pending.request("a", "1");
+        for state in ["busy", "waiting", "closed"] {
+            assert!(pending.claim("a", state).is_none());
+        }
+        for _ in 0..10000 { pending.request("a", "2"); }
+        assert_eq!(pending.claim("a", "idle").as_deref(), Some("1"));
+        pending.request("a", "3");
+        assert!(pending.claim("a", "idle").is_none());
+        pending.0.remove("a");
+        pending.request("a", "4");
+        assert!(!pending.current("a", "1"));
+        assert_eq!(pending.claim("a", "question").as_deref(), Some("4"));
+    }
+}
 /// Claude Code sessions' own inboxes by session id: the process they belong to, address, token.
 /// Learned from the process's environment (`learn_inboxes`) and from the session's hooks; both give
 /// the same values for one process. Kept in memory only: the token is the session's secret.
@@ -663,8 +741,9 @@ pub fn agent_attachment(name: &str, message_id: &str, index: usize) -> Result<ma
 /// The messages other agents left for a session; marks them read.
 pub fn inbox(shared: &Shared, id: &str, include_read: bool) -> Result<Value> {
     let s = session(shared, id)?;
-    let list = mailbox::take(&s.session_id, include_read)?;
     let mut st = shared.lock().unwrap();
+    let list = mailbox::take(&s.session_id, include_read)?;
+    if s.agent == "codex" { PAGES.lock().unwrap().0.remove(&s.session_id); }
     if st.note(&s.name).starts_with("📨") {
         st.notes.remove(&s.name.to_lowercase());
         st.version += 1;

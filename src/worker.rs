@@ -193,6 +193,7 @@ fn run(shared: Shared, rx: Receiver<Cmd>, tx: Sender<Cmd>) {
         if live.values().any(|s| s.codex && s.status != "idle") {
             next_poll = next_poll.min(Instant::now() + CODEX_POLL);
         }
+        crate::hub::dispatch_codex_pages(&shared, &live);
         if changed || !events.is_empty() {
             // Outside the state lock: reading other processes takes a moment.
             crate::hub::learn_inboxes(&live.values().cloned().collect::<Vec<_>>(), &mut inbox_tried);

@@ -275,13 +275,13 @@ fn find_claude(dirs: impl IntoIterator<Item = PathBuf>, names: &[&str]) -> Optio
 }
 
 /// Claude Code on this machine: on PATH, else where its installers put it.
-fn claude() -> Option<PathBuf> {
+pub(crate) fn claude() -> Option<PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     find_claude(std::env::split_paths(&path).chain(platform::claude_dirs()), platform::CLAUDE_PROGRAMS)
 }
 
 /// Codex on this machine, found the same way.
-fn codex() -> Option<PathBuf> {
+pub(crate) fn codex() -> Option<PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     find_claude(std::env::split_paths(&path).chain(platform::codex_dirs()), platform::CODEX_PROGRAMS)
 }
