@@ -359,9 +359,12 @@ pub fn start(codex_agent: bool, cwd: &str, prompt: &str, name: &str, mode: &str)
         args.push(codex().ok_or("Codex (codex) not found")?.to_string_lossy().into_owned());
         match mode {
             "bypassPermissions" => args.push("--dangerously-bypass-approvals-and-sandbox".into()),
-            "acceptEdits" | "auto" => args.push("--full-auto".into()),
+            // What --full-auto meant before Codex dropped it (0.177): edits in the workspace, asks for the rest.
+            "acceptEdits" | "auto" => args.extend(["--sandbox".into(), "workspace-write".into(), "--ask-for-approval".into(), "on-request".into()]),
             _ => {}
         }
+        // The prompt after "--": text that starts with a dash cannot pass for one of the settings.
+        args.push("--".into());
     } else {
         args.push(claude().ok_or("Claude Code (claude) not found")?.to_string_lossy().into_owned());
         args.extend(["--permission-mode".into(), mode.to_string()]);
