@@ -50,7 +50,7 @@ pub struct SessionInfo {
     pub note: String,
     /// Epoch ms the status started (closed: when it closed, 0 when unknown).
     pub since_ms: u64,
-    /// Where it runs: `terminal`, `vscode`, `background` (a job without a window) or `closed`.
+    /// Where it runs: `terminal`, `codex-app`, `vscode`, `background` (a job without a window) or `closed`.
     pub place: &'static str,
     /// Its process, while it runs.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -70,8 +70,15 @@ pub struct SessionInfo {
     pub connected: bool,
 }
 
+#[derive(Default)]
+struct Bridge {
+    parents: Vec<u32>,
+    // Codex shares an app-server between threads. Associate only threads that actually called.
+    threads: std::collections::HashSet<String>,
+}
+
 /// Bridges (`agentsignals mcp`, `watch-inbox`) that called, with the processes above them.
-static BRIDGES: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<u32, Vec<u32>>>> = std::sync::LazyLock::new(Default::default);
+static BRIDGES: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<u32, Bridge>>> = std::sync::LazyLock::new(Default::default);
 
 /// A bridge called: remember which processes started it (its agent's), once.
 pub fn bridge_seen(pid: u32) {
@@ -89,23 +96,32 @@ pub fn bridge_seen(pid: u32) {
             _ => break,
         }
     }
-    BRIDGES.lock().unwrap().insert(pid, chain);
+    BRIDGES.lock().unwrap().entry(pid).or_default().parents = chain;
 }
 
-/// The session processes with a running bridge under them.
-fn connected_pids() -> std::collections::HashSet<u32> {
+/// Advisory connection status only. Caller metadata never authorizes a mailbox operation.
+pub fn bridge_thread(pid: u32, id: &str) {
+    if id.len() == 36 && let Some(bridge) = BRIDGES.lock().unwrap().get_mut(&pid) {
+        bridge.threads.insert(id.to_owned());
+    }
+}
+
+fn connected_sessions() -> Bridge {
     // Bridges started before this app (it restarted) are found once by looking for them.
     static FOUND: std::sync::Once = std::sync::Once::new();
     FOUND.call_once(|| crate::platform::other_copies().into_iter().for_each(bridge_seen));
     let mut bridges = BRIDGES.lock().unwrap();
     bridges.retain(|pid, _| crate::platform::pid_alive(*pid));
-    bridges.values().flatten().copied().collect()
+    Bridge {
+        parents: bridges.values().flat_map(|b| b.parents.iter().copied()).collect(),
+        threads: bridges.values().flat_map(|b| b.threads.iter().cloned()).collect(),
+    }
 }
 
 /// Every session: the live ones in the order the window shows them, then the closed ones the app
 /// remembers.
 pub fn sessions(shared: &Shared) -> Vec<SessionInfo> {
-    let connected = connected_pids();
+    let connected = connected_sessions();
     let st = shared.lock().unwrap();
     let mut list: Vec<SessionInfo> = st
         .sessions
@@ -129,8 +145,7 @@ pub fn sessions(shared: &Shared) -> Vec<SessionInfo> {
             } else {
                 "terminal"
             },
-            // A Codex app thread has no process of its own: its bridge cannot be told apart.
-            connected: !s.desktop() && connected.contains(&s.pid),
+            connected: if s.codex { connected.threads.contains(&s.id) } else { connected.parents.contains(&s.pid) },
             background_tasks: st.tasks.get(s.transcript_id()).copied().unwrap_or(0),
             pid: Some(s.pid),
             remote: s.remote.clone(),

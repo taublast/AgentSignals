@@ -55,9 +55,6 @@ pub fn handle(method: &str, headers: &[(String, String)], body: &[u8], shared: &
     if header("authorization").and_then(|a| a.strip_prefix("Bearer ")).map(str::trim) != Some(token().as_str()) {
         return ("401 Unauthorized", Some(json!({"error": "send Authorization: Bearer <token>; the token is in the app's data folder, file mcp-token"})));
     }
-    if let Some(pid) = header("x-agentsignals-bridge").and_then(|p| p.trim().parse().ok()) {
-        hub::bridge_seen(pid);
-    }
     if method != "POST" {
         // No server-to-client stream: every answer comes in the POST's response.
         return ("405 Method Not Allowed", None);
@@ -65,6 +62,14 @@ pub fn handle(method: &str, headers: &[(String, String)], body: &[u8], shared: &
     let Ok(request) = serde_json::from_slice::<Value>(body) else {
         return ("400 Bad Request", Some(rpc_error(Value::Null, -32700, "parse error")));
     };
+    if let Some(pid) = header("x-agentsignals-bridge").and_then(|p| p.trim().parse().ok()) {
+        hub::bridge_seen(pid);
+        for call in request.as_array().map(Vec::as_slice).unwrap_or_else(|| std::slice::from_ref(&request)) {
+            if let Some(id) = caller_thread(call) {
+                hub::bridge_thread(pid, id);
+            }
+        }
+    }
     match request {
         Value::Array(batch) => {
             let answers: Vec<Value> = batch.into_iter().filter_map(|r| one(r, shared)).collect();
@@ -74,6 +79,46 @@ pub fn handle(method: &str, headers: &[(String, String)], body: &[u8], shared: &
             Some(a) => ("200 OK", Some(a)),
             None => ("202 Accepted", None),
         },
+    }
+}
+
+fn caller_thread(call: &Value) -> Option<&str> {
+    if call["method"] != "tools/call" { return None; }
+    let meta = &call["params"]["_meta"];
+    meta["threadId"].as_str().or_else(|| meta["sessionId"].as_str())
+}
+
+fn launch_matches(codex: bool, cwd: &str, name: &str, agent: &str, place: &str, folder: &str, title: &str) -> bool {
+    if place != "terminal" || agent != (if codex { "codex" } else { "claude" }) || (!codex && !name.is_empty() && name != title) {
+        return false;
+    }
+    let normalize = |s: &str| {
+        let path = std::path::Path::new(s);
+        let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        if cfg!(windows) { path.to_string_lossy().to_lowercase() } else { path.to_string_lossy().into_owned() }
+    };
+    !folder.is_empty() && (cwd == folder || normalize(cwd) == normalize(folder))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn caller_is_not_mailbox_target() {
+        let mut call = json!({"method":"tools/call","params":{"arguments":{"session_id":"target"}}});
+        assert_eq!(caller_thread(&call), None);
+        call["params"]["_meta"] = json!({"threadId":"caller","sessionId":"session"});
+        assert_eq!(caller_thread(&call), Some("caller"));
+    }
+
+    #[test]
+    fn only_matching_terminal_launches() {
+        let matches = |agent, place, cwd| launch_matches(true, "work", "", agent, place, cwd, "");
+        assert!(matches("codex", "terminal", "work"));
+        assert!(!matches("claude", "terminal", "work"));
+        assert!(!matches("codex", "codex-app", "work"));
+        assert!(!matches("codex", "terminal", "elsewhere"));
+        assert!(!launch_matches(false, "work", "expected", "claude", "terminal", "work", "other"));
     }
 }
 
@@ -244,12 +289,15 @@ fn call(name: &str, a: &Value, shared: &Shared) -> hub::Result<Vec<Value>> {
                 return Err(hub::Error { code: "bad_request", message: format!("no such folder: {cwd}") });
             }
             let before: std::collections::HashSet<String> = hub::sessions(shared).into_iter().map(|x| x.session_id).collect();
-            crate::restore::start(codex, &cwd, &prompt, &s("name"), &mode).map_err(|e| hub::Error { code: "start_failed", message: e })?;
+            let launch_name = s("name");
+            crate::restore::start(codex, &cwd, &prompt, &launch_name, &mode).map_err(|e| hub::Error { code: "start_failed", message: e })?;
             // The new session shows up once its tool writes its session file: a few seconds.
             let end = std::time::Instant::now() + Duration::from_secs(30);
             while std::time::Instant::now() < end {
                 std::thread::sleep(Duration::from_millis(500));
-                if let Some(new) = hub::sessions(shared).into_iter().find(|x| !before.contains(&x.session_id) && x.place != "closed") {
+                let mut candidates = hub::sessions(shared).into_iter().filter(|x| !before.contains(&x.session_id)
+                    && launch_matches(codex, &cwd, &launch_name, x.agent, x.place, &x.cwd, &x.name));
+                if let (Some(new), None) = (candidates.next(), candidates.next()) {
                     return Ok(text(json!({"state": "started", "session": new, "permission_mode": mode})));
                 }
             }
@@ -276,7 +324,7 @@ fn tools() -> Value {
     let ro = json!({"readOnlyHint": true});
     json!([
         {"name": "list_sessions", "title": "List sessions", "annotations": ro,
-         "description": "Claude Code and Codex sessions on this computer: session_id, name, agent (claude|codex), status (busy|idle|waiting|question|closed), waiting_for (or the question asked), cwd, title, note, since_ms, place (terminal|vscode|background|closed), pid, transcript path, unread mailbox count.",
+         "description": "Claude Code and Codex sessions on this computer: session_id, name, agent (claude|codex), status (busy|background|idle|waiting|question|closed), waiting_for (or the question asked), cwd, title, note, since_ms, place (terminal|codex-app|vscode|background|closed), pid (synthetic for Codex), connected (for Codex, observed MCP call through live bridge), transcript path, unread mailbox count.",
          "inputSchema": {"type": "object", "properties": {"include_closed": {"type": "boolean", "description": "also sessions that are closed but remembered"}}}},
         {"name": "list_agents", "description": "Outside agents (Grok and others, not Claude Code or Codex sessions) that have a mailbox here: their names, to use as to_agent in send_message.", "inputSchema": {"type": "object", "properties": {}}},
         {"name": "get_session", "title": "Get session", "annotations": ro, "description": "One session's details.",
@@ -439,7 +487,7 @@ const DEFAULT_EVENTS: [&str; 4] = ["finished", "tasks_done", "waiting", "closed"
 /// Set by `agentsignals hook`: no app launch, and not counted as an agent's bridge.
 static HOOK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// `agentsignals hook <stop|prompt|start>`: a Claude Code hook. Reads the hook's JSON on standard
+/// `agentsignals hook <stop|prompt|start>`: a Claude Code or Codex hook. Reads the hook's JSON on standard
 /// input, takes the session's unread messages from the running app (marking them read) and prints
 /// what hands them over; prints nothing when there are none or the app is not running.
 pub fn hook(kind: &str) {
