@@ -384,7 +384,7 @@ pub fn queue_inbox(id: &str, pending: impl FnOnce() -> bool) -> Result<(), Strin
     if !uuid(id) { return Err("invalid thread ID".into()); }
     let cli = crate::setup::codex_cli().ok_or("Codex CLI not found")?;
     if !pending() { return Ok(()); }
-    let notice = format!("Agent Signals: new message. read_inbox session_id {id}");
+    let notice = format!("Agent Signals: new message. read_inbox session_id {id}, then answer it with send_message if it asks for a reply.");
     let (ok, _) = crate::setup::run(crate::setup::hidden(&cli).args(["queue", "--thread", id, "--message", &notice]))?;
     if ok { Ok(()) } else { Err("codex queue unavailable or rejected".into()) }
 }
