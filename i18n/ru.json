@@ -173,5 +173,13 @@
  "Its turn ended, but background tasks it started still run: it is still working.": "Ход завершён, но запущенные фоновые задачи ещё идут: сессия продолжает работать.",
  "in the Codex app": "в приложении Codex",
  "Hand Codex sessions their messages": "Передавать сессиям Codex их сообщения",
- "Queues an inbox check for idle Codex sessions. Also installs hooks for start, prompt and turn end. Review hooks in Codex (/hooks).": "Ставит в очередь проверку входящих для простаивающих сессий Codex. Также ставит хуки на старт, запрос и конец хода. Проверьте хуки в Codex (/hooks)."
+ "Adds hooks to Codex: a session gets its messages when its turn ends, on your next prompt and when it starts. Codex asks you to review them once (/hooks).": "Добавляет хуки в Codex: сессия получает свои сообщения в конце хода, при вашем следующем запросе и при старте. Codex один раз попросит их проверить (/hooks).",
+ "Wake idle Codex sessions": "Будить простаивающие сессии Codex",
+ "When a message waits for an idle Codex session, Agent Signals queues an inbox check in Codex and the session reads it.": "Когда сообщение ждёт простаивающую сессию Codex, Agent Signals ставит в Codex проверку входящих, и сессия его читает.",
+ "Adds Agent Signals as a tool to Claude Code and Codex on this computer, so their sessions can message each other and you can see them. Idle Codex sessions are woken when a message waits for them.": "Добавляет Agent Signals как инструмент в Claude Code и Codex на этом компьютере, чтобы их сессии могли писать друг другу, а вы их видели. Простаивающие сессии Codex будятся, когда их ждёт сообщение.",
+ "Connect agents": "Подключить агентов",
+ "Connecting…": "Подключение…",
+ "Connect your agents": "Подключите своих агентов",
+ "Agents": "Агенты",
+ "Close": "Закрыть"
 }

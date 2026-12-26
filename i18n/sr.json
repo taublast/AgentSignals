@@ -173,5 +173,13 @@
  "Its turn ended, but background tasks it started still run: it is still working.": "Potez je završen, ali pozadinski zadaci koje je pokrenula još rade: i dalje radi.",
  "in the Codex app": "u Codex aplikaciji",
  "Hand Codex sessions their messages": "Predaj Codex sesijama njihove poruke",
- "Queues an inbox check for idle Codex sessions. Also installs hooks for start, prompt and turn end. Review hooks in Codex (/hooks).": "Stavlja u red proveru sandučeta za neaktivne Codex sesije. Takođe instalira hookove za početak, upit i kraj poteza. Pregledaj hookove u Codexu (/hooks)."
+ "Adds hooks to Codex: a session gets its messages when its turn ends, on your next prompt and when it starts. Codex asks you to review them once (/hooks).": "Dodaje hookove u Codex: sesija dobija svoje poruke na kraju poteza, pri tvom sledećem upitu i pri pokretanju. Codex jednom traži da ih pregledaš (/hooks).",
+ "Wake idle Codex sessions": "Probudi neaktivne Codex sesije",
+ "When a message waits for an idle Codex session, Agent Signals queues an inbox check in Codex and the session reads it.": "Kada poruka čeka neaktivnu Codex sesiju, Agent Signals stavlja u red proveru sandučeta u Codexu i sesija je čita.",
+ "Adds Agent Signals as a tool to Claude Code and Codex on this computer, so their sessions can message each other and you can see them. Idle Codex sessions are woken when a message waits for them.": "Dodaje Agent Signals kao alat u Claude Code i Codex na ovom računaru, da bi njihove sesije mogle da razmenjuju poruke, a ti da ih vidiš. Neaktivne Codex sesije se bude kada ih čeka poruka.",
+ "Connect agents": "Poveži agente",
+ "Connecting…": "Povezivanje…",
+ "Connect your agents": "Poveži svoje agente",
+ "Agents": "Agenti",
+ "Close": "Zatvori"
 }

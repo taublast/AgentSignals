@@ -3,6 +3,7 @@
 
 mod answers;
 mod hooks;
+mod setup;
 mod tasks;
 mod codex;
 mod http;
@@ -106,6 +107,12 @@ struct App {
     deliver_hooks: bool,
     /// The same hooks in Codex's settings.
     deliver_codex_hooks: bool,
+    wake_codex: bool,
+    connect_seen: bool,
+    connecting: bool,
+    connect_note: String,
+    /// "Connect agents" was clicked in the banner: it stays to show the result until closed.
+    connect_banner: bool,
     reopen_home_in: String,
     start_at_login: bool,
     /// Why the last setting could not be applied (the start-at-login entry, a missing folder).
@@ -238,6 +245,7 @@ fn main_page(app: &mut App) -> Build<SkiaLayout> {
             .keep_scroll_bars_visible(true)
             .content(SkiaStack::new().padding((12, 0, 12, 16)).spacing(8).children((
                 reopen_banner(),
+                connect_banner(),
                 update_banner(),
                 // One Tab stop: the arrow keys move between the rows.
                 SkiaStack::new().spacing(6).accessibility_role(Aria::LIST).accessibility_label(tr("Sessions")).assign(&mut app.session_stack),
@@ -625,6 +633,8 @@ fn save_settings(app: &App) {
     st.allow_start = app.allow_start;
     st.start_mode = app.start_mode.clone();
     st.show_usage = app.show_usage;
+    st.wake_codex = app.wake_codex;
+    st.connect_seen = app.connect_seen;
     st.settings_changed();
 }
 
@@ -686,46 +696,6 @@ fn settings_page(app: &mut App) -> Build<SkiaShape> {
                     save_settings(app);
                 },
             ),
-            setting_switch(
-                tr("Hand sessions their messages"),
-                tr("Adds hooks to Claude Code: a session gets the messages other agents left it when its turn ends, on your next prompt and when it starts, even if it does not watch its inbox."),
-                |app| app.deliver_hooks,
-                |app, _cx, on| match hooks::set(on) {
-                    Ok(()) => {
-                        app.deliver_hooks = on;
-                        app.settings_note.clear();
-                    }
-                    Err(e) => app.settings_note = e,
-                },
-            ),
-            setting_switch(
-                tr("Hand Codex sessions their messages"),
-                tr("Queues an inbox check for idle Codex sessions. Also installs hooks for start, prompt and turn end. Review hooks in Codex (/hooks)."),
-                |app| app.deliver_codex_hooks,
-                |app, _cx, on| match hooks::set_codex(on) {
-                    Ok(()) => {
-                        app.deliver_codex_hooks = on;
-                        app.settings_note.clear();
-                    }
-                    Err(e) => app.settings_note = e,
-                },
-            ),
-            setting_switch(
-                tr("Let agents start sessions"),
-                tr("Agents connected to Agent Signals can open a new Claude Code or Codex session with a task of theirs."),
-                |app| app.allow_start,
-                |app, _cx, on| {
-                    app.allow_start = on;
-                    save_settings(app);
-                },
-            ),
-            label(tr("Permissions of sessions agents start"), 14).text_color(hex(pal().text)).observe(|me, app: &App| me.set_is_visible(app.allow_start)),
-            SkiaWrap::new().spacing(8).accessibility_role(Aria::RADIO_GROUP).accessibility_label(tr("Permissions of sessions agents start")).observe(|me, app: &App| me.set_is_visible(app.allow_start)).children((
-                start_mode("default", tr("Manual")),
-                start_mode("acceptEdits", tr("Accept edits")),
-                start_mode("auto", tr("Auto")),
-                start_mode("bypassPermissions", tr("Bypass permissions")),
-            )),
             label(tr("Reopen home-folder sessions in"), 14).text_color(hex(pal().text)),
             SkiaEditor::new()
                 .fill_x()
@@ -758,6 +728,59 @@ fn settings_page(app: &mut App) -> Build<SkiaShape> {
                 .accessibility_live(Aria::LIVE_POLITE)
                 .observe(|me, app: &App| me.set_is_visible(app.bad_folder)),
             label(tr("Claude Code asks to trust the home folder every time; a folder you trusted once does not. Empty: each session reopens in its own folder."), 12).text_color(hex(pal().text_soft)),
+            )),
+            SkiaStack::new().spacing(10).children((
+            heading(tr("Agents")),
+            connect_block(),
+            setting_switch(
+                tr("Wake idle Codex sessions"),
+                tr("When a message waits for an idle Codex session, Agent Signals queues an inbox check in Codex and the session reads it."),
+                |app| app.wake_codex,
+                |app, _cx, on| {
+                    app.wake_codex = on;
+                    save_settings(app);
+                },
+            ),
+            setting_switch(
+                tr("Hand sessions their messages"),
+                tr("Adds hooks to Claude Code: a session gets the messages other agents left it when its turn ends, on your next prompt and when it starts, even if it does not watch its inbox."),
+                |app| app.deliver_hooks,
+                |app, _cx, on| match hooks::set(on) {
+                    Ok(()) => {
+                        app.deliver_hooks = on;
+                        app.settings_note.clear();
+                    }
+                    Err(e) => app.settings_note = e,
+                },
+            ),
+            setting_switch(
+                tr("Hand Codex sessions their messages"),
+                tr("Adds hooks to Codex: a session gets its messages when its turn ends, on your next prompt and when it starts. Codex asks you to review them once (/hooks)."),
+                |app| app.deliver_codex_hooks,
+                |app, _cx, on| match hooks::set_codex(on) {
+                    Ok(()) => {
+                        app.deliver_codex_hooks = on;
+                        app.settings_note.clear();
+                    }
+                    Err(e) => app.settings_note = e,
+                },
+            ),
+            setting_switch(
+                tr("Let agents start sessions"),
+                tr("Agents connected to Agent Signals can open a new Claude Code or Codex session with a task of theirs."),
+                |app| app.allow_start,
+                |app, _cx, on| {
+                    app.allow_start = on;
+                    save_settings(app);
+                },
+            ),
+            label(tr("Permissions of sessions agents start"), 14).text_color(hex(pal().text)).observe(|me, app: &App| me.set_is_visible(app.allow_start)),
+            SkiaWrap::new().spacing(8).accessibility_role(Aria::RADIO_GROUP).accessibility_label(tr("Permissions of sessions agents start")).observe(|me, app: &App| me.set_is_visible(app.allow_start)).children((
+                start_mode("default", tr("Manual")),
+                start_mode("acceptEdits", tr("Accept edits")),
+                start_mode("auto", tr("Auto")),
+                start_mode("bypassPermissions", tr("Bypass permissions")),
+            )),
             )),
             SkiaStack::new().spacing(10).children((
             heading(tr("App")),
@@ -985,6 +1008,77 @@ fn update_banner() -> Build<SkiaShape> {
                     }
                 }),
             )),
+        )))
+}
+
+/// Registers Agent Signals with the Claude Code and Codex found here, on a thread of its own; the
+/// result shows under the button. Codex registered: its idle threads are woken for their messages.
+fn connect_agents(app: &mut App) {
+    if app.connecting {
+        return;
+    }
+    app.connect_banner = !app.connect_seen;
+    app.connecting = true;
+    app.connect_seen = true;
+    save_settings(app);
+    let shared = app.shared.clone();
+    {
+        let mut st = shared.lock().unwrap();
+        st.connecting = true;
+        st.version += 1;
+    }
+    std::thread::spawn(move || {
+        let (codex, note) = setup::connect();
+        let mut st = shared.lock().unwrap();
+        st.connecting = false;
+        st.connect_note = note;
+        if codex {
+            st.wake_codex = true;
+        }
+        st.settings_changed();
+    });
+}
+
+/// "Connect agents" button with what it does, and the last run's result.
+fn connect_block() -> Build<SkiaLayout> {
+    SkiaStack::new().spacing(6).children((
+        label(tr("Adds Agent Signals as a tool to Claude Code and Codex on this computer, so their sessions can message each other and you can see them. Idle Codex sessions are woken when a message waits for them."), 12).text_color(hex(pal().text_soft)),
+        SkiaRow::new().spacing(8).children((
+            button(tr("Connect agents"), pal().accent).observe(|me, app: &App| me.set_is_visible(!app.connecting)).on_tapped(|_me, app: &mut App, _cx| connect_agents(app)),
+            label(tr("Connecting…"), 13).text_color(hex(pal().text)).vertical_options(LayoutOptions::Center).observe(|me, app: &App| me.set_is_visible(app.connecting)),
+        )),
+        label("", 12).text_color(hex(pal().text)).accessibility_role(Aria::TEXT).accessibility_live(Aria::LIVE_POLITE).observe(|me, app: &App| {
+            me.set_is_visible(!app.connect_note.is_empty());
+            me.set_text(app.connect_note.clone());
+        }),
+    ))
+}
+
+/// Shown until the user connects or picks Later: one click sets up the agents.
+fn connect_banner() -> Build<SkiaShape> {
+    SkiaShape::new()
+        .corner_radius(10)
+        .background_color(hex(pal().banner))
+        .stroke_color(hex(pal().accent))
+        .stroke_width(1.55)
+        .padding((12, 10, 12, 12))
+        .fill_x()
+        .observe(|me, app: &App| me.set_is_visible(!app.connect_seen || app.connect_banner))
+        .accessibility_role(Aria::REGION)
+        .accessibility_label(tr("Connect agents"))
+        .children(SkiaStack::new().spacing(8).children((
+            label(tr("Connect your agents"), 14).text_color(hex(pal().text)),
+            connect_block(),
+            button(tr("Later"), pal().border)
+                .observe(|me, app: &App| {
+                    me.set_is_visible(!app.connecting);
+                    me.set_text(if app.connect_note.is_empty() { tr("Later") } else { tr("Close") });
+                })
+                .on_tapped(|_me, app: &mut App, _cx| {
+                    app.connect_banner = false;
+                    app.connect_seen = true;
+                    save_settings(app);
+                }),
         )))
 }
 
@@ -2138,6 +2232,10 @@ fn sync(app: &mut App, cx: &mut Cx) {
         app.allow_start = st.allow_start;
         app.start_mode = st.start_mode.clone();
         app.show_usage = st.show_usage;
+        app.wake_codex = st.wake_codex;
+        app.connect_seen = st.connect_seen;
+        app.connecting = st.connecting;
+        app.connect_note = st.connect_note.clone();
         app.reopen_home_in = st.reopen_home_in.clone();
         app.pins = st.pins.clone();
         let read = st.answers.clone();
@@ -2314,6 +2412,11 @@ pub fn run() {
             allow_start: false,
             deliver_hooks: hooks::installed(),
             deliver_codex_hooks: hooks::codex_installed(),
+            wake_codex: false,
+            connect_seen: true,
+            connecting: false,
+            connect_note: String::new(),
+            connect_banner: false,
             show_usage: false,
             start_mode: String::new(),
             reopen_home_in: String::new(),
@@ -2402,6 +2505,11 @@ mod menu_keys {
             allow_start: false,
             deliver_hooks: hooks::installed(),
             deliver_codex_hooks: hooks::codex_installed(),
+            wake_codex: false,
+            connect_seen: true,
+            connecting: false,
+            connect_note: String::new(),
+            connect_banner: false,
             show_usage: false,
             start_mode: String::new(),
             reopen_home_in: String::new(),

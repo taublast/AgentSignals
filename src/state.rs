@@ -213,6 +213,13 @@ pub struct State {
     pub start_mode: String,
     /// The PC's memory and CPU use in the window title.
     pub show_usage: bool,
+    /// Idle Codex threads get an inbox check queued when a message waits for them.
+    pub wake_codex: bool,
+    /// The user answered the "Connect agents" banner (connected or Later): it stays away.
+    pub connect_seen: bool,
+    /// "Connect agents" runs (`connecting`), and what the last run said.
+    pub connecting: bool,
+    pub connect_note: String,
     /// Where sessions started in the home folder reopen (sessions.json, kept by the worker).
     pub reopen_home_in: String,
     /// Answers the user pinned in Answers, kept in pins.json with their text.
@@ -262,6 +269,11 @@ struct Settings {
     start_mode: String,
     #[serde(default)]
     show_usage: bool,
+    /// Missing in files from before the switch: on when the Codex hooks were already installed.
+    #[serde(default)]
+    wake_codex: Option<bool>,
+    #[serde(default)]
+    connect_seen: bool,
 }
 
 fn ask() -> String {
@@ -279,7 +291,7 @@ fn yes() -> bool {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { tints: Default::default(), skipped_update: String::new(), theme: dark(), language: String::new(), detect_questions: true, check_updates: true, allow_start: false, start_mode: ask(), show_usage: false }
+        Settings { tints: Default::default(), skipped_update: String::new(), theme: dark(), language: String::new(), detect_questions: true, check_updates: true, allow_start: false, start_mode: ask(), show_usage: false, wake_codex: None, connect_seen: false }
     }
 }
 
@@ -314,6 +326,8 @@ impl State {
             allow_start: settings.allow_start,
             start_mode: settings.start_mode,
             show_usage: settings.show_usage,
+            wake_codex: settings.wake_codex.unwrap_or_else(crate::hooks::codex_installed),
+            connect_seen: settings.connect_seen,
             ..State::default()
         }
     }
@@ -353,6 +367,8 @@ impl State {
             allow_start: self.allow_start,
             start_mode: self.start_mode.clone(),
             show_usage: self.show_usage,
+            wake_codex: Some(self.wake_codex),
+            connect_seen: self.connect_seen,
         };
         save_later(settings_path(), serde_json::to_vec_pretty(&settings).unwrap());
     }

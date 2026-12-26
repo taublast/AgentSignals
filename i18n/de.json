@@ -173,5 +173,13 @@
  "Its turn ended, but background tasks it started still run: it is still working.": "Sein Zug ist vorbei, aber gestartete Hintergrundaufgaben laufen noch: Es arbeitet weiter.",
  "in the Codex app": "in der Codex-App",
  "Hand Codex sessions their messages": "Codex-Sitzungen ihre Nachrichten geben",
- "Queues an inbox check for idle Codex sessions. Also installs hooks for start, prompt and turn end. Review hooks in Codex (/hooks).": "Stellt untätigen Codex-Sitzungen eine Posteingangsprüfung in die Warteschlange. Installiert außerdem Hooks für Start, Eingabe und Rundenende. Hooks in Codex prüfen (/hooks)."
+ "Adds hooks to Codex: a session gets its messages when its turn ends, on your next prompt and when it starts. Codex asks you to review them once (/hooks).": "Fügt Codex Hooks hinzu: Eine Sitzung erhält ihre Nachrichten am Rundenende, bei deiner nächsten Eingabe und beim Start. Codex bittet dich einmal, sie zu prüfen (/hooks).",
+ "Wake idle Codex sessions": "Untätige Codex-Sitzungen wecken",
+ "When a message waits for an idle Codex session, Agent Signals queues an inbox check in Codex and the session reads it.": "Wartet eine Nachricht auf eine untätige Codex-Sitzung, stellt Agent Signals in Codex eine Posteingangsprüfung in die Warteschlange und die Sitzung liest sie.",
+ "Adds Agent Signals as a tool to Claude Code and Codex on this computer, so their sessions can message each other and you can see them. Idle Codex sessions are woken when a message waits for them.": "Fügt Agent Signals als Werkzeug zu Claude Code und Codex auf diesem Computer hinzu, damit ihre Sitzungen einander Nachrichten schicken und du sie siehst. Untätige Codex-Sitzungen werden geweckt, wenn eine Nachricht auf sie wartet.",
+ "Connect agents": "Agenten verbinden",
+ "Connecting…": "Verbinde…",
+ "Connect your agents": "Verbinde deine Agenten",
+ "Agents": "Agenten",
+ "Close": "Schließen"
 }
