@@ -171,5 +171,7 @@
  "in background": "в фоне",
  "working in background": "работает в фоне",
  "Its turn ended, but background tasks it started still run: it is still working.": "Ход завершён, но запущенные фоновые задачи ещё идут: сессия продолжает работать.",
- "in the Codex app": "в приложении Codex"
+ "in the Codex app": "в приложении Codex",
+ "Hand Codex sessions their messages": "Передавать сессиям Codex их сообщения",
+ "The same hooks in Codex. Codex asks you once to trust new or changed hooks (/hooks).": "Те же хуки в Codex. Codex один раз попросит доверять новым или изменённым хукам (/hooks)."
 }

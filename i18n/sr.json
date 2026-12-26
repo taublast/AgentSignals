@@ -171,5 +171,7 @@
  "in background": "u pozadini",
  "working in background": "radi u pozadini",
  "Its turn ended, but background tasks it started still run: it is still working.": "Potez je završen, ali pozadinski zadaci koje je pokrenula još rade: i dalje radi.",
- "in the Codex app": "u Codex aplikaciji"
+ "in the Codex app": "u Codex aplikaciji",
+ "Hand Codex sessions their messages": "Predaj Codex sesijama njihove poruke",
+ "The same hooks in Codex. Codex asks you once to trust new or changed hooks (/hooks).": "Isti hookovi u Codexu. Codex jednom traži da veruješ novim ili izmenjenim hookovima (/hooks)."
 }

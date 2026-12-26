@@ -171,5 +171,7 @@
  "in background": "en segundo plano",
  "working in background": "trabaja en segundo plano",
  "Its turn ended, but background tasks it started still run: it is still working.": "Su turno terminó, pero las tareas en segundo plano que inició siguen: aún trabaja.",
- "in the Codex app": "en la app de Codex"
+ "in the Codex app": "en la app de Codex",
+ "Hand Codex sessions their messages": "Entregar a las sesiones de Codex sus mensajes",
+ "The same hooks in Codex. Codex asks you once to trust new or changed hooks (/hooks).": "Los mismos hooks en Codex. Codex te pide una vez confiar en hooks nuevos o cambiados (/hooks)."
 }

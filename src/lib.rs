@@ -104,6 +104,8 @@ struct App {
     show_usage: bool,
     /// The delivery hooks are in the user's Claude Code settings (read from there, not saved here).
     deliver_hooks: bool,
+    /// The same hooks in Codex's settings.
+    deliver_codex_hooks: bool,
     reopen_home_in: String,
     start_at_login: bool,
     /// Why the last setting could not be applied (the start-at-login entry, a missing folder).
@@ -691,6 +693,18 @@ fn settings_page(app: &mut App) -> Build<SkiaShape> {
                 |app, _cx, on| match hooks::set(on) {
                     Ok(()) => {
                         app.deliver_hooks = on;
+                        app.settings_note.clear();
+                    }
+                    Err(e) => app.settings_note = e,
+                },
+            ),
+            setting_switch(
+                tr("Hand Codex sessions their messages"),
+                tr("The same hooks in Codex. Codex asks you once to trust new or changed hooks (/hooks)."),
+                |app| app.deliver_codex_hooks,
+                |app, _cx, on| match hooks::set_codex(on) {
+                    Ok(()) => {
+                        app.deliver_codex_hooks = on;
                         app.settings_note.clear();
                     }
                     Err(e) => app.settings_note = e,
@@ -2299,6 +2313,7 @@ pub fn run() {
             check_updates: true,
             allow_start: false,
             deliver_hooks: hooks::installed(),
+            deliver_codex_hooks: hooks::codex_installed(),
             show_usage: false,
             start_mode: String::new(),
             reopen_home_in: String::new(),
@@ -2386,6 +2401,7 @@ mod menu_keys {
             check_updates: true,
             allow_start: false,
             deliver_hooks: hooks::installed(),
+            deliver_codex_hooks: hooks::codex_installed(),
             show_usage: false,
             start_mode: String::new(),
             reopen_home_in: String::new(),
