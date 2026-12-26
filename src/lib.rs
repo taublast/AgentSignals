@@ -71,6 +71,8 @@ struct App {
     inactive: Vec<Saved>,
     /// Lower-case session name to its row tint.
     tints: HashMap<String, u32>,
+    /// Sessions pinned to the top (lowercase names).
+    pinned: std::collections::BTreeSet<String>,
     /// Ids of sessions that finished and were not clicked since: their dots are red.
     unseen: std::collections::HashSet<String>,
     /// Background tasks still running per session id (only sessions with some).
@@ -1692,6 +1694,11 @@ fn menu_panel() -> Build<SkiaShape> {
                     signal_item(Signal::Sound),
                     signal_item(Signal::Toast),
                     signal_item(Signal::Flash),
+                    // One slot: the menu's children are a tuple of at most 12.
+                    SkiaStack::new().children((
+                        menu_item("📌", tr("Pin to top"), |app, _cx| toggle_session_pin(app)).observe(|me, app: &App| me.set_is_visible(!menu_pinned(app))),
+                        menu_item("📌", tr("Unpin"), |app, _cx| toggle_session_pin(app)).observe(|me, app: &App| me.set_is_visible(menu_pinned(app))),
+                    )),
                     menu_item("🎨", tr("Tint"), open_palette),
                     // A terminal tab only: the session restarts there in the new mode.
                     menu_item("🔐", tr("Permission mode"), show_modes).observe(|me, app: &App| {
@@ -1862,6 +1869,18 @@ fn mode_item(text: &str, mode: &'static str) -> Build<SkiaShape> {
 }
 
 /// Every menu item shows an icon before its text; screen readers get the text alone.
+/// The menu's session is pinned to the top.
+fn menu_pinned(app: &App) -> bool {
+    app.menu.as_ref().is_some_and(|m| app.pinned.contains(&m.name.to_lowercase()))
+}
+
+fn toggle_session_pin(app: &mut App) {
+    if let Some(m) = app.menu.take() {
+        let on = !app.pinned.contains(&m.name.to_lowercase());
+        app.shared.lock().unwrap().set_pinned(&m.name, on);
+    }
+}
+
 fn menu_item(icon: &str, text: &str, action: fn(&mut App, &mut Cx)) -> Build<SkiaShape> {
     SkiaShape::new()
         .corner_radius(6)
@@ -1995,7 +2014,8 @@ fn session_row(pid: u32, name: String) -> Build<SkiaShape> {
                     agent_mark(true).observe(move |me, app: &App| me.set_is_visible(app.session(pid).is_some_and(|s| s.codex))),
                     label(&name, 15).text_color(hex(pal().text)).vertical_options(LayoutOptions::Center).observe(move |me, app: &App| {
                         let icons = state::rule_icons(&app.rules, &name);
-                        me.set_text(if icons.is_empty() { name.clone() } else { format!("{name}  {icons}") });
+                        let pin = if app.pinned.contains(&name.to_lowercase()) { "📌 " } else { "" };
+                        me.set_text(if icons.is_empty() { format!("{pin}{name}") } else { format!("{pin}{name}  {icons}") });
                     }),
                     // Runs in VS Code, or as a background job, not in a terminal.
                     SkiaShape::new()
@@ -2221,6 +2241,7 @@ fn sync(app: &mut App, cx: &mut Cx) {
         app.reopen = st.reopen.iter().map(|s| s.label.clone()).collect();
         app.inactive = st.inactive.clone();
         app.tints = st.tints.clone();
+        app.pinned = st.pinned.clone();
         app.unseen = st.unseen.clone();
         app.tasks = st.tasks.clone();
         app.update = st.update.clone();
@@ -2395,6 +2416,7 @@ pub fn run() {
             session_key: (Vec::new(), Vec::new()),
             inactive: Vec::new(),
             tints: HashMap::new(),
+            pinned: Default::default(),
             unseen: Default::default(),
             tasks: Default::default(),
             hovered: None,
@@ -2488,6 +2510,7 @@ mod menu_keys {
             session_key: (Vec::new(), Vec::new()),
             inactive: Vec::new(),
             tints: HashMap::new(),
+            pinned: Default::default(),
             unseen: Default::default(),
             tasks: Default::default(),
             hovered: None,

@@ -199,7 +199,7 @@ fn run(shared: Shared, rx: Receiver<Cmd>, tx: Sender<Cmd>) {
             crate::hub::learn_inboxes(&live.values().cloned().collect::<Vec<_>>(), &mut inbox_tried);
             let mut st = shared.lock().unwrap();
             let mut sessions: Vec<Session> = live.values().cloned().collect();
-            state::sort_sessions(&mut sessions);
+            state::sort_sessions(&mut sessions, &st.pinned);
             st.sessions = sessions;
             st.tasks = running;
             st.version += 1;

@@ -213,6 +213,8 @@ pub struct State {
     pub start_mode: String,
     /// The PC's memory and CPU use in the window title.
     pub show_usage: bool,
+    /// Sessions pinned to the top of the list (lowercase names), saved.
+    pub pinned: std::collections::BTreeSet<String>,
     /// Idle Codex threads get an inbox check queued when a message waits for them.
     pub wake_codex: bool,
     /// The user answered the "Connect agents" banner (connected or Later): it stays away.
@@ -274,6 +276,8 @@ struct Settings {
     wake_codex: Option<bool>,
     #[serde(default)]
     connect_seen: bool,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pinned: std::collections::BTreeSet<String>,
 }
 
 fn ask() -> String {
@@ -291,7 +295,7 @@ fn yes() -> bool {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { tints: Default::default(), skipped_update: String::new(), theme: dark(), language: String::new(), detect_questions: true, check_updates: true, allow_start: false, start_mode: ask(), show_usage: false, wake_codex: None, connect_seen: false }
+        Settings { tints: Default::default(), skipped_update: String::new(), theme: dark(), language: String::new(), detect_questions: true, check_updates: true, allow_start: false, start_mode: ask(), show_usage: false, wake_codex: None, connect_seen: false, pinned: Default::default() }
     }
 }
 
@@ -328,6 +332,7 @@ impl State {
             show_usage: settings.show_usage,
             wake_codex: settings.wake_codex.unwrap_or_else(crate::hooks::codex_installed),
             connect_seen: settings.connect_seen || crate::setup::already_connected(),
+            pinned: settings.pinned,
             ..State::default()
         }
     }
@@ -369,11 +374,22 @@ impl State {
             show_usage: self.show_usage,
             wake_codex: Some(self.wake_codex),
             connect_seen: self.connect_seen,
+            pinned: self.pinned.clone(),
         };
         save_later(settings_path(), serde_json::to_vec_pretty(&settings).unwrap());
     }
 
     /// Tints a session's row (`None`: back to the plain row) and saves it.
+    /// Pins a session to the top of the list or unpins it; the list is sorted again at once.
+    pub fn set_pinned(&mut self, name: &str, on: bool) {
+        let name = name.to_lowercase();
+        if on { self.pinned.insert(name); } else { self.pinned.remove(&name); }
+        let pinned = self.pinned.clone();
+        sort_sessions(&mut self.sessions, &pinned);
+        self.version += 1;
+        self.save_settings();
+    }
+
     pub fn set_tint(&mut self, name: &str, color: Option<u32>) {
         match color {
             Some(c) => self.tints.insert(name.to_lowercase(), c),
@@ -618,8 +634,13 @@ pub fn rule_icons(rules: &[Rule], name: &str) -> String {
 
 /// The board's order: waiting, busy, asked you something, then idle with the one that went idle last on top; by name
 /// within. A key, not a comparator: the order is total for any status.
-pub fn sort_sessions(list: &mut [Session]) {
+/// Pinned sessions (`pinned`, lowercase names) come first, by name, whatever their status.
+pub fn sort_sessions(list: &mut [Session], pinned: &std::collections::BTreeSet<String>) {
     list.sort_by_cached_key(|s| {
+        let name = s.name.to_lowercase();
+        if pinned.contains(&name) {
+            return (0, 0, std::cmp::Reverse(0), name);
+        }
         let rank = match s.status.as_str() {
             "waiting" => 0,
             "busy" => 1,
@@ -629,7 +650,7 @@ pub fn sort_sessions(list: &mut [Session]) {
         };
         // Within a status, the newest change on top: the question asked last, the session that
         // started working or waiting last, the one that finished last.
-        (rank, std::cmp::Reverse(s.since_ms), s.name.to_lowercase())
+        (1, rank, std::cmp::Reverse(s.since_ms), name)
     });
 }
 
@@ -706,7 +727,7 @@ mod tests {
         let kinds: Vec<(u32, String)> = diff(&old, &new, 10_000).into_iter().map(|e| (e.pid, e.kind)).collect();
         assert_eq!(kinds, vec![(1, "finished".into()), (2, "tasks_done".into()), (3, "resumed".into())]);
         let mut list = vec![s(1, "idle", 0), s(2, "question", 0), s(3, "background", 0), s(4, "busy", 0), s(5, "waiting", 0)];
-        sort_sessions(&mut list);
+        sort_sessions(&mut list, &Default::default());
         assert_eq!(list.iter().map(|x| x.status.as_str()).collect::<Vec<_>>(), ["waiting", "busy", "background", "question", "idle"]);
     }
 
@@ -730,10 +751,13 @@ mod tests {
     #[test]
     fn order() {
         let mut list = vec![s(1, "idle", 10), s(2, "busy", 5), s(3, "idle", 30), s(4, "waiting", 0), s(5, "idle", 20), s(6, "idle", 30), s(7, "question", 7), s(8, "question", 9), s(9, "busy", 8)];
-        sort_sessions(&mut list);
+        sort_sessions(&mut list, &Default::default());
         let pids: Vec<u32> = list.iter().map(|s| s.pid).collect();
         // Each status group newest first; the same time by name.
         assert_eq!(pids, vec![4, 9, 2, 8, 7, 3, 6, 5, 1]);
+        // Pinned first by name, whatever their status: s1 (idle) and s7 (question).
+        sort_sessions(&mut list, &["s7".to_string(), "s1".to_string()].into());
+        assert_eq!(list.iter().map(|s| s.pid).take(3).collect::<Vec<_>>(), vec![1, 7, 4]);
     }
 
     #[test]
