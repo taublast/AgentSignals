@@ -459,6 +459,17 @@ pub struct Outgoing {
     pub idempotency_key: String,
 }
 
+/// Tells the sender of a message that it could not be handed over: a message from Agent Signals in
+/// the sender's own mailbox (a session, which is woken for it, or an outside agent).
+fn tell_sender(shared: &Shared, from: &str, text: String) {
+    if from.is_empty() || from == "Agent Signals" {
+        return;
+    }
+    let out = |session_id: String, to_agent: String| Outgoing { session_id, to_agent, text: text.clone(), from: "Agent Signals".into(), ..Default::default() };
+    let to = if session(shared, from).is_ok() { out(from.into(), String::new()) } else { out(String::new(), from.into()) };
+    let _ = send(shared, to);
+}
+
 /// Leaves a message in the session's mailbox and shows it on the session's row. The session reads
 /// it with `read_inbox`.
 pub fn send(shared: &Shared, mut out: Outgoing) -> Result<Value> {
@@ -492,15 +503,29 @@ pub fn send(shared: &Shared, mut out: Outgoing) -> Result<Value> {
         a.check()?;
     }
     let (id, fresh) = mailbox::put(&s.session_id, &out)?;
+    let idle = matches!(s.status.as_str(), "idle" | "question");
+    let (wake_claude, wake_codex) = { let st = shared.lock().unwrap(); (st.wake_claude, st.wake_codex) };
+    // What happens next, for the sender: no silent queue.
+    let wake_state = if s.status == "closed" {
+        "not woken: the session is closed; it reads the message when reopened"
+    } else if !idle {
+        "the session is working: it gets the message when its turn ends"
+    } else if s.agent == "codex" && !wake_codex || s.agent != "codex" && !wake_claude {
+        "not woken: waking idle sessions is off in Settings; it reads the message on its next turn"
+    } else if s.agent != "codex" && !has_inbox(&s.session_id) {
+        "not woken: its inbox is not known yet; it gets the message on its next turn"
+    } else {
+        "waking it now"
+    };
     if fresh {
-        if s.agent != "codex" && shared.lock().unwrap().wake_claude { wake(&s.session_id, &out); }
+        if s.agent != "codex" && wake_claude { wake(shared, &s.session_id, &out); }
         let mut st = shared.lock().unwrap();
         let from = if out.from.is_empty() { "an agent".to_string() } else { out.from.clone() };
         let unread = mailbox::unread(&s.session_id);
         if unread > 0 {
             st.notes.insert(s.name.to_lowercase(), format!("📨 {unread} from {from}"));
             if s.agent == "codex" && s.status != "closed" && st.wake_codex {
-                PAGES.lock().unwrap().request(&s.session_id, &id);
+                PAGES.lock().unwrap().request(&s.session_id, &id, &out.from);
                 if let Some((_, tx)) = crate::STARTED.get() {
                     let _ = tx.send(crate::worker::Cmd::FilesChanged);
                 }
@@ -508,28 +533,36 @@ pub fn send(shared: &Shared, mut out: Outgoing) -> Result<Value> {
         }
         st.version += 1;
     }
-    Ok(json!({"message_id": id, "state": "queued", "session_id": s.session_id, "note": "kept in the session's mailbox; it reads it with read_inbox"}))
+    Ok(json!({"message_id": id, "state": "queued", "session_id": s.session_id, "wake": wake_state, "note": "kept in the session's mailbox; it reads it with read_inbox. If it cannot be woken, Agent Signals tells you in your inbox."}))
 }
 
 
 // One page for all unread mail. The receiver, never the CLI exit code, acknowledges messages.
+/// Codex threads with unread mail to wake: the first unread message of the batch, when the wake
+/// was last queued, and how many times.
 #[derive(Default)]
-struct Pages(std::collections::HashMap<String, (String, bool)>);
+struct Pages(std::collections::HashMap<String, (String, Option<Instant>, u8, String)>);
+
+/// A woken thread that went idle again without reading its mail is woken again after this, at
+/// most `WAKE_TRIES` times per batch (a turn the user stopped, a queue item Codex dropped).
+const REWAKE_AFTER: Duration = Duration::from_secs(90);
+const WAKE_TRIES: u8 = 3;
 
 impl Pages {
-    fn request(&mut self, id: &str, message: &str) {
-        self.0.entry(id.to_owned()).or_insert_with(|| (message.to_owned(), false));
+    fn request(&mut self, id: &str, message: &str, from: &str) {
+        self.0.entry(id.to_owned()).or_insert_with(|| (message.to_owned(), None, 0, from.to_owned()));
     }
 
     fn claim(&mut self, id: &str, status: &str) -> Option<String> {
-        let (message, claimed) = self.0.get_mut(id)?;
-        if *claimed || !matches!(status, "idle" | "question") { return None; }
-        *claimed = true;
+        let (message, queued, tries, _) = self.0.get_mut(id)?;
+        if !matches!(status, "idle" | "question") || *tries >= WAKE_TRIES || queued.is_some_and(|t| t.elapsed() < REWAKE_AFTER) { return None; }
+        *queued = Some(Instant::now());
+        *tries += 1;
         Some(message.clone())
     }
 
     fn current(&self, id: &str, message: &str) -> bool {
-        self.0.get(id).is_some_and(|(m, _)| m == message)
+        self.0.get(id).is_some_and(|(m, ..)| m == message)
     }
 }
 
@@ -540,23 +573,43 @@ pub fn dispatch_codex_pages(shared: &Shared, live: &std::collections::HashMap<u3
     if PAGES.lock().unwrap().0.is_empty() { return; }
     let enabled = shared.lock().unwrap().wake_codex;
     let mut pages = PAGES.lock().unwrap();
-    pages.0.retain(|id, _| enabled && live.values().any(|s| s.codex && &s.id == id));
+    // Read by any path (read_inbox, a hook): nothing left to wake for.
+    pages.0.retain(|id, _| enabled && live.values().any(|s| s.codex && &s.id == id) && mailbox::unread(id) > 0);
     for s in live.values().filter(|s| s.codex) {
-        let Some(batch) = pages.claim(&s.id, &s.status) else { continue };
-        let (id, name, shared) = (s.id.clone(), s.name.to_lowercase(), shared.clone());
+        let Some(batch) = pages.claim(&s.id, &s.status) else {
+            // Woken as often as allowed and still unread: the sender sees it on the row and in get_session.
+            if let Some((_, q, tries, from)) = pages.0.get(&s.id).filter(|(_, q, tries, _)| *tries >= WAKE_TRIES && q.is_some_and(|t| t.elapsed() >= REWAKE_AFTER)) && matches!(s.status.as_str(), "idle" | "question") {
+                let _ = (q, tries);
+                let (from, name, shared2) = (from.clone(), s.name.clone(), shared.clone());
+                pages.0.remove(&s.id);
+                let unread = mailbox::unread(&s.id);
+                {
+                    let mut st = shared.lock().unwrap();
+                    st.notes.insert(s.name.to_lowercase(), format!("📨 {unread} unread, not read after {WAKE_TRIES} wakes"));
+                    st.version += 1;
+                }
+                std::thread::spawn(move || tell_sender(&shared2, &from, format!("{name} was woken {WAKE_TRIES} times but did not read your message; it is still in its mailbox.")));
+            }
+            continue;
+        };
+        let (id, name, shared) = (s.id.clone(), s.name.clone(), shared.clone());
+        let from = pages.0.get(&s.id).map(|p| p.3.clone()).unwrap_or_default();
         std::thread::spawn(move || {
-            let result = crate::codex::queue_inbox(&id, || {
+            let result = crate::codex::queue_inbox(&id, &from, || {
                 let enabled = shared.lock().unwrap().wake_codex;
                 enabled && PAGES.lock().unwrap().current(&id, &batch) && mailbox::unread(&id) > 0
             });
             if let Err(e) = result {
-                let mut st = shared.lock().unwrap();
-                let mut pages = PAGES.lock().unwrap();
-                if pages.current(&id, &batch) {
-                    pages.0.remove(&id);
-                    st.notes.insert(name, format!("📨 Codex wake failed — {e}"));
+                let from = {
+                    let mut st = shared.lock().unwrap();
+                    let mut pages = PAGES.lock().unwrap();
+                    if !pages.current(&id, &batch) { return; }
+                    let from = pages.0.remove(&id).map(|p| p.3).unwrap_or_default();
+                    st.notes.insert(name.to_lowercase(), format!("📨 Codex wake failed — {e}"));
                     st.version += 1;
-                }
+                    from
+                };
+                tell_sender(&shared, &from, format!("Could not wake {name}: {e}. Your message is in its mailbox for its next turn."));
             }
         });
     }
@@ -567,16 +620,24 @@ mod page_tests {
     #[test]
     fn defer_and_coalesce_until_read() {
         let mut pending = super::Pages::default();
-        pending.request("a", "1");
+        pending.request("a", "1", "x");
         for state in ["busy", "waiting", "closed"] {
             assert!(pending.claim("a", state).is_none());
         }
-        for _ in 0..10000 { pending.request("a", "2"); }
+        for _ in 0..10000 { pending.request("a", "2", "x"); }
         assert_eq!(pending.claim("a", "idle").as_deref(), Some("1"));
-        pending.request("a", "3");
-        assert!(pending.claim("a", "idle").is_none());
+        pending.request("a", "3", "x");
+        assert!(pending.claim("a", "idle").is_none(), "not again right away");
+        // Still unread long after: woken again, up to WAKE_TRIES times.
+        let backdate = |p: &mut super::Pages| p.0.get_mut("a").unwrap().1 = std::time::Instant::now().checked_sub(super::REWAKE_AFTER);
+        backdate(&mut pending);
+        assert_eq!(pending.claim("a", "idle").as_deref(), Some("1"));
+        backdate(&mut pending);
+        assert_eq!(pending.claim("a", "idle").as_deref(), Some("1"));
+        backdate(&mut pending);
+        assert!(pending.claim("a", "idle").is_none(), "three tries per batch");
         pending.0.remove("a");
-        pending.request("a", "4");
+        pending.request("a", "4", "x");
         assert!(!pending.current("a", "1"));
         assert_eq!(pending.claim("a", "question").as_deref(), Some("4"));
     }
@@ -614,7 +675,7 @@ pub fn learn_inboxes(sessions: &[crate::state::Session], tried: &mut std::collec
 /// The line Claude Code's inbox takes to wake a session (a user turn), after the auth line: who
 /// wrote and where to read it. The message itself stays unread in the mailbox for read_inbox.
 pub(crate) fn inbox_lines(token: &str, from: &str, session_id: &str) -> String {
-    let body = format!("New Agent Signals message from {from}. read_inbox session_id {session_id}");
+    let body = format!("New Agent Signals message from {from}. Read it with read_inbox (session_id {session_id}). If it gives you work, do it now and report with send_message when done or blocked.");
     format!(
         "{}\n{}\n",
         json!({"type": "auth", "token": token}),
@@ -630,7 +691,11 @@ static WOKEN: std::sync::Mutex<Option<std::collections::HashMap<String, Instant>
 /// the session is idle; the session reads the message with read_inbox (or a hook hands it over).
 /// Without a known inbox it stays for the hooks and read_inbox. Off the caller's thread: the pipe
 /// may take a moment.
-fn wake(session_id: &str, out: &Outgoing) {
+fn has_inbox(session_id: &str) -> bool {
+    INBOXES.lock().unwrap().as_ref().is_some_and(|m| m.contains_key(session_id))
+}
+
+fn wake(shared: &Shared, session_id: &str, out: &Outgoing) {
     let Some((_, socket, token)) = INBOXES.lock().unwrap().as_ref().and_then(|m| m.get(session_id).cloned()) else { return };
     {
         let mut woken = WOKEN.lock().unwrap();
@@ -641,9 +706,11 @@ fn wake(session_id: &str, out: &Outgoing) {
         map.insert(session_id.to_string(), Instant::now());
     }
     let lines = inbox_lines(&token, if out.from.is_empty() { "an agent" } else { &out.from }, session_id);
-    let session_id = session_id.to_string();
+    let (session_id, from, shared) = (session_id.to_string(), out.from.clone(), shared.clone());
     std::thread::spawn(move || {
-        if crate::platform::post_to_inbox(&socket, &lines).is_err() {
+        if let Err(e) = crate::platform::post_to_inbox(&socket, &lines) {
+            let name = session(&shared, &session_id).map(|s| s.name).unwrap_or_else(|_| session_id.clone());
+            tell_sender(&shared, &from, format!("Could not wake {name}: {e}. Your message is in its mailbox for its next turn."));
             // The session ended or restarted: its next hook registers the new inbox.
             if let Some(m) = INBOXES.lock().unwrap().as_mut() {
                 m.remove(&session_id);
@@ -1010,7 +1077,7 @@ mod inbox_tests {
         assert_eq!(lines[0], serde_json::json!({"type": "auth", "token": "tok"}));
         assert_eq!(lines[1]["type"], "user");
         let body = lines[1]["message"]["content"].as_str().unwrap();
-        assert_eq!(body, "New Agent Signals message from grok. read_inbox session_id s1");
+        assert!(body.starts_with("New Agent Signals message from grok. Read it with read_inbox (session_id s1)."));
         assert!(text.ends_with('\n'));
     }
 }
