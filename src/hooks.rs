@@ -1,7 +1,7 @@
-//! Claude Code hooks that hand a session the messages other agents left it, so a message reaches
+//! Claude Code and Codex hooks that hand a session the messages other agents left it, so a message reaches
 //! a session that does not watch its inbox: at the end of its turn (Stop: the session goes on and
 //! handles them), on the user's next prompt and when the session starts or resumes. Installed in
-//! the user's Claude Code settings only when the Settings switch is on; off removes them.
+//! each client's settings only when the Settings switch is on; off removes them.
 
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -11,7 +11,10 @@ const EVENTS: [(&str, &str); 3] = [("Stop", "stop"), ("UserPromptSubmit", "promp
 
 /// Marks the hooks this app installed: a command that runs `agentsignals ... hook`.
 fn ours(command: &str) -> bool {
-    command.to_lowercase().contains("agentsignals") && command.contains(" hook ")
+    let Some((exe, kind)) = command.rsplit_once(" hook ") else { return false };
+    let name = exe.trim_matches('"').rsplit(['/', '\\']).next().unwrap_or_default();
+    (name.eq_ignore_ascii_case("agentsignals.exe") || name.eq_ignore_ascii_case("agentsignals"))
+        && EVENTS.iter().any(|(_, arg)| *arg == kind)
 }
 
 fn settings_path() -> PathBuf {
@@ -20,22 +23,63 @@ fn settings_path() -> PathBuf {
 
 /// Whether the hooks are in the user's Claude Code settings.
 pub fn installed() -> bool {
-    let Ok(text) = std::fs::read_to_string(settings_path()) else { return false };
-    let Ok(v) = serde_json::from_str::<Value>(&text) else { return false };
-    EVENTS.iter().all(|(event, _)| v["hooks"][event].as_array().is_some_and(|groups| groups.iter().any(|g| g["hooks"].as_array().is_some_and(|h| h.iter().any(|h| h["command"].as_str().is_some_and(ours))))))
+    installed_at(&settings_path())
 }
 
-/// Adds (`on`) or removes the hooks; the user's other settings and hooks stay as they are.
+pub fn codex_installed() -> bool {
+    installed_at(&crate::codex::home().join("hooks.json"))
+}
+
+fn installed_at(path: &std::path::Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(path) else { return false };
+    let Ok(v) = serde_json::from_str::<Value>(&text) else { return false };
+    EVENTS.iter().all(|(event, arg)| v["hooks"][event].as_array().is_some_and(|groups| groups.iter().any(|g| {
+        g["hooks"].as_array().is_some_and(|h| h.iter().any(|h| h["command"].as_str().is_some_and(|cmd| ours(cmd) && cmd.ends_with(arg))))
+    })))
+}
+
 pub fn set(on: bool) -> Result<(), String> {
-    let path = settings_path();
-    let text = std::fs::read_to_string(&path).unwrap_or_default();
-    let mut v: Value = if text.trim().is_empty() { json!({}) } else { serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))? };
+    configure(&settings_path(), on)
+}
+
+/// Codex independently reviews hook definitions. Never write its trust settings.
+pub fn set_codex(on: bool) -> Result<(), String> {
+    configure(&crate::codex::home().join("hooks.json"), on)
+}
+
+fn configure(path: &std::path::Path, on: bool) -> Result<(), String> {
     let exe = crate::platform::command_exe().ok_or("the app's command is not installed")?;
-    edit(&mut v, &exe.to_string_lossy(), on);
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    update(path, &exe.to_string_lossy(), on).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn update(path: &std::path::Path, exe: &str, on: bool) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind, Write};
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == ErrorKind::NotFound && !on => return Ok(()),
+        Err(e) if e.kind() == ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e),
+    };
+    let mut v: Value = if text.trim().is_empty() { json!({}) } else { serde_json::from_str(&text)? };
+    if !v.is_object() || v.get("hooks").is_some_and(|h| !h.is_object()) ||
+        EVENTS.iter().any(|(event, _)| v["hooks"].get(event).is_some_and(|g| !g.is_array())) {
+        return Err(Error::new(ErrorKind::InvalidData, "unrecognized hook settings"));
     }
-    std::fs::write(&path, serde_json::to_string_pretty(&v).unwrap() + "\n").map_err(|e| format!("{}: {e}", path.display()))
+    let before = v.clone();
+    edit(&mut v, exe, on);
+    if v == before { return Ok(()) }
+    if let Some(dir) = path.parent() { std::fs::create_dir_all(dir)?; }
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+    let mut file = std::fs::File::create_new(&tmp)?;
+    let result = (|| {
+        if let Ok(meta) = std::fs::metadata(path) { file.set_permissions(meta.permissions())?; }
+        writeln!(file, "{}", serde_json::to_string_pretty(&v)?)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp, path)
+    })();
+    if result.is_err() { let _ = std::fs::remove_file(tmp); }
+    result
 }
 
 fn edit(v: &mut Value, exe: &str, on: bool) {
@@ -84,7 +128,7 @@ pub fn output(kind: &str, messages: &[Value]) -> Option<Value> {
             text.push_str(&format!("\n({n} attachment(s): get_attachment with message_id {})", m["message_id"].as_str().unwrap_or("")));
         }
     }
-    text.push_str("\n\nReply with the Agent Signals send_message tool (to_agent: the sender) when an answer is expected.");
+    text.push_str("\n\nReply with the Agent Signals send_message tool (session_id for a session, to_agent for an outside agent) when an answer is expected.");
     Some(match kind {
         "stop" => json!({"decision": "block", "reason": text}),
         "prompt" => json!({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": text}}),
@@ -109,6 +153,34 @@ mod tests {
         edit(&mut empty, "a/agentsignals", true);
         edit(&mut empty, "a/agentsignals", false);
         assert_eq!(empty, json!({}));
+    }
+
+    #[test]
+    fn codex_file_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("signals-hooks-{}", std::process::id()));
+        let path = dir.join("hooks.json");
+        let exe = "C:/Program Files/Agent Signals/agentsignals.exe";
+        update(&path, exe, false).unwrap();
+        assert!(!path.exists());
+        std::fs::create_dir_all(&dir).unwrap();
+        let initial = json!({"description":"keep", "hooks":{"Stop":[{"hooks":[{"type":"command","command":"myagentsignals hook stop"}]}]}});
+        std::fs::write(&path, initial.to_string()).unwrap();
+        update(&path, exe, true).unwrap();
+        update(&path, exe, true).unwrap();
+        assert!(installed_at(&path));
+        let read = || std::fs::read_to_string(&path).unwrap();
+        let parsed: Value = serde_json::from_str(&read()).unwrap();
+        assert_eq!(parsed["hooks"]["Stop"].as_array().unwrap().len(), 2);
+        update(&path, exe, false).unwrap();
+        assert!(!installed_at(&path));
+        assert_eq!(serde_json::from_str::<Value>(&read()).unwrap(), initial);
+        for bad in ["{", "[]", r#"{"hooks":{"Stop":{}}}"#] {
+            std::fs::write(&path, bad).unwrap();
+            assert!(update(&path, exe, true).is_err());
+            assert_eq!(read(), bad);
+        }
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]
