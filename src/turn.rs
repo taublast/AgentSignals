@@ -114,6 +114,30 @@ fn last_turn(tail: &str) -> Turn {
     Turn::Going
 }
 
+/// How a Codex thread's last turn ended: `Some(true)` stopped (turn_aborted), `Some(false)`
+/// completed, `None` running or unknown.
+pub fn codex_last_turn_stopped(id: &str) -> Option<bool> {
+    let path = crate::codex::rollout(id)?;
+    let len = std::fs::metadata(&path).ok()?.len();
+    let tail = read_tail(&path, len)?;
+    codex_stopped(&tail)
+}
+
+fn codex_stopped(tail: &str) -> Option<bool> {
+    for line in tail.lines().rev() {
+        if line.contains(r#""type":"turn_aborted""#) {
+            return Some(true);
+        }
+        if line.contains(r#""type":"task_complete""#) {
+            return Some(false);
+        }
+        if line.contains(r#""type":"task_started""#) {
+            return None;
+        }
+    }
+    None
+}
+
 /// The last turn in a Codex rollout: over at its last `task_complete` (with the final answer in
 /// `last_agent_message`), going when a `task_started` comes after it.
 fn last_codex_turn(tail: &str) -> Turn {
@@ -280,5 +304,13 @@ mod tests {
         let plain = format!("{started}\n{}", done("Done, all tests pass."));
         assert!(matches!(last_codex_turn(&plain), Turn::Over { question: None, .. }));
         assert_eq!(last_codex_turn(&format!("{plain}\n{started}")), Turn::Going);
+    }
+
+    #[test]
+    fn codex_stopped_turns() {
+        let ev = |t: &str| format!(r#"{{"type":"event_msg","payload":{{"type":"{t}"}}}}"#);
+        assert_eq!(codex_stopped(&format!("{}\n{}", ev("task_started"), ev("turn_aborted"))), Some(true));
+        assert_eq!(codex_stopped(&format!("{}\n{}", ev("task_started"), ev("task_complete"))), Some(false));
+        assert_eq!(codex_stopped(&format!("{}\n{}", ev("turn_aborted"), ev("task_started"))), None);
     }
 }

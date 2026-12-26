@@ -512,6 +512,8 @@ pub fn send(shared: &Shared, mut out: Outgoing) -> Result<Value> {
         "the session is working: it gets the message when its turn ends"
     } else if s.agent == "codex" && !wake_codex || s.agent != "codex" && !wake_claude {
         "not woken: waking idle sessions is off in Settings; it reads the message on its next turn"
+    } else if s.agent == "codex" && crate::turn::codex_last_turn_stopped(&s.session_id) == Some(true) {
+        "held: the user stopped this chat's last turn, so Codex paused its queue; it runs when the user presses Resume in that chat or writes to it"
     } else if s.agent != "codex" && !has_inbox(&s.session_id) {
         "not woken: its inbox is not known yet; it gets the message on its next turn"
     } else {
@@ -568,14 +570,58 @@ impl Pages {
 
 static PAGES: std::sync::LazyLock<std::sync::Mutex<Pages>> = std::sync::LazyLock::new(Default::default);
 
+/// Codex threads woken for a sender's message, until their turn ends: a turn the user stopped is
+/// told to the sender (the work it asked for is not done), a completed one is not.
+static WOKEN_FOR: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, (String, Instant, bool)>>> = std::sync::LazyLock::new(Default::default);
+
 /// Only called by worker after refreshing session states. Busy threads get their page at turn end.
 pub fn dispatch_codex_pages(shared: &Shared, live: &std::collections::HashMap<u32, crate::state::Session>) {
+    // A woken turn that ended: stopped by the user = the sender is told.
+    let ended: Vec<(String, String, String)> = {
+        let mut woken = WOKEN_FOR.lock().unwrap();
+        let mut out = Vec::new();
+        woken.retain(|id, (from, at, started)| {
+            let Some(s) = live.values().find(|s| s.codex && &s.id == id) else { return false };
+            // Only the turn the wake started counts: seen running first, then ended.
+            if !matches!(s.status.as_str(), "idle" | "question") {
+                *started = true;
+                return true;
+            }
+            if !*started { return at.elapsed() < Duration::from_secs(600); }
+            match crate::turn::codex_last_turn_stopped(id) {
+                Some(true) => { out.push((id.clone(), from.clone(), s.name.clone())); false }
+                Some(false) => false,
+                None => at.elapsed() < Duration::from_secs(600),
+            }
+        });
+        out
+    };
+    for (_, from, name) in ended {
+        let shared = shared.clone();
+        std::thread::spawn(move || tell_sender(&shared, &from, format!("{name}'s turn for your message was stopped (by the user) before it finished. The work may be undone; send again if it is still needed.")));
+    }
     if PAGES.lock().unwrap().0.is_empty() { return; }
     let enabled = shared.lock().unwrap().wake_codex;
     let mut pages = PAGES.lock().unwrap();
     // Read by any path (read_inbox, a hook): nothing left to wake for.
     pages.0.retain(|id, _| enabled && live.values().any(|s| s.codex && &s.id == id) && mailbox::unread(id) > 0);
     for s in live.values().filter(|s| s.codex) {
+        // After the user stopped a turn, Codex holds the chat's queue until they press Resume: one
+        // wake is queued (it runs then), no more, and the sender is told it waits for the user.
+        let paused = matches!(s.status.as_str(), "idle" | "question") && crate::turn::codex_last_turn_stopped(&s.id) == Some(true);
+        if paused && pages.0.get(&s.id).is_some_and(|(_, q, ..)| q.is_some()) {
+            if let Some(entry) = pages.0.get_mut(&s.id).filter(|e| e.2 < WAKE_TRIES) {
+                entry.2 = WAKE_TRIES;
+                let (from, name, shared2) = (entry.3.clone(), s.name.clone(), shared.clone());
+                {
+                    let mut st = shared.lock().unwrap();
+                    st.notes.insert(s.name.to_lowercase(), "📨 waits for Resume in Codex (the last turn was stopped)".into());
+                    st.version += 1;
+                }
+                std::thread::spawn(move || tell_sender(&shared2, &from, format!("{name}: Codex paused this chat's queue because the user stopped its last turn. Your message runs when the user presses Resume in that chat or writes to it.")));
+            }
+            continue;
+        }
         let Some(batch) = pages.claim(&s.id, &s.status) else {
             // Woken as often as allowed and still unread: the sender sees it on the row and in get_session.
             if let Some((_, q, tries, from)) = pages.0.get(&s.id).filter(|(_, q, tries, _)| *tries >= WAKE_TRIES && q.is_some_and(|t| t.elapsed() >= REWAKE_AFTER)) && matches!(s.status.as_str(), "idle" | "question") {
@@ -599,6 +645,9 @@ pub fn dispatch_codex_pages(shared: &Shared, live: &std::collections::HashMap<u3
                 let enabled = shared.lock().unwrap().wake_codex;
                 enabled && PAGES.lock().unwrap().current(&id, &batch) && mailbox::unread(&id) > 0
             });
+            if result.is_ok() && !from.is_empty() {
+                WOKEN_FOR.lock().unwrap().insert(id.clone(), (from.clone(), Instant::now(), false));
+            }
             if let Err(e) = result {
                 let from = {
                     let mut st = shared.lock().unwrap();
