@@ -1287,7 +1287,7 @@ pub fn process_env(_pid: u32, _names: &[&str]) -> Option<Vec<Option<String>>> {
     None
 }
 
-/// Brings the Codex desktop app to the front. False when it is not installed.
-pub fn focus_codex_app() -> Result<bool> {
-    Ok(Command::new("open").args(["-a", "Codex"]).status().map_err(|e| e.to_string())?.success())
+/// Brings the Claude (`claude`) or Codex desktop app to the front. False when it is not installed.
+pub fn focus_app(claude: bool) -> Result<bool> {
+    Ok(Command::new("open").args(["-a", if claude { "Claude" } else { "Codex" }]).status().map_err(|e| e.to_string())?.success())
 }

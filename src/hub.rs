@@ -138,6 +138,8 @@ pub fn sessions(shared: &Shared) -> Vec<SessionInfo> {
             since_ms: s.since_ms,
             place: if s.vscode {
                 "vscode"
+            } else if s.claude_app {
+                "claude-app"
             } else if s.desktop() {
                 "codex-app"
             } else if s.background {

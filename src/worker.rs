@@ -447,11 +447,11 @@ fn command(signals: &Signals, shared: &Shared, memory: &mut Memory, tx: &Sender<
                     st.version += 1;
                 }
             }
-            let desktop = shared.lock().unwrap().sessions.iter().any(|s| s.desktop() && s.name.eq_ignore_ascii_case(&name));
-            if desktop {
-                let fired = match platform::focus_codex_app() {
+            let desktop = shared.lock().unwrap().sessions.iter().find(|s| s.desktop() && s.name.eq_ignore_ascii_case(&name)).map(|s| s.claude_app);
+            if let Some(claude) = desktop {
+                let fired = match platform::focus_app(claude) {
                     Ok(true) => "done".to_string(),
-                    Ok(false) => "the Codex app is not open".to_string(),
+                    Ok(false) => if claude { "the Claude app is not open" } else { "the Codex app is not open" }.to_string(),
                     Err(e) => e,
                 };
                 shared.lock().unwrap().log(Event { id: String::new(), at_ms: state::now_ms(), pid: 0, session: name, kind: "focus".into(), busy_ms: 0, fired });
@@ -732,8 +732,9 @@ fn parse(v: &Value) -> Option<Session> {
     // own service with no window) and a one-shot `-p` run (entrypoint `sdk-cli`) are not.
     let kind_ok = matches!(text("kind").as_str(), "interactive" | "");
     let vscode = text("entrypoint") == "claude-vscode";
+    let app = text("entrypoint") == "claude-desktop";
     let terminal = kind_ok && matches!(text("entrypoint").as_str(), "cli" | "");
-    if !terminal && !(kind_ok && vscode) {
+    if !terminal && !(kind_ok && (vscode || app)) {
         return None;
     }
     Some(session_of(v, pid, false))
@@ -773,7 +774,7 @@ fn session_of(v: &Value, pid: u32, background: bool) -> Session {
         interactive: matches!(text("kind").as_str(), "interactive" | "") && matches!(text("entrypoint").as_str(), "cli" | ""),
         vscode: text("entrypoint") == "claude-vscode",
         background,
-        codex: false,
+        codex: false, claude_app: text("entrypoint") == "claude-desktop",
         conversation: String::new(),
         title,
         remote: text("bridgeSessionId"),
@@ -838,6 +839,8 @@ mod tests {
         assert!(session(r#"{"pid":4,"sessionId":"d","kind":"bg","entrypoint":"cli","name":"d","spare":true}"#).is_none());
         assert!(session(r#"{"pid":3,"sessionId":"c","kind":"interactive","entrypoint":"sdk-cli"}"#).is_none());
         // VS Code's Claude Code panel: listed, no terminal tab, never reopened in a terminal.
+        let desk = session(r#"{"pid":6,"sessionId":"f","kind":"interactive","entrypoint":"claude-desktop","name":"123"}"#).unwrap();
+        assert!(desk.claude_app && desk.desktop() && !desk.interactive && !desk.vscode && !desk.codex);
         let vs = session(r#"{"pid":5,"sessionId":"e","kind":"interactive","entrypoint":"claude-vscode","name":"e"}"#).unwrap();
         assert!(vs.vscode && !vs.interactive && !s.vscode);
         // An older file: no kind, entrypoint, name or status.

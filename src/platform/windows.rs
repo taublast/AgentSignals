@@ -889,13 +889,13 @@ mod env_tests {
     }
 }
 
-/// Brings the Codex desktop app's window to the front (a process from its "OpenAI.Codex" package
-/// with a visible, titled window). False when it is not open.
-pub fn focus_codex_app() -> Result<bool> {
+/// Brings the Claude (`claude`) or Codex desktop app's window to the front: a visible, titled
+/// window of a process from its Store package ("Claude_" or "OpenAI.Codex_"). False when it is not open.
+pub fn focus_app(claude: bool) -> Result<bool> {
     use windows::Win32::System::Threading::{PROCESS_NAME_WIN32, QueryFullProcessImageNameW};
-    let mut found: Option<HWND> = None;
+    let mut found: (&str, Option<HWND>) = (if claude { "\\WindowsApps\\Claude_" } else { "\\OpenAI.Codex_" }, None);
     unsafe extern "system" fn each(hwnd: HWND, lparam: LPARAM) -> BOOL {
-        let found = unsafe { &mut *(lparam.0 as *mut Option<HWND>) };
+        let (marker, found) = unsafe { &mut *(lparam.0 as *mut (&str, Option<HWND>)) };
         let mut title = [0u16; 8];
         if !unsafe { IsWindowVisible(hwnd) }.as_bool() || unsafe { GetWindowTextW(hwnd, &mut title) } == 0 {
             return true.into();
@@ -907,7 +907,7 @@ pub fn focus_codex_app() -> Result<bool> {
         let mut len = buf.len() as u32;
         let ok = unsafe { QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, windows::core::PWSTR(buf.as_mut_ptr()), &mut len) }.is_ok();
         let _ = unsafe { CloseHandle(handle) };
-        if ok && String::from_utf16_lossy(&buf[..len as usize]).contains("\\OpenAI.Codex_") {
+        if ok && String::from_utf16_lossy(&buf[..len as usize]).contains(*marker) {
             *found = Some(hwnd);
             return false.into();
         }
@@ -916,5 +916,5 @@ pub fn focus_codex_app() -> Result<bool> {
     unsafe {
         let _ = EnumWindows(Some(each), LPARAM(&mut found as *mut _ as isize));
     }
-    Ok(found.map(raise).is_some())
+    Ok(found.1.map(raise).is_some())
 }

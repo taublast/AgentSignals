@@ -324,7 +324,7 @@ fn tools() -> Value {
     let ro = json!({"readOnlyHint": true});
     json!([
         {"name": "list_sessions", "title": "List sessions", "annotations": ro,
-         "description": "Claude Code and Codex sessions on this computer: session_id, name, agent (claude|codex), status (busy|background|idle|waiting|question|closed), waiting_for (or the question asked), cwd, title, note, since_ms, place (terminal|codex-app|vscode|background|closed), pid (synthetic for Codex), connected (for Codex, observed MCP call through live bridge), transcript path, unread mailbox count.",
+         "description": "Claude Code and Codex sessions on this computer: session_id, name, agent (claude|codex), status (busy|background|idle|waiting|question|closed), waiting_for (or the question asked), cwd, title, note, since_ms, place (terminal|claude-app|codex-app|vscode|background|closed), pid (synthetic for Codex), connected (for Codex, observed MCP call through live bridge), transcript path, unread mailbox count.",
          "inputSchema": {"type": "object", "properties": {"include_closed": {"type": "boolean", "description": "also sessions that are closed but remembered"}}}},
         {"name": "list_agents", "description": "Outside agents (Grok and others, not Claude Code or Codex sessions) that have a mailbox here: their names, to use as to_agent in send_message.", "inputSchema": {"type": "object", "properties": {}}},
         {"name": "get_session", "title": "Get session", "annotations": ro, "description": "One session's details.",

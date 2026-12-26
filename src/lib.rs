@@ -1955,6 +1955,8 @@ fn session_row(pid: u32, name: String) -> Build<SkiaShape> {
             };
             let place = if s.vscode {
                 format!(", {}", tr("in VS Code"))
+            } else if s.claude_app {
+                format!(", {}", tr("in the Claude app"))
             } else if s.desktop() {
                 format!(", {}", tr("in the Codex app"))
             } else if s.background {
@@ -2682,10 +2684,10 @@ mod menu_keys {
     fn menus_work_from_the_keyboard() {
         let mut host = host(Vec::new());
         open(&mut host);
-        assert_eq!(focused(&host), "Copy name", "the menu opens on its first item");
+        assert_eq!(focused(&host), "Pin to top", "the menu opens on its first item");
+        assert_eq!(key(&mut host, "ArrowDown"), "Copy name");
         assert_eq!(key(&mut host, "ArrowDown"), "Answers");
-        assert_eq!(key(&mut host, "ArrowDown"), "Announce when finished");
-        assert_eq!(key(&mut host, "ArrowUp"), "Answers");
+        assert_eq!(key(&mut host, "ArrowUp"), "Copy name");
 
         open_palette(&mut host.ui.state, &mut host.ui.tree.cx());
         host.ui.state_changed();
@@ -2707,6 +2709,6 @@ mod menu_keys {
         let say: Rule = serde_json::from_str(r#"{"session":"api","on":"finished","say":"{name} finished"}"#).unwrap();
         let mut host = self::host(vec![say]);
         open(&mut host);
-        assert_eq!(focused(&host), "Copy name");
+        assert_eq!(focused(&host), "Pin to top");
     }
 }

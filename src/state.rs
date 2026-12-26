@@ -17,7 +17,7 @@ impl Session {
     /// A thread in the Codex desktop app: no terminal tab and no process of its own (its key is
     /// synthetic), so no tab or process action applies to it.
     pub fn desktop(&self) -> bool {
-        self.codex && !self.interactive && !self.vscode
+        self.claude_app || (self.codex && !self.interactive && !self.vscode)
     }
 }
 
@@ -41,6 +41,8 @@ pub struct Session {
     pub background: bool,
     /// An OpenAI Codex CLI session in a terminal tab (`id` is its thread id), not a Claude Code one.
     pub codex: bool,
+    /// A Claude Code session in the Claude desktop app (entrypoint `claude-desktop`): no terminal tab.
+    pub claude_app: bool,
     /// The conversation's own id when it moved to a background job (the job's session id): its
     /// transcript holds what the conversation does now. Empty: `id`.
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -677,7 +679,7 @@ mod tests {
     use super::*;
 
     fn s(pid: u32, status: &str, since_ms: u64) -> Session {
-        Session { pid, id: String::new(), name: format!("s{pid}"), named: true, interactive: true, vscode: false, background: false, codex: false, conversation: String::new(), title: String::new(), remote: String::new(), status: status.into(), waiting_for: String::new(), cwd: String::new(), since_ms }
+        Session { pid, id: String::new(), name: format!("s{pid}"), named: true, interactive: true, vscode: false, background: false, codex: false, claude_app: false, conversation: String::new(), title: String::new(), remote: String::new(), status: status.into(), waiting_for: String::new(), cwd: String::new(), since_ms }
     }
 
     fn map(list: &[Session]) -> HashMap<u32, Session> {

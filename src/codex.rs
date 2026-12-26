@@ -277,7 +277,7 @@ impl Codex {
             out.push(Session {
                 pid: pid_of(&id), named: name.is_some(),
                 name: name.unwrap_or_else(|| format!("Codex-{}", &id[28..])), id,
-                interactive, vscode, background: false, codex: true,
+                interactive, vscode, background: false, codex: true, claude_app: false,
                 conversation: String::new(), title: String::new(), remote: String::new(),
                 status: if runs { "busy" } else { "idle" }.into(),
                 waiting_for: String::new(), cwd, since_ms: 0,
@@ -315,7 +315,7 @@ impl Codex {
                 interactive: true,
                 vscode: false,
                 background: false,
-                codex: true,
+                codex: true, claude_app: false,
                 conversation: String::new(),
                 title: tab.title,
                 remote: String::new(),
