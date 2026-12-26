@@ -459,7 +459,12 @@ pub struct Outgoing {
 
 /// Leaves a message in the session's mailbox and shows it on the session's row. The session reads
 /// it with `read_inbox`.
-pub fn send(shared: &Shared, out: Outgoing) -> Result<Value> {
+pub fn send(shared: &Shared, mut out: Outgoing) -> Result<Value> {
+    // A sender that gave its session id is shown by its name, when that name is its own: the
+    // receiver replies to the name (session_id takes a unique name).
+    if let Ok(me) = session(shared, &out.from) && me.session_id == out.from && session(shared, &me.name).is_ok_and(|s| s.session_id == me.session_id) {
+        out.from = me.name;
+    }
     if out.text.trim().is_empty() && out.attachments.is_empty() {
         return Err(err("bad_request", "nothing to send: text or attachments"));
     }
@@ -606,11 +611,10 @@ pub fn learn_inboxes(sessions: &[crate::state::Session], tried: &mut std::collec
 
 /// The line Claude Code's inbox takes for a message (a user turn), after the auth line.
 pub(crate) fn inbox_lines(token: &str, from: &str, text: &str, attachments: usize, message_id: &str) -> String {
-    let mut body = format!("Agent Signals message from {from}:\n{text}");
+    let mut body = format!("From {from}:\n{text}");
     if attachments > 0 {
         body.push_str(&format!("\n({attachments} attachment(s): get_attachment with message_id {message_id})"));
     }
-    body.push_str("\n\nReply with the Agent Signals send_message tool (to_agent: the sender) when an answer is expected.");
     format!(
         "{}\n{}\n",
         json!({"type": "auth", "token": token}),
@@ -1002,7 +1006,7 @@ mod inbox_tests {
         assert_eq!(lines[0], serde_json::json!({"type": "auth", "token": "tok"}));
         assert_eq!(lines[1]["type"], "user");
         let body = lines[1]["message"]["content"].as_str().unwrap();
-        assert!(body.starts_with("Agent Signals message from grok:\nhi\nthere") && body.contains("message_id m1"));
+        assert!(body.starts_with("From grok:\nhi\nthere") && !body.contains("Reply with") && body.contains("message_id m1"));
         assert!(text.ends_with('\n'));
     }
 }

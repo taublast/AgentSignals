@@ -119,16 +119,18 @@ pub fn output(kind: &str, messages: &[Value]) -> Option<Value> {
     if messages.is_empty() {
         return None;
     }
-    let mut text = format!("Agent Signals: {} new message(s) for this session (now marked read):", messages.len());
+    let mut text = String::new();
     for m in messages {
         let from = m["from"].as_str().filter(|f| !f.is_empty()).unwrap_or("an agent");
         let body: String = m["text"].as_str().unwrap_or("").chars().take(8000).collect();
-        text.push_str(&format!("\n\nFrom {from}:\n{body}"));
+        if !text.is_empty() {
+            text.push_str("\n\n");
+        }
+        text.push_str(&format!("From {from}:\n{body}"));
         if let Some(n) = m["attachments"].as_array().map(Vec::len).filter(|n| *n > 0) {
             text.push_str(&format!("\n({n} attachment(s): get_attachment with message_id {})", m["message_id"].as_str().unwrap_or("")));
         }
     }
-    text.push_str("\n\nReply with the Agent Signals send_message tool (session_id for a session, to_agent for an outside agent) when an answer is expected.");
     Some(match kind {
         "stop" => json!({"decision": "block", "reason": text}),
         "prompt" => json!({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": text}}),
