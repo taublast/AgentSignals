@@ -491,7 +491,7 @@ pub fn send(shared: &Shared, mut out: Outgoing) -> Result<Value> {
     }
     let (id, fresh) = mailbox::put(&s.session_id, &out)?;
     if fresh {
-        if s.agent != "codex" { wake(&s.session_id, &id, &out); }
+        if s.agent != "codex" { wake(&s.session_id, &out); }
         let mut st = shared.lock().unwrap();
         let from = if out.from.is_empty() { "an agent".to_string() } else { out.from.clone() };
         let unread = mailbox::unread(&s.session_id);
@@ -609,12 +609,10 @@ pub fn learn_inboxes(sessions: &[crate::state::Session], tried: &mut std::collec
     }
 }
 
-/// The line Claude Code's inbox takes for a message (a user turn), after the auth line.
-pub(crate) fn inbox_lines(token: &str, from: &str, text: &str, attachments: usize, message_id: &str) -> String {
-    let mut body = format!("From {from}:\n{text}");
-    if attachments > 0 {
-        body.push_str(&format!("\n({attachments} attachment(s): get_attachment with message_id {message_id})"));
-    }
+/// The line Claude Code's inbox takes to wake a session (a user turn), after the auth line: who
+/// wrote and where to read it. The message itself stays unread in the mailbox for read_inbox.
+pub(crate) fn inbox_lines(token: &str, from: &str, session_id: &str) -> String {
+    let body = format!("New Agent Signals message from {from}. read_inbox session_id {session_id}");
     format!(
         "{}\n{}\n",
         json!({"type": "auth", "token": token}),
@@ -622,20 +620,33 @@ pub(crate) fn inbox_lines(token: &str, from: &str, text: &str, attachments: usiz
     )
 }
 
-/// Hands a new message to the session through its Claude Code inbox, which starts a turn when the
-/// session is idle; marked read once handed over. Without a known inbox it stays for the hooks
-/// and read_inbox. Off the caller's thread: the pipe may take a moment.
-fn wake(session_id: &str, message_id: &str, out: &Outgoing) {
+/// The last wake line posted to each session: one per 30 s, so a burst of messages wakes once and
+/// one read_inbox takes them all.
+static WOKEN: std::sync::Mutex<Option<std::collections::HashMap<String, Instant>>> = std::sync::Mutex::new(None);
+
+/// Wakes the session through its Claude Code inbox with one short line, which starts a turn when
+/// the session is idle; the session reads the message with read_inbox (or a hook hands it over).
+/// Without a known inbox it stays for the hooks and read_inbox. Off the caller's thread: the pipe
+/// may take a moment.
+fn wake(session_id: &str, out: &Outgoing) {
     let Some((_, socket, token)) = INBOXES.lock().unwrap().as_ref().and_then(|m| m.get(session_id).cloned()) else { return };
-    let lines = inbox_lines(&token, if out.from.is_empty() { "an agent" } else { &out.from }, &out.text, out.attachments.len(), message_id);
-    let (session_id, message_id) = (session_id.to_string(), message_id.to_string());
-    // Claimed before the post: a hook running meanwhile does not hand it over a second time.
-    mailbox::set_read(&session_id, &message_id, true);
+    {
+        let mut woken = WOKEN.lock().unwrap();
+        let map = woken.get_or_insert_default();
+        if map.get(session_id).is_some_and(|t| t.elapsed() < Duration::from_secs(30)) {
+            return;
+        }
+        map.insert(session_id.to_string(), Instant::now());
+    }
+    let lines = inbox_lines(&token, if out.from.is_empty() { "an agent" } else { &out.from }, session_id);
+    let session_id = session_id.to_string();
     std::thread::spawn(move || {
         if crate::platform::post_to_inbox(&socket, &lines).is_err() {
-            mailbox::set_read(&session_id, &message_id, false);
             // The session ended or restarted: its next hook registers the new inbox.
             if let Some(m) = INBOXES.lock().unwrap().as_mut() {
+                m.remove(&session_id);
+            }
+            if let Some(m) = WOKEN.lock().unwrap().as_mut() {
                 m.remove(&session_id);
             }
         }
@@ -901,15 +912,6 @@ pub mod mailbox {
         Ok((letter.message_id, true))
     }
 
-    pub fn set_read(session: &str, message_id: &str, read: bool) {
-        let _g = LOCK.lock().unwrap();
-        let mut list = load(session);
-        if let Some(l) = list.iter_mut().find(|l| l.message_id == message_id && l.read != read) {
-            l.read = read;
-            let _ = save(session, &list);
-        }
-    }
-
     pub fn unread(session: &str) -> usize {
         let _g = LOCK.lock().unwrap();
         load(session).iter().filter(|l| !l.read).count()
@@ -1001,12 +1003,12 @@ mod tests {
 mod inbox_tests {
     #[test]
     fn inbox_lines_are_auth_then_user_turn() {
-        let text = super::inbox_lines("tok", "grok", "hi\nthere", 1, "m1");
+        let text = super::inbox_lines("tok", "grok", "s1");
         let lines: Vec<serde_json::Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
         assert_eq!(lines[0], serde_json::json!({"type": "auth", "token": "tok"}));
         assert_eq!(lines[1]["type"], "user");
         let body = lines[1]["message"]["content"].as_str().unwrap();
-        assert!(body.starts_with("From grok:\nhi\nthere") && !body.contains("Reply with") && body.contains("message_id m1"));
+        assert_eq!(body, "New Agent Signals message from grok. read_inbox session_id s1");
         assert!(text.ends_with('\n'));
     }
 }
