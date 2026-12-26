@@ -1677,7 +1677,12 @@ fn menu_panel() -> Build<SkiaShape> {
                     me.set_is_visible(app.menu.as_ref().is_some_and(|m| m.closed.is_none() && !m.confirm && !m.modes));
                     menu_name(me, app);
                 }).children((
-                    // A background job: the menu's main action, so it comes first.
+                    // First: pinning is the menu's most used action. One slot: the menu's children are a tuple of at most 12.
+                    SkiaStack::new().children((
+                        menu_item("📌", tr("Pin to top"), |app, _cx| toggle_session_pin(app)).observe(|me, app: &App| me.set_is_visible(!menu_pinned(app))),
+                        menu_item("📌", tr("Unpin"), |app, _cx| toggle_session_pin(app)).observe(|me, app: &App| me.set_is_visible(menu_pinned(app))),
+                    )),
+                    // A background job: its main action, right after pinning.
                     menu_item("🖥", tr("Open in terminal"), |app, _cx| {
                         if let Some(m) = app.menu.take() {
                             let _ = app.tx.send(Cmd::Focus(m.name));
@@ -1694,11 +1699,6 @@ fn menu_panel() -> Build<SkiaShape> {
                     signal_item(Signal::Sound),
                     signal_item(Signal::Toast),
                     signal_item(Signal::Flash),
-                    // One slot: the menu's children are a tuple of at most 12.
-                    SkiaStack::new().children((
-                        menu_item("📌", tr("Pin to top"), |app, _cx| toggle_session_pin(app)).observe(|me, app: &App| me.set_is_visible(!menu_pinned(app))),
-                        menu_item("📌", tr("Unpin"), |app, _cx| toggle_session_pin(app)).observe(|me, app: &App| me.set_is_visible(menu_pinned(app))),
-                    )),
                     menu_item("🎨", tr("Tint"), open_palette),
                     // A terminal tab only: the session restarts there in the new mode.
                     menu_item("🔐", tr("Permission mode"), show_modes).observe(|me, app: &App| {
