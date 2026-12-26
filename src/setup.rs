@@ -153,6 +153,15 @@ fn register(
     Ok(())
 }
 
+/// Agent Signals is already in the settings of Claude Code (~/.claude.json, user scope) or Codex
+/// (~/.codex/config.toml): the Connect banner is not needed. A quick file read, no CLI run.
+pub fn already_connected() -> bool {
+    let home = crate::platform::home_dir();
+    let claude = std::fs::read(home.join(".claude.json")).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).is_some_and(|v| v["mcpServers"].get("agent-signals").is_some());
+    let codex = std::fs::read_to_string(crate::codex::home().join("config.toml")).is_ok_and(|t| t.lines().any(|l| l.trim() == "[mcp_servers.agent-signals]"));
+    claude || codex
+}
+
 /// Returns true only when the Codex registration was verified.
 pub fn connect() -> (bool, String) {
     let Some(exe) = crate::platform::command_exe() else {

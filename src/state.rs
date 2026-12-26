@@ -327,7 +327,7 @@ impl State {
             start_mode: settings.start_mode,
             show_usage: settings.show_usage,
             wake_codex: settings.wake_codex.unwrap_or_else(crate::hooks::codex_installed),
-            connect_seen: settings.connect_seen,
+            connect_seen: settings.connect_seen || crate::setup::already_connected(),
             ..State::default()
         }
     }
