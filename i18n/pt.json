@@ -183,5 +183,7 @@
  "Agents": "Agentes",
  "Close": "Fechar",
  "Pin to top": "Fixar no topo",
- "in the Claude app": "na app Claude"
+ "in the Claude app": "na app Claude",
+ "Wake idle Claude sessions": "Acordar sessões do Claude inativas",
+ "When a message waits for an idle Claude Code session, it starts a turn and reads it. Claude Code shows its own notice under each such message. Off: the message waits for the session's next turn.": "Quando uma mensagem espera por uma sessão do Claude Code inativa, ela começa um turno e lê-a. O Claude Code mostra o seu próprio aviso sob cada mensagem destas. Desligado: a mensagem espera pelo próximo turno da sessão."
 }

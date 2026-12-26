@@ -493,7 +493,7 @@ pub fn send(shared: &Shared, mut out: Outgoing) -> Result<Value> {
     }
     let (id, fresh) = mailbox::put(&s.session_id, &out)?;
     if fresh {
-        if s.agent != "codex" { wake(&s.session_id, &out); }
+        if s.agent != "codex" && shared.lock().unwrap().wake_claude { wake(&s.session_id, &out); }
         let mut st = shared.lock().unwrap();
         let from = if out.from.is_empty() { "an agent".to_string() } else { out.from.clone() };
         let unread = mailbox::unread(&s.session_id);

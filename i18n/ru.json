@@ -183,5 +183,7 @@
  "Agents": "Агенты",
  "Close": "Закрыть",
  "Pin to top": "Закрепить сверху",
- "in the Claude app": "в приложении Claude"
+ "in the Claude app": "в приложении Claude",
+ "Wake idle Claude sessions": "Будить простаивающие сессии Claude",
+ "When a message waits for an idle Claude Code session, it starts a turn and reads it. Claude Code shows its own notice under each such message. Off: the message waits for the session's next turn.": "Когда сообщение ждёт простаивающую сессию Claude Code, она начинает ход и читает его. Claude Code показывает под каждым таким сообщением своё предупреждение. Выкл.: сообщение ждёт следующего хода сессии."
 }

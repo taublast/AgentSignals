@@ -183,5 +183,7 @@
  "Agents": "Agenti",
  "Close": "Zatvori",
  "Pin to top": "Zakači na vrh",
- "in the Claude app": "u Claude aplikaciji"
+ "in the Claude app": "u Claude aplikaciji",
+ "Wake idle Claude sessions": "Probudi neaktivne Claude sesije",
+ "When a message waits for an idle Claude Code session, it starts a turn and reads it. Claude Code shows its own notice under each such message. Off: the message waits for the session's next turn.": "Kada poruka čeka neaktivnu Claude Code sesiju, ona počinje potez i čita je. Claude Code ispod svake takve poruke prikazuje svoje obaveštenje. Isključeno: poruka čeka sledeći potez sesije."
 }

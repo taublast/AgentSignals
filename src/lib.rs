@@ -110,6 +110,7 @@ struct App {
     /// The same hooks in Codex's settings.
     deliver_codex_hooks: bool,
     wake_codex: bool,
+    wake_claude: bool,
     connect_seen: bool,
     connecting: bool,
     connect_note: String,
@@ -636,6 +637,7 @@ fn save_settings(app: &App) {
     st.start_mode = app.start_mode.clone();
     st.show_usage = app.show_usage;
     st.wake_codex = app.wake_codex;
+    st.wake_claude = app.wake_claude;
     st.connect_seen = app.connect_seen;
     st.settings_changed();
 }
@@ -734,6 +736,15 @@ fn settings_page(app: &mut App) -> Build<SkiaShape> {
             SkiaStack::new().spacing(10).children((
             heading(tr("Agents")),
             connect_block(),
+            setting_switch(
+                tr("Wake idle Claude sessions"),
+                tr("When a message waits for an idle Claude Code session, it starts a turn and reads it. Claude Code shows its own notice under each such message. Off: the message waits for the session's next turn."),
+                |app| app.wake_claude,
+                |app, _cx, on| {
+                    app.wake_claude = on;
+                    save_settings(app);
+                },
+            ),
             setting_switch(
                 tr("Wake idle Codex sessions"),
                 tr("When a message waits for an idle Codex session, Agent Signals queues an inbox check in Codex and the session reads it."),
@@ -2256,6 +2267,7 @@ fn sync(app: &mut App, cx: &mut Cx) {
         app.start_mode = st.start_mode.clone();
         app.show_usage = st.show_usage;
         app.wake_codex = st.wake_codex;
+        app.wake_claude = st.wake_claude;
         app.connect_seen = st.connect_seen;
         app.connecting = st.connecting;
         app.connect_note = st.connect_note.clone();
@@ -2437,6 +2449,7 @@ pub fn run() {
             deliver_hooks: hooks::installed(),
             deliver_codex_hooks: hooks::codex_installed(),
             wake_codex: false,
+            wake_claude: true,
             connect_seen: true,
             connecting: false,
             connect_note: String::new(),
@@ -2531,6 +2544,7 @@ mod menu_keys {
             deliver_hooks: hooks::installed(),
             deliver_codex_hooks: hooks::codex_installed(),
             wake_codex: false,
+            wake_claude: true,
             connect_seen: true,
             connecting: false,
             connect_note: String::new(),
