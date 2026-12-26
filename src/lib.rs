@@ -700,7 +700,7 @@ fn settings_page(app: &mut App) -> Build<SkiaShape> {
             ),
             setting_switch(
                 tr("Hand Codex sessions their messages"),
-                tr("The same hooks in Codex. Codex asks you once to trust new or changed hooks (/hooks)."),
+                tr("Queues an inbox check for idle Codex sessions. Also installs hooks for start, prompt and turn end. Review hooks in Codex (/hooks)."),
                 |app| app.deliver_codex_hooks,
                 |app, _cx, on| match hooks::set_codex(on) {
                     Ok(()) => {

@@ -173,5 +173,5 @@
  "Its turn ended, but background tasks it started still run: it is still working.": "Son tour est fini, mais des tâches en arrière-plan qu’elle a lancées tournent encore : elle travaille toujours.",
  "in the Codex app": "dans l’app Codex",
  "Hand Codex sessions their messages": "Remettre leurs messages aux sessions Codex",
- "The same hooks in Codex. Codex asks you once to trust new or changed hooks (/hooks).": "Les mêmes hooks dans Codex. Codex vous demande une fois de faire confiance aux hooks nouveaux ou modifiés (/hooks)."
+ "Queues an inbox check for idle Codex sessions. Also installs hooks for start, prompt and turn end. Review hooks in Codex (/hooks).": "Met en file une vérification de la boîte pour les sessions Codex inactives. Installe aussi les hooks de démarrage, de message et de fin de tour. Vérifiez les hooks dans Codex (/hooks)."
 }
