@@ -1,6 +1,6 @@
 ---
 name: agent-signals
-description: Use the Agent Signals desktop app to watch the Claude Code sessions on this machine and signal the user (sound, spoken text, notification, taskbar or Dock flash, focus a terminal tab). Trigger on "agent signals", "signals app", "play a sound when <agent> finishes", "say it out loud when", "notify me when", "tell me when <session> is done / needs input", "which agents are busy", "show a status for", "track the agents".
+description: Use the Agent Signals desktop app to watch Claude Code and Codex sessions on this machine and signal the user (sound, spoken text, notification, taskbar or Dock flash, focus a terminal tab). Trigger on "agent signals", "signals app", "play a sound when <agent> finishes", "say it out loud when", "notify me when", "tell me when <session> is done / needs input", "which agents are busy", "show a status for", "track the agents".
 ---
 
 # Agent Signals
@@ -8,6 +8,23 @@ description: Use the Agent Signals desktop app to watch the Claude Code sessions
 Windows and macOS app in `<app-folder>` with a local HTTP API on `http://127.0.0.1:47801`. It lists every
 live Claude Code session on this machine (it reads `~/.claude/sessions` itself) and runs signals.
 `GET /` prints the API.
+
+## Codex sessions
+
+Use `list_sessions` to find Codex threads by ID. Look for `place` values `codex-app`, `vscode` or
+`terminal`. Desktop and editor discovery requires held writer locks under `$CODEX_HOME/thread-writer-locks`.
+An old conversation in history alone does not count as open. Codex PID values are synthetic row
+identifiers. Never use them for process commands. Clicking Desktop rows brings Codex forward
+without selecting a specific thread.
+
+For Codex, `connected` means Agent Signals observed that thread make an MCP call through a
+still-running bridge. After Agent Signals restarts, this stays false until another call. Send
+messages by `session_id` even when it is false. Use `read_inbox` with your own thread ID.
+
+For automatic delivery, enable **Hand Codex sessions their messages** in Settings and review
+Agent Signals commands in Codex CLI with `/hooks`. Codex skips untrusted hooks. Trusted hooks
+check messages at session start, prompt submission and turn end. They cannot wake an idle thread.
+For active coordination, use bounded `wait_for_inbox` calls and check peer status between calls.
 
 ## Start it when it is not running
 
