@@ -170,5 +170,6 @@
  "The window title shows how much of the computer's memory and processor is in use, every 3 seconds.": "Naslov prozora na svake 3 sekunde pokazuje koliko memorije i procesora računara je u upotrebi.",
  "in background": "u pozadini",
  "working in background": "radi u pozadini",
- "Its turn ended, but background tasks it started still run: it is still working.": "Potez je završen, ali pozadinski zadaci koje je pokrenula još rade: i dalje radi."
+ "Its turn ended, but background tasks it started still run: it is still working.": "Potez je završen, ali pozadinski zadaci koje je pokrenula još rade: i dalje radi.",
+ "in the Codex app": "u Codex aplikaciji"
 }

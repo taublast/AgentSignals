@@ -13,6 +13,12 @@ impl Session {
     pub fn transcript_id(&self) -> &str {
         if self.conversation.is_empty() { &self.id } else { &self.conversation }
     }
+
+    /// A thread in the Codex desktop app: no terminal tab and no process of its own (its key is
+    /// synthetic), so no tab or process action applies to it.
+    pub fn desktop(&self) -> bool {
+        self.codex && !self.interactive && !self.vscode
+    }
 }
 
 /// One live Claude Code session, read from `~/.claude/sessions/<pid>.json`.

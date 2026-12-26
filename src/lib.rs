@@ -1598,7 +1598,7 @@ fn menu_panel() -> Build<SkiaShape> {
                         }
                     })
                     .observe(|me, app: &App| {
-                        let elsewhere = app.menu.as_ref().is_some_and(|m| app.sessions.iter().any(|s| (s.vscode || s.background) && s.name == m.name));
+                        let elsewhere = app.menu.as_ref().is_some_and(|m| app.sessions.iter().any(|s| (s.vscode || s.background || s.desktop()) && (s.name == m.name || s.pid == m.pid)));
                         me.set_is_visible(!elsewhere);
                     }),
                     menu_item("⏹", tr("Stop job"), |app, _cx| {
@@ -1828,6 +1828,8 @@ fn session_row(pid: u32, name: String) -> Build<SkiaShape> {
             };
             let place = if s.vscode {
                 format!(", {}", tr("in VS Code"))
+            } else if s.desktop() {
+                format!(", {}", tr("in the Codex app"))
             } else if s.background {
                 format!(", {}", tr("in the background"))
             } else {
@@ -1893,9 +1895,13 @@ fn session_row(pid: u32, name: String) -> Build<SkiaShape> {
                         .background_color(hex(pal().border))
                         .padding((5, 1, 5, 1))
                         .vertical_options(LayoutOptions::Center)
-                        .observe(move |me, app: &App| me.set_is_visible(app.session(pid).is_some_and(|s| s.vscode || s.background)))
+                        .observe(move |me, app: &App| me.set_is_visible(app.session(pid).is_some_and(|s| s.vscode || s.background || s.desktop())))
                         .children((label("", 10).text_color(hex(pal().text_body)).observe(move |me, app: &App| {
-                            me.set_text(if app.session(pid).is_some_and(|s| s.background) { "BG" } else { "VSC" });
+                            me.set_text(match app.session(pid) {
+                                Some(s) if s.background => "BG",
+                                Some(s) if s.desktop() => "APP",
+                                _ => "VSC",
+                            });
                         }),)),
                 )),
                 label("", 12).text_color(hex(pal().text_soft)).max_lines(2).observe(move |me, app: &App| {

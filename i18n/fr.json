@@ -170,5 +170,6 @@
  "The window title shows how much of the computer's memory and processor is in use, every 3 seconds.": "Le titre de la fenêtre indique toutes les 3 secondes la part de mémoire et de processeur utilisée.",
  "in background": "en arrière-plan",
  "working in background": "travaille en arrière-plan",
- "Its turn ended, but background tasks it started still run: it is still working.": "Son tour est fini, mais des tâches en arrière-plan qu’elle a lancées tournent encore : elle travaille toujours."
+ "Its turn ended, but background tasks it started still run: it is still working.": "Son tour est fini, mais des tâches en arrière-plan qu’elle a lancées tournent encore : elle travaille toujours.",
+ "in the Codex app": "dans l’app Codex"
 }

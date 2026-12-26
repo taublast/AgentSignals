@@ -34,7 +34,8 @@ impl Turns {
     pub fn apply(&mut self, sessions: &mut HashMap<u32, Session>) {
         let ids: Vec<&str> = sessions.values().map(|s| s.transcript_id()).collect();
         self.seen.retain(|id, _| ids.contains(&id.as_str()));
-        for s in sessions.values_mut().filter(|s| !s.id.is_empty() && !s.codex && s.status != "waiting") {
+        // Codex says itself when a turn runs; only whether an ended one asked something is read here.
+        for s in sessions.values_mut().filter(|s| !s.id.is_empty() && s.status != "waiting" && (!s.codex || s.status == "idle")) {
             let Some(Turn::Over { question, at_ms }) = self.turn(s) else { continue };
             match question {
                 Some(q) => {
@@ -54,6 +55,7 @@ impl Turns {
         let id = s.transcript_id().to_string();
         let path = match self.seen.get(&id) {
             Some((path, ..)) => path.clone(),
+            None if s.codex => crate::codex::rollout(&id)?,
             None => transcript_path(&s.cwd, &id).or_else(|| crate::restore::transcript(&id))?,
         };
         let meta = std::fs::metadata(&path).ok()?;
@@ -63,7 +65,7 @@ impl Turns {
                 return turn.clone();
             }
         }
-        let turn = read_tail(&path, len).map(|tail| last_turn(&tail));
+        let turn = read_tail(&path, len).map(|tail| if s.codex { last_codex_turn(&tail) } else { last_turn(&tail) });
         self.seen.insert(id, (path, modified, len, turn.clone()));
         turn
     }
@@ -108,6 +110,24 @@ fn last_turn(tail: &str) -> Turn {
         let text = final_text(tail, line);
         let at_ms = record.get("timestamp").and_then(Value::as_str).and_then(crate::answers::epoch_ms).unwrap_or(0);
         return Turn::Over { question: text.as_deref().and_then(question), at_ms };
+    }
+    Turn::Going
+}
+
+/// The last turn in a Codex rollout: over at its last `task_complete` (with the final answer in
+/// `last_agent_message`), going when a `task_started` comes after it.
+fn last_codex_turn(tail: &str) -> Turn {
+    for line in tail.lines().rev() {
+        if line.contains(r#""type":"task_started""#) {
+            return Turn::Going;
+        }
+        if !line.contains(r#""type":"task_complete""#) {
+            continue;
+        }
+        let Ok(record) = serde_json::from_str::<Value>(line) else { continue };
+        let text = record["payload"]["last_agent_message"].as_str();
+        let at_ms = record.get("timestamp").and_then(Value::as_str).and_then(crate::answers::epoch_ms).unwrap_or(0);
+        return Turn::Over { question: text.and_then(question), at_ms };
     }
     Turn::Going
 }
@@ -248,5 +268,17 @@ mod tests {
         turns.apply(&mut live);
         assert_eq!(live[&1].status, "idle");
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn codex_turns() {
+        let started = r#"{"timestamp":"2026-12-26T10:00:00.000Z","type":"event_msg","payload":{"type":"task_started"}}"#;
+        let done = |m: &str| format!(r#"{{"timestamp":"2026-12-26T10:01:00.000Z","type":"event_msg","payload":{{"type":"task_complete","last_agent_message":"{m}"}}}}"#);
+        assert_eq!(last_codex_turn(started), Turn::Going);
+        let asks = format!("{started}\n{}", done("Done. Should I push it?"));
+        assert!(matches!(last_codex_turn(&asks), Turn::Over { question: Some(_), .. }));
+        let plain = format!("{started}\n{}", done("Done, all tests pass."));
+        assert!(matches!(last_codex_turn(&plain), Turn::Over { question: None, .. }));
+        assert_eq!(last_codex_turn(&format!("{plain}\n{started}")), Turn::Going);
     }
 }
