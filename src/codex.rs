@@ -223,7 +223,9 @@ pub struct Codex {
     /// The folder of each rollout looked at for an unnamed thread.
     folders: HashMap<PathBuf, String>,
     writers: Vec<String>,
-    editors: HashMap<String, bool>,
+    /// Thread id to where it runs, from its rollout's `originator`: (in a terminal, in VS Code);
+    /// neither = the Codex app.
+    editors: HashMap<String, (bool, bool)>,
     /// The newest rollout and the index's length at the last `news()`.
     seen: (Option<PathBuf>, u64),
 }
@@ -257,18 +259,25 @@ impl Codex {
                 if meta["id"] != *id || meta["source"] != "vscode" || meta["thread_source"].as_str().is_some_and(|s| !matches!(s, "user" | "agent_created_thread")) {
                     continue;
                 }
-                self.editors.insert(id.clone(), meta["originator"] != "Codex Desktop");
+                // All of them say source "vscode"; the originator tells the Codex app, the terminal
+                // (codex-tui) and the editor apart.
+                let place = match meta["originator"].as_str() {
+                    Some("Codex Desktop") => (false, false),
+                    Some("codex-tui") => (true, false),
+                    _ => (false, true),
+                };
+                self.editors.insert(id.clone(), place);
             }
         }
         self.editors.retain(|id, _| self.writers.contains(id));
         for id in self.writers.clone() {
-            let Some(&vscode) = self.editors.get(&id) else { continue };
+            let Some(&(interactive, vscode)) = self.editors.get(&id) else { continue };
             let (runs, cwd) = self.thread(&id);
             let name = self.names.iter().find(|(i, _)| i == &id).map(|(_, n)| n.clone()).filter(|n| !n.is_empty());
             out.push(Session {
                 pid: pid_of(&id), named: name.is_some(),
                 name: name.unwrap_or_else(|| format!("Codex-{}", &id[28..])), id,
-                interactive: false, vscode, background: false, codex: true,
+                interactive, vscode, background: false, codex: true,
                 conversation: String::new(), title: String::new(), remote: String::new(),
                 status: if runs { "busy" } else { "idle" }.into(),
                 waiting_for: String::new(), cwd, since_ms: 0,
