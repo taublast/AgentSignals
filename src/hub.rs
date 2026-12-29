@@ -489,14 +489,15 @@ pub fn send(shared: &Shared, mut out: Outgoing) -> Result<Value> {
             a.check()?;
         }
         let (id, fresh) = mailbox::put(&agent_box(&out.to_agent)?, &out)?;
-        // An outside agent runs only when its user acts: the user is told, with a toast.
-        if fresh && let Some((_, tx)) = crate::STARTED.get() {
+        // An outside agent runs only when its user acts: the user is told, with a toast. Not for
+        // the automatic status reports of a subscription: nobody has to pass those on.
+        if fresh && out.from != "agent-signals" && let Some((_, tx)) = crate::STARTED.get() {
             let from = if out.from.is_empty() { "an agent" } else { out.from.as_str() };
             let first: String = out.text.chars().take(160).collect();
             let action = crate::state::Action { toast: Some(format!("From {from}: {}", first.replace('\n', " "))), title: Some(format!("New message for {}", out.to_agent)), ..Default::default() };
             let _ = tx.send(crate::worker::Cmd::Signal(action, String::new()));
         }
-        return Ok(json!({"message_id": id, "state": "queued", "to_agent": out.to_agent}));
+        return Ok(json!({"message_id": id, "state": "queued", "to_agent": out.to_agent, "wake": "not woken: an outside agent reads its messages only when its user opens it; the user was told with a notification"}));
     }
     let s = session(shared, &out.session_id)?;
     for a in &out.attachments {
