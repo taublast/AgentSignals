@@ -368,9 +368,15 @@ pub fn bridge() {
     use std::io::{BufRead, Write};
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
+    let mut registered = false;
     for line in stdin.lock().lines().map_while(Result::ok) {
         if line.trim().is_empty() {
             continue;
+        }
+        // Started by a Claude Code session: tell Agent Signals that session's inbox, so it can be
+        // woken without the delivery hooks (macOS cannot read another process's environment).
+        if !registered {
+            registered = register_parent_inbox();
         }
         let id = serde_json::from_str::<Value>(&line).ok().and_then(|v| v.get("id").cloned());
         let answer = match forward(&line) {
@@ -543,4 +549,17 @@ fn forward(line: &str) -> std::result::Result<Option<String>, String> {
         "" => Err("Agent Signals closed the connection without an answer; an older version without MCP may be running".into()),
         s => Err(format!("Agent Signals answered HTTP {s}: {}", body.trim())),
     }
+}
+
+/// Registers the inbox of the Claude Code session that started this bridge; true when done or
+/// when there is nothing to register.
+fn register_parent_inbox() -> bool {
+    let Ok(socket) = std::env::var("CLAUDE_CODE_MESSAGING_SOCKET") else { return true };
+    let token = std::env::var("CLAUDE_CODE_MESSAGING_TOKEN").unwrap_or_default();
+    let Some(ppid) = crate::platform::parent_pid(std::process::id()) else { return true };
+    let path = crate::platform::home_dir().join(".claude").join("sessions").join(format!("{ppid}.json"));
+    let id = std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v["sessionId"].as_str().map(String::from));
+    let Some(id) = id else { return true };
+    let reg = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "register_inbox", "arguments": {"session_id": id, "socket": socket, "token": token}}}).to_string();
+    forward(&reg).is_ok()
 }
