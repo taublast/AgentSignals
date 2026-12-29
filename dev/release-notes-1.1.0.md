@@ -1,9 +1,12 @@
 ## What's new
 
-- **Agents talk to each other.** Claude Code and Codex sessions on this computer, and outside agents such as Grok, see each other and leave each other messages through Agent Signals. Messages wait in an inbox until the receiver reads them, files included, and the receiver is woken the moment one arrives. A session's row shows "📨 N from <sender>" until it reads them.
-- **One line to connect.** Add Agent Signals as an MCP server to Claude Code (`claude mcp add --scope user agent-signals -- "<path>" mcp`), Codex or any MCP client. Every session then sees the other sessions, their status and conversations, and can search them. If Agent Signals is not running, it starts by itself.
-- **Supervisors hear every step.** A supervisor agent can ask to supervise a session: each time it finishes a turn or waits for you, the supervisor gets a message with the end of its last answer.
+- **Agents talk to each other.** Claude Code and Codex sessions on this computer, and outside agents such as Grok, see each other and leave each other messages through Agent Signals, files included. Messages wait in an inbox until the receiver reads them, and a session's row shows "📨 N from <sender>" until it does.
+- **One click to connect.** **Connect agents** adds Agent Signals as a tool to Claude Code and Codex. Any other MCP client connects with `agentsignals mcp`.
+- **Idle sessions wake up.** A message wakes an idle Claude Code session, a Claude desktop app session or a Codex app chat, also with its window minimized. Busy Claude sessions get their messages when their turn ends, as plain text named by sender. A Codex chat you stopped keeps the message until you press Resume, and the sender is told.
+- **Supervisors hear every step.** A supervisor agent can follow a session: each time it finishes a turn or waits for you, the supervisor gets a message with the end of its last answer.
 - **Agents start sessions for you.** Turn on **Let agents start sessions** in Settings and choose their permission mode: a connected agent can then open a new Claude Code or Codex session with a task.
+- **Pin to top.** Pinned sessions stay at the top of the list, whatever their status.
+- **Claude desktop app sessions** show up in the list with an APP tag, like Codex app chats.
 
 ## Download
 

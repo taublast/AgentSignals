@@ -20,6 +20,11 @@ through tabs to find out.
 - **Codex too**: OpenAI Codex CLI sessions in Windows Terminal or Terminal.app get rows of their own,
   marked with a prompt badge (Claude Code sessions with an orange asterisk). Working, waiting for
   you and finished show the same way, with the same signals; a closed one reopens with `codex resume`.
+- **Agents talk to each other**: one click on **Connect agents** adds Agent Signals as a tool to
+  Claude Code and Codex. Sessions then see each other and leave each other messages, files included;
+  an idle session wakes up when a message arrives, also a Codex app chat or a minimized window. A
+  supervisor agent can follow a session and hears each time it finishes or waits for you.
+- **Pin to top**: pinned sessions stay at the top of the list, whatever their status.
 - **Full accessibility**: use it with the keyboard (Tab and the arrow keys) and with screen
   readers. Every session reads its name, its status and what a click does; menus read which
   signals are on.
@@ -29,7 +34,8 @@ through tabs to find out.
 - **In your language**: English, Deutsch, Español, Français, Italiano, Português, Srpski and
   Русский, or the system's language. Dark, light or system theme.
 
-Nothing to configure in Claude Code or Codex: the app reads what they already keep.
+Watching sessions needs nothing in Claude Code or Codex: the app reads what they already keep.
+Messages between agents need **Connect agents**, once.
 Windows and macOS, written in Rust, its UI drawn with [DrawnUi.Rust](https://github.com/DrawnUi/DrawnUi.Rust).
 
 <img src="docs/screenshot.png" alt="Agent Signals: the filter field with Settings and Help, sessions waiting (yellow), working (green), asking a question (blue, from VS Code), just finished (red) and idle (gray) with their signal icons, two rows tinted, closed sessions ready to reopen, and the status bar with the counts" width="420">
@@ -371,6 +377,10 @@ Localhost only, no authentication: any local process can make it beep.
   them) and, after a crash, `crash.log` in its folder (`%APPDATA%\AgentSignals` on Windows,
   `~/Library/Application Support/AgentSignals` on macOS). On Windows it registers the notification
   AUMID under `HKCU\Software\Classes\AppUserModelId\AgentSignals`.
+- With **Connect agents**: adds an `agent-signals` MCP server to `~/.claude.json` and to Codex's
+  `config.toml`. The **Hand sessions their messages** switches add hooks to `~/.claude/settings.json`
+  and to Codex's `hooks.json`; turning them off removes them. Messages wait in `mailbox` in its folder
+  until read. To wake an idle Codex chat it runs `codex queue`.
 - Starts a terminal only when you reopen sessions: `wt` on Windows, Terminal.app on macOS.
 - Asks GitHub for the latest release at start and once a day (`api.github.com`, through the
   system's `curl`), and downloads it from GitHub when you choose Update and restart: GitHub sees
