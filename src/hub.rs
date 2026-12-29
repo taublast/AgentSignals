@@ -505,10 +505,17 @@ pub fn send(shared: &Shared, mut out: Outgoing) -> Result<Value> {
     }
     let (id, fresh) = mailbox::put(&s.session_id, &out)?;
     let idle = matches!(s.status.as_str(), "idle" | "question");
+    // Without the delivery hooks nothing hands a working Claude session its message at turn end:
+    // its inbox gets it now (Claude Code shows it during the turn).
+    let inbox_now = s.agent != "codex" && !idle && !crate::hooks::installed();
     let (wake_claude, wake_codex) = { let st = shared.lock().unwrap(); (st.wake_claude, st.wake_codex) };
     // What happens next, for the sender: no silent queue.
     let wake_state = if s.status == "closed" {
         "not woken: the session is closed; it reads the message when reopened"
+    } else if inbox_now && wake_claude && has_inbox(&s.session_id) {
+        "the session is working: its inbox gets the message now (delivery hooks are off)"
+    } else if !idle && s.agent != "codex" && !crate::hooks::installed() {
+        "the session is working: it reads the message on its next turn (delivery hooks are off and it cannot be woken)"
     } else if !idle {
         "the session is working: it gets the message when its turn ends"
     } else if s.agent == "codex" && !wake_codex || s.agent != "codex" && !wake_claude {
@@ -524,7 +531,7 @@ pub fn send(shared: &Shared, mut out: Outgoing) -> Result<Value> {
         // Only an idle session is woken: Claude Code adds a long safety notice to everything that
         // comes through its inbox, so a working session gets the message from the Stop hook at the
         // end of its turn instead, without that notice.
-        if s.agent != "codex" && wake_claude && idle { wake(shared, &s.session_id, &out); }
+        if s.agent != "codex" && wake_claude && (idle || inbox_now) { wake(shared, &s.session_id, &out); }
         let mut st = shared.lock().unwrap();
         let from = if out.from.is_empty() { "an agent".to_string() } else { out.from.clone() };
         let unread = mailbox::unread(&s.session_id);
