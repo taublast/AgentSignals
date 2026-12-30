@@ -686,6 +686,7 @@ fn save_settings(app: &App) {
     st.wake_claude = app.wake_claude;
     st.map_skin = app.map.skin().name().into();
     st.attachments = app.gallery.filter.into();
+    st.attachments_by_date = app.gallery.by_date;
     st.connect_seen = app.connect_seen;
     st.settings_changed();
 }
@@ -2355,6 +2356,7 @@ fn sync(app: &mut App, cx: &mut Cx) {
         app.wake_claude = st.wake_claude;
         app.map.wear(graph::Skin::of(&st.map_skin));
         app.gallery.filter = gallery::filter(&st.attachments);
+        app.gallery.by_date = st.attachments_by_date;
         app.connect_seen = st.connect_seen;
         app.connecting = st.connecting;
         app.connect_note = st.connect_note.clone();

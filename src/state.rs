@@ -223,6 +223,8 @@ pub struct State {
     pub map_skin: String,
     /// Which attachments are shown (gallery.rs), for every session.
     pub attachments: String,
+    /// The newest first, whatever its type; by type otherwise.
+    pub attachments_by_date: bool,
     /// Idle Codex threads get an inbox check queued when a message waits for them.
     pub wake_codex: bool,
     /// The user answered the "Connect agents" banner (connected or Later): it stays away.
@@ -290,6 +292,8 @@ struct Settings {
     map_skin: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     attachments: String,
+    #[serde(default)]
+    attachments_by_date: bool,
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pinned: std::collections::BTreeSet<String>,
 }
@@ -309,7 +313,7 @@ fn yes() -> bool {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { tints: Default::default(), skipped_update: String::new(), theme: dark(), language: String::new(), detect_questions: true, check_updates: true, allow_start: false, start_mode: ask(), show_usage: false, wake_codex: None, connect_seen: false, wake_claude: true, map_skin: String::new(), attachments: String::new(), pinned: Default::default() }
+        Settings { tints: Default::default(), skipped_update: String::new(), theme: dark(), language: String::new(), detect_questions: true, check_updates: true, allow_start: false, start_mode: ask(), show_usage: false, wake_codex: None, connect_seen: false, wake_claude: true, map_skin: String::new(), attachments: String::new(), attachments_by_date: false, pinned: Default::default() }
     }
 }
 
@@ -357,6 +361,7 @@ impl State {
             wake_claude: settings.wake_claude,
             map_skin: settings.map_skin,
             attachments: settings.attachments,
+            attachments_by_date: settings.attachments_by_date,
             ..State::default()
         }
     }
@@ -402,6 +407,7 @@ impl State {
             wake_claude: self.wake_claude,
             map_skin: self.map_skin.clone(),
             attachments: self.attachments.clone(),
+            attachments_by_date: self.attachments_by_date,
         };
         save_later(settings_path(), serde_json::to_vec_pretty(&settings).unwrap());
     }

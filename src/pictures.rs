@@ -50,7 +50,8 @@ pub struct Shot {
     pub source: Source,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// In the order the list shows them by type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
     Artifact,
     Image,

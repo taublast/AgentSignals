@@ -18,6 +18,8 @@ pub struct Gallery {
     shots: Vec<Rc<Shot>>,
     /// One of `FILTERS`; the same for every session, and kept.
     pub filter: &'static str,
+    /// The newest first; otherwise by type, the newest first in each. Kept like the filter.
+    pub by_date: bool,
     small: Handle<SkiaScroll>,
     /// The first look through the conversation is done.
     ready: bool,
@@ -77,11 +79,37 @@ fn filters(app: &App) -> Vec<Choice> {
     FILTERS.map(choice).into()
 }
 
+/// What the filter lets through of `all` (the newest first), in the order asked for.
+fn ordered(all: &[Rc<Shot>], filter: &str, by_date: bool) -> Vec<Rc<Shot>> {
+    let mut shots: Vec<_> = all.iter().filter(|s| passes(filter, s)).cloned().collect();
+    if !by_date {
+        shots.sort_by_key(|s| s.kind());
+    }
+    shots
+}
+
+fn order_name(by_date: bool) -> &'static str {
+    if by_date { tr("Newest first") } else { tr("By type") }
+}
+
+fn orders(_app: &App) -> Vec<Choice> {
+    let choice = |by_date: bool| {
+        Choice::new(order_name(by_date), move |app| app.gallery.by_date == by_date, move |app, cx| {
+            app.gallery.by_date = by_date;
+            save_settings(app);
+            open(app, cx, None);
+            sift(app, cx);
+            cx.set_viewport_offset_y(app.gallery.small, 0.0);
+        })
+    };
+    [false, true].map(choice).into()
+}
+
 /// Puts what the filter lets through in the list; the one shown large stays.
 fn sift(app: &mut App, cx: &mut Cx) {
     let g = &mut app.gallery;
     let large = g.open.and_then(|i| g.shots.get(i)).map(|s| s.source.clone());
-    g.shots = g.all.iter().filter(|s| passes(g.filter, s)).cloned().collect();
+    g.shots = ordered(&g.all, g.filter, g.by_date);
     g.open = large.and_then(|source| g.shots.iter().position(|s| s.source == source));
     cx.items_reset(g.list);
 }
@@ -163,7 +191,7 @@ pub fn show(app: &mut App, cx: &mut Cx, id: String, name: String, codex: bool) {
     }
     left(app);
     pictures::follow(id.clone(), codex);
-    app.gallery = Gallery { id, name, filter: app.gallery.filter, ..Default::default() };
+    app.gallery = Gallery { id, name, filter: app.gallery.filter, by_date: app.gallery.by_date, ..Default::default() };
     if there {
         // Another session's were shown: the panel keeps its place.
         cx.remove(app.map.panel);
@@ -182,7 +210,7 @@ fn close(app: &mut App, cx: &mut Cx) {
 pub fn left(app: &mut App) {
     pictures::stop();
     pictures::clear();
-    app.gallery = Gallery { filter: app.gallery.filter, ..Default::default() };
+    app.gallery = Gallery { filter: app.gallery.filter, by_date: app.gallery.by_date, ..Default::default() };
 }
 
 /// A session row's icon: it has pictures, and a click shows them.
@@ -312,7 +340,7 @@ pub fn panel(app: &mut App) -> Build<SkiaShape> {
         .assign(&mut app.map.panel)
         .children(SkiaGrid::new().fill().column_definitions("1, *").row_definitions("Auto, *").row_spacing(0).column_spacing(0).children((
             SkiaShape::new().fill().row_span(2).background_color(hex(pal().border)),
-            SkiaGrid::new().column(1).fill_x().column_definitions("*, Auto, Auto").column_spacing(8).padding((16, 12, 10, 10)).children((
+            SkiaGrid::new().column(1).fill_x().column_definitions("*, Auto, Auto, Auto").column_spacing(8).padding((16, 12, 10, 10)).children((
                 SkiaStack::new().spacing(1).children((
                     label(tr("Attachments"), 16).text_color(hex(pal().text)).accessibility_role(Aria::HEADING),
                     label("", 12).text_color(hex(pal().text_soft)).max_lines(1).observe(|me, app: &App| {
@@ -322,7 +350,8 @@ pub fn panel(app: &mut App) -> Build<SkiaShape> {
                     }),
                 )),
                 dropdown(tr("Show"), true, |app| filter_name(app.gallery.filter).to_string(), |_| Handle::default(), filters).column(1),
-                icon_button(icons::X, tr("Close the attachments"), "", close).column(2),
+                dropdown(tr("Order"), true, |app| order_name(app.gallery.by_date).to_string(), |_| Handle::default(), orders).column(2),
+                icon_button(icons::X, tr("Close the attachments"), "", close).column(3),
             )),
             // All of them, small.
             SkiaLayer::new().fill().column(1).row(1).padding((16, 0, 4, 0)).observe(move |me, app: &App| me.set_is_visible(all(app))).children((
@@ -358,10 +387,10 @@ pub fn panel(app: &mut App) -> Build<SkiaShape> {
             SkiaGrid::new().fill().column(1).row(1).row_definitions("Auto, *, Auto").column_definitions("*").row_spacing(10).padding((16, 0, 16, 14)).observe(move |me, app: &App| me.set_is_visible(!all(app))).children((
                 SkiaRow::new().spacing(4).accessibility_role(Aria::TOOLBAR).accessibility_label(tr("Picture")).children((
                     tool_button(|_| ("←", tr("All attachments"))).on_tapped(|_me, app: &mut App, cx| open(app, cx, None)),
-                    tool_button(|_| ("‹", tr("Newer"))).on_tapped(|_me, app: &mut App, cx| {
+                    tool_button(|_| ("‹", tr("Previous"))).on_tapped(|_me, app: &mut App, cx| {
                         step(app, cx, -1);
                     }),
-                    tool_button(|_| ("›", tr("Older"))).on_tapped(|_me, app: &mut App, cx| {
+                    tool_button(|_| ("›", tr("Next"))).on_tapped(|_me, app: &mut App, cx| {
                         step(app, cx, 1);
                     }),
                     tool_button(|app| ("↗", if is_page(app) { tr("Open in the browser") } else { tr("Open in its app") })).on_tapped(|_me, app: &mut App, _cx| {
@@ -549,6 +578,15 @@ mod tests {
             assert_eq!(through(name), expected, "{name}");
         }
         assert_eq!(filter("videos"), "videos");
+
+        // By type, and in each type as they came: the newest first.
+        let mut all: Vec<_> = shots.into_iter().rev().map(Rc::new).collect();
+        for (i, shot) in all.iter_mut().enumerate() {
+            Rc::get_mut(shot).unwrap().at_ms = 100 - i as u64;
+        }
+        let kinds = |by_date| ordered(&all, "", by_date).iter().map(|s| (s.kind(), s.at_ms)).collect::<Vec<_>>();
+        assert_eq!(kinds(false), [(Kind::Artifact, 95), (Kind::Image, 97), (Kind::Image, 96), (Kind::Video, 98), (Kind::Sound, 99), (Kind::File, 100)]);
+        assert!(kinds(true).is_sorted_by_key(|(_, at)| std::cmp::Reverse(*at)));
         assert_eq!(filter("gone in a newer version"), "");
     }
 }
