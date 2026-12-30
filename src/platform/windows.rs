@@ -47,6 +47,37 @@ pub fn data_dir() -> PathBuf {
     std::env::var("APPDATA").map_or_else(|_| PathBuf::from("."), PathBuf::from)
 }
 
+/// What Explorer shows for a file: a frame of a video, a document's first page.
+pub fn thumbnail(path: &Path, side: i32) -> Option<drawnui::skia::Image> {
+    use drawnui::skia::{AlphaType, ColorType, Data, ImageInfo, images};
+    use windows::Win32::Foundation::SIZE;
+    use windows::Win32::Graphics::Gdi::{BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDIBits, GetObjectW};
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+    use windows::Win32::UI::Shell::{IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK, SIIGBF_THUMBNAILONLY};
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let item: IShellItemImageFactory = SHCreateItemFromParsingName(&HSTRING::from(path), None).ok()?;
+        let bitmap = item.GetImage(SIZE { cx: side, cy: side }, SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK).ok()?;
+        let mut about = BITMAP::default();
+        GetObjectW(bitmap.into(), size_of::<BITMAP>() as i32, Some((&raw mut about).cast()));
+        let (w, h) = (about.bmWidth, about.bmHeight);
+        let mut pixels = vec![0_u8; (w * h * 4) as usize];
+        // Rows from the top: a negative height.
+        let header = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() };
+        let dc = CreateCompatibleDC(None);
+        let rows = GetDIBits(dc, bitmap, 0, h as u32, Some(pixels.as_mut_ptr().cast()), &mut BITMAPINFO { bmiHeader: header, ..Default::default() }, DIB_RGB_COLORS);
+        let _ = (DeleteDC(dc), DeleteObject(bitmap.into()));
+        let info = ImageInfo::new((w, h), ColorType::BGRA8888, AlphaType::Opaque, None);
+        (rows == h).then(|| images::raster_from_data(&info, Data::new_copy(&pixels), w as usize * 4))?
+    }
+}
+
+/// Shows a file in its folder.
+pub fn reveal(path: &Path) {
+    use std::os::windows::process::CommandExt;
+    let _ = std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{}\"", path.display())).spawn();
+}
+
 /// Browsers that can draw a page into a picture; Edge comes with Windows.
 pub fn browsers() -> Vec<PathBuf> {
     let programs = ["Microsoft\\Edge\\Application\\msedge.exe", "Google\\Chrome\\Application\\chrome.exe"];

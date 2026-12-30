@@ -524,7 +524,7 @@ impl Choice {
 
 /// A dropdown: what it is for (when `titled`), the current choice and a chevron; the list opens
 /// under it. `scroll`: the page it scrolls with.
-fn dropdown(name: &'static str, titled: bool, current: impl Fn(&App) -> String + Clone + 'static, scroll: fn(&App) -> Handle<SkiaScroll>, choices: fn() -> Vec<Choice>) -> Build<SkiaShape> {
+fn dropdown(name: &'static str, titled: bool, current: impl Fn(&App) -> String + Clone + 'static, scroll: fn(&App) -> Handle<SkiaScroll>, choices: fn(&App) -> Vec<Choice>) -> Build<SkiaShape> {
     let shown = current.clone();
     let title = label(name, 13).text_color(hex(pal().text_soft)).vertical_options(LayoutOptions::Center).is_visible(titled);
     SkiaShape::new()
@@ -548,7 +548,7 @@ fn dropdown(name: &'static str, titled: bool, current: impl Fn(&App) -> String +
             let scrolled = cx.find::<SkiaScroll>(scroll(app)).map_or(0.0, |sc| sc.viewport_offset_y());
             let anchor = drawnui::skia::Rect::new(r.right / s - DROPDOWN_WIDTH, r.top / s + scrolled, r.right / s, r.bottom / s + scrolled);
             let options = PopupWindowOptions { cpu: true, ..Default::default() };
-            app.popup = Some(cx.open_popup_window(choice_menu(name, choices()), anchor, options));
+            app.popup = Some(cx.open_popup_window(choice_menu(name, choices(app)), anchor, options));
         })
         .children(SkiaRow::new().spacing(6).vertical_options(LayoutOptions::Center).children((
             title,
@@ -593,7 +593,7 @@ fn choice_menu(name: &str, choices: Vec<Choice>) -> Build<SkiaShape> {
 }
 
 /// System first, then every language.
-fn languages() -> Vec<Choice> {
+fn languages(_app: &App) -> Vec<Choice> {
     std::iter::once("")
         .chain(i18n::LANGUAGES.iter().map(|&(code, _)| code))
         .map(|code| {
@@ -685,6 +685,7 @@ fn save_settings(app: &App) {
     st.wake_codex = app.wake_codex;
     st.wake_claude = app.wake_claude;
     st.map_skin = app.map.skin().name().into();
+    st.attachments = app.gallery.filter.into();
     st.connect_seen = app.connect_seen;
     st.settings_changed();
 }
@@ -2353,6 +2354,7 @@ fn sync(app: &mut App, cx: &mut Cx) {
         app.wake_codex = st.wake_codex;
         app.wake_claude = st.wake_claude;
         app.map.wear(graph::Skin::of(&st.map_skin));
+        app.gallery.filter = gallery::filter(&st.attachments);
         app.connect_seen = st.connect_seen;
         app.connecting = st.connecting;
         app.connect_note = st.connect_note.clone();

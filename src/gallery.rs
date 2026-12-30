@@ -2,7 +2,7 @@
 //! a click shows one large.
 
 use super::*;
-use crate::pictures::{self, Origin, Shot, Source};
+use crate::pictures::{self, Kind, Origin, Shot, Source};
 use drawnui::{Control, LayoutCx, PaintCx, Waker};
 use std::cell::Cell;
 
@@ -13,7 +13,12 @@ pub struct Gallery {
     /// The session: its conversation's id and its name.
     id: String,
     name: String,
+    all: Vec<Rc<Shot>>,
+    /// Those the filter lets through.
     shots: Vec<Rc<Shot>>,
+    /// One of `FILTERS`; the same for every session, and kept.
+    pub filter: &'static str,
+    small: Handle<SkiaScroll>,
     /// The first look through the conversation is done.
     ready: bool,
     /// The one shown large.
@@ -23,6 +28,62 @@ pub struct Gallery {
     /// An artifact shown large: as wide as there is room, scrolled.
     page: Handle<Picture>,
     scroll: Handle<SkiaScroll>,
+}
+
+/// The kinds first, then who it came from.
+const FILTERS: [&str; 8] = ["", "artifacts", "images", "videos", "sounds", "files", "sent", "you"];
+
+pub fn filter(name: &str) -> &'static str {
+    FILTERS.into_iter().find(|f| *f == name).unwrap_or("")
+}
+
+fn filter_name(filter: &str) -> &'static str {
+    match filter {
+        "artifacts" => tr("Artifacts"),
+        "images" => tr("Images"),
+        "videos" => tr("Videos"),
+        "sounds" => tr("Sounds"),
+        "files" => tr("Other files"),
+        "sent" => tr("Sent to you"),
+        "you" => tr("From you"),
+        _ => tr("All"),
+    }
+}
+
+fn passes(filter: &str, shot: &Shot) -> bool {
+    match filter {
+        "artifacts" => shot.kind() == Kind::Artifact,
+        "images" => shot.kind() == Kind::Image,
+        "videos" => shot.kind() == Kind::Video,
+        "sounds" => shot.kind() == Kind::Sound,
+        "files" => shot.kind() == Kind::File,
+        "sent" => matches!(shot.origin, Origin::Sent | Origin::Page),
+        "you" => shot.origin == Origin::You,
+        _ => true,
+    }
+}
+
+fn filters(app: &App) -> Vec<Choice> {
+    let choice = |filter: &'static str| {
+        let count = app.gallery.all.iter().filter(|s| passes(filter, s)).count();
+        Choice::new(format!("{}  {count}", filter_name(filter)), move |app| app.gallery.filter == filter, move |app, cx| {
+            app.gallery.filter = filter;
+            save_settings(app);
+            open(app, cx, None);
+            sift(app, cx);
+            cx.set_viewport_offset_y(app.gallery.small, 0.0);
+        })
+    };
+    FILTERS.map(choice).into()
+}
+
+/// Puts what the filter lets through in the list; the one shown large stays.
+fn sift(app: &mut App, cx: &mut Cx) {
+    let g = &mut app.gallery;
+    let large = g.open.and_then(|i| g.shots.get(i)).map(|s| s.source.clone());
+    g.shots = g.all.iter().filter(|s| passes(g.filter, s)).cloned().collect();
+    g.open = large.and_then(|source| g.shots.iter().position(|s| s.source == source));
+    cx.items_reset(g.list);
 }
 
 /// Draws one picture of a session once it is decoded.
@@ -62,6 +123,12 @@ impl Control for Picture {
         let Some(Some(image)) = pictures::picture(source, self.large, waker, cx.id) else { return };
         let (w, h, room) = (image.width() as f32, image.height() as f32, cx.rect);
         let smooth = SamplingOptions::new(FilterMode::Linear, MipmapMode::Linear);
+        if !self.large {
+            // Over the name that stood there.
+            let mut back = Paint::default();
+            back.set_color(hex(mix(pal().bg, 0x000000, 0.18)));
+            cx.canvas.draw_rect(room, &back);
+        }
         // A picture is always whole and never larger than it is.
         let zoom = if self.page { room.width() / w } else { (room.width() / w).min(room.height() / h).min(cx.scale) };
         let (w, h) = (w * zoom, h * zoom);
@@ -96,7 +163,7 @@ pub fn show(app: &mut App, cx: &mut Cx, id: String, name: String, codex: bool) {
     }
     left(app);
     pictures::follow(id.clone(), codex);
-    app.gallery = Gallery { id, name, ..Default::default() };
+    app.gallery = Gallery { id, name, filter: app.gallery.filter, ..Default::default() };
     if there {
         // Another session's were shown: the panel keeps its place.
         cx.remove(app.map.panel);
@@ -115,7 +182,7 @@ fn close(app: &mut App, cx: &mut Cx) {
 pub fn left(app: &mut App) {
     pictures::stop();
     pictures::clear();
-    app.gallery = Gallery::default();
+    app.gallery = Gallery { filter: app.gallery.filter, ..Default::default() };
 }
 
 /// A session row's icon: it has pictures, and a click shows them.
@@ -169,12 +236,10 @@ pub fn refresh(app: &mut App, cx: &mut Cx) {
     for (all, shots) in pictures::news() {
         app.gallery.ready = true;
         if all {
-            app.gallery.shots.clear();
-        } else {
-            app.gallery.open = app.gallery.open.map(|i| i + shots.len());
+            app.gallery.all.clear();
         }
-        app.gallery.shots.splice(0..0, shots.into_iter().map(Rc::new));
-        cx.items_reset(app.gallery.list);
+        app.gallery.all.splice(0..0, shots.into_iter().map(Rc::new));
+        sift(app, cx);
     }
 }
 
@@ -187,13 +252,23 @@ fn open(app: &mut App, cx: &mut Cx, index: Option<usize>) {
     cx.set_viewport_offset_y(app.gallery.scroll, 0.0);
 }
 
-/// To the next one (older) or the one before. Whether one is open.
+/// To the next one (older) or the one before; videos, sounds and files are passed over. Whether one is
+/// open.
 pub fn step(app: &mut App, cx: &mut Cx, by: isize) -> bool {
-    let Some(i) = app.gallery.open else { return false };
-    if let Some(next) = i.checked_add_signed(by).filter(|&n| n < app.gallery.shots.len()) {
-        open(app, cx, Some(next));
+    let Some(mut i) = app.gallery.open else { return false };
+    while let Some(next) = i.checked_add_signed(by).filter(|&n| n < app.gallery.shots.len()) {
+        i = next;
+        if is_seen_here(&app.gallery.shots[i]) {
+            open(app, cx, Some(i));
+            break;
+        }
     }
     true
+}
+
+/// Shown large in the app; the others open in theirs.
+fn is_seen_here(shot: &Shot) -> bool {
+    matches!(shot.kind(), Kind::Image | Kind::Artifact)
 }
 
 fn is_page(app: &App) -> bool {
@@ -219,8 +294,11 @@ fn origin(shot: &Shot) -> &'static str {
 }
 
 fn when(app: &App, shot: &Shot) -> String {
-    let age = state::age(app.now.max(shot.at_ms) - shot.at_ms);
-    format!("{} · {}", origin(shot), trf("{time} ago", &[("time", &age)]))
+    format!("{} · {}", origin(shot), ago(app, shot))
+}
+
+fn ago(app: &App, shot: &Shot) -> String {
+    trf("{time} ago", &[("time", &state::age(app.now.max(shot.at_ms) - shot.at_ms))])
 }
 
 pub fn panel(app: &mut App) -> Build<SkiaShape> {
@@ -234,25 +312,32 @@ pub fn panel(app: &mut App) -> Build<SkiaShape> {
         .assign(&mut app.map.panel)
         .children(SkiaGrid::new().fill().column_definitions("1, *").row_definitions("Auto, *").row_spacing(0).column_spacing(0).children((
             SkiaShape::new().fill().row_span(2).background_color(hex(pal().border)),
-            SkiaGrid::new().column(1).fill_x().column_definitions("*, Auto").padding((16, 12, 10, 10)).children((
+            SkiaGrid::new().column(1).fill_x().column_definitions("*, Auto, Auto").column_spacing(8).padding((16, 12, 10, 10)).children((
                 SkiaStack::new().spacing(1).children((
                     label(tr("Attachments"), 16).text_color(hex(pal().text)).accessibility_role(Aria::HEADING),
                     label("", 12).text_color(hex(pal().text_soft)).max_lines(1).observe(|me, app: &App| {
-                        let (g, count) = (&app.gallery, app.gallery.shots.len());
+                        let g = &app.gallery;
+                        let count = if g.filter.is_empty() { g.all.len().to_string() } else { format!("{} / {}", g.shots.len(), g.all.len()) };
                         me.set_text(if g.ready { format!("{} · {count}", g.name) } else { g.name.clone() });
                     }),
                 )),
-                icon_button(icons::X, tr("Close the attachments"), "", close).column(1),
+                dropdown(tr("Show"), true, |app| filter_name(app.gallery.filter).to_string(), |_| Handle::default(), filters).column(1),
+                icon_button(icons::X, tr("Close the attachments"), "", close).column(2),
             )),
             // All of them, small.
             SkiaLayer::new().fill().column(1).row(1).padding((16, 0, 4, 0)).observe(move |me, app: &App| me.set_is_visible(all(app))).children((
                 label("", 13).text_color(hex(pal().text_soft)).accessibility_role(Aria::TEXT).observe(|me, app: &App| {
                     let g = &app.gallery;
                     me.set_is_visible(g.shots.is_empty());
-                    me.set_text(if g.ready { tr("No attachments yet.") } else { tr("Reading the conversation…") });
+                    me.set_text(match (g.ready, g.all.is_empty()) {
+                        (false, _) => tr("Reading the conversation…"),
+                        (true, true) => tr("No attachments yet."),
+                        (true, false) => tr("Nothing of this kind in this session."),
+                    });
                 }),
                 SkiaScroll::new()
                     .fill()
+                    .assign(&mut app.gallery.small)
                     .scroll_bar(SkiaScrollBar::new().is_draggable(true).thickness(6))
                     .scroll_bar_thumb_color(hex(pal().scroll_thumb))
                     .scroll_bar_track_color(Color::new(pal().scroll_track))
@@ -340,6 +425,8 @@ struct Small {
     /// What an artifact shows until its picture is there: its name.
     name: Handle<SkiaLabel>,
     badge: Handle<SkiaShape>,
+    kind: Handle<SkiaLabel>,
+    play: Handle<SkiaShape>,
     title: Handle<SkiaLabel>,
     when: Handle<SkiaLabel>,
     index: Rc<Cell<usize>>,
@@ -348,7 +435,7 @@ struct Small {
 fn cell() -> (Build<SkiaShape>, Small) {
     let index = Rc::new(Cell::new(0));
     let tapped = index.clone();
-    let mut small = Small { shape: Handle::default(), picture: Handle::default(), name: Handle::default(), badge: Handle::default(), title: Handle::default(), when: Handle::default(), index };
+    let mut small = Small { shape: Handle::default(), picture: Handle::default(), name: Handle::default(), badge: Handle::default(), kind: Handle::default(), play: Handle::default(), title: Handle::default(), when: Handle::default(), index };
     let shape = SkiaShape::new()
         .fill_x()
         .corner_radius(8)
@@ -370,12 +457,19 @@ fn cell() -> (Build<SkiaShape>, Small) {
             if app.button != MouseButton::Left {
                 return;
             }
-            open(app, cx, Some(tapped.get()));
+            let Some(shot) = app.gallery.shots.get(tapped.get()).cloned() else { return };
+            match &shot.source {
+                Source::File(path) if !is_seen_here(&shot) => pictures::open(path),
+                _ => open(app, cx, Some(tapped.get())),
+            }
         })
         .children((SkiaStack::new().spacing(0).children((
             SkiaLayer::new().fill_x().height_request(180).background_color(hex(mix(pal().bg, 0x000000, 0.18))).children((
                 label("", 16).text_color(hex(pal().text)).max_lines(3).center().margin(16).is_visible(false).assign(&mut small.name),
                 picture(false, false).fill().assign(&mut small.picture),
+                SkiaShape::new().corner_radius(22).width_request(44).height_request(44).background_color(Color::new(0x99000000)).center().is_visible(false).assign(&mut small.play).children((
+                    SkiaSvg::from_string(icons::PLAY).width_request(24).height_request(24).tint_color(Color::WHITE).center(),
+                )),
             )),
             SkiaGrid::new().fill_x().column_definitions("*, Auto").padding((9, 6, 9, 8)).children((
                 SkiaStack::new().spacing(1).children((
@@ -383,7 +477,7 @@ fn cell() -> (Build<SkiaShape>, Small) {
                     label("", 11).text_color(hex(pal().text_soft)).max_lines(1).assign(&mut small.when),
                 )),
                 SkiaShape::new().column(1).corner_radius(6).background_color(hex(0x1D4ED8)).padding((8, 3, 8, 4)).margin((8, 0, 0, 0)).vertical_options(LayoutOptions::Center).is_visible(false).assign(&mut small.badge).children((
-                    label(tr("Artifact"), 11).text_color(Color::WHITE),
+                    label("", 11).text_color(Color::WHITE).assign(&mut small.kind),
                 )),
             )),
         )),))
@@ -394,23 +488,67 @@ fn cell() -> (Build<SkiaShape>, Small) {
 fn bind(small: &Small, app: &App, index: usize, cx: &mut Cx) {
     small.index.set(index);
     let Some(shot) = app.gallery.shots.get(index) else { return };
-    let page = shot.origin == Origin::Page;
-    put(cx, small.picture, Some(&**shot), page);
+    let kind = shot.kind();
+    let badge = match (kind, &shot.source) {
+        (Kind::Image, _) => String::new(),
+        (Kind::Artifact, _) => tr("Artifact").to_string(),
+        (Kind::Video, _) => tr("Video").to_string(),
+        (Kind::Sound, _) => tr("Sound").to_string(),
+        (Kind::File, Source::File(path)) => pictures::extension(path).to_uppercase(),
+        (Kind::File, _) => String::new(),
+    };
+    put(cx, small.picture, Some(&**shot).filter(|_| kind != Kind::Sound), kind == Kind::Artifact);
+    // Under its picture, and all there is until that comes.
     if let Some(mut name) = cx.get_mut(small.name) {
-        name.set_is_visible(page);
+        name.set_is_visible(kind != Kind::Image);
         name.set_text(title(shot));
     }
-    if let Some(mut badge) = cx.get_mut(small.badge) {
-        badge.set_is_visible(page);
+    if let Some(mut play) = cx.get_mut(small.play) {
+        play.set_is_visible(kind == Kind::Video);
+    }
+    if let Some(mut on) = cx.get_mut(small.badge) {
+        on.set_is_visible(!badge.is_empty());
+        on.set_background_color(hex(if kind == Kind::Artifact { 0x7C3AED } else { 0x475569 }));
+    }
+    if let Some(mut l) = cx.get_mut(small.kind) {
+        l.set_text(badge);
     }
     if let Some(mut l) = cx.get_mut(small.title) {
         l.set_text(title(shot));
+        // An artifact's name has the color of its badge.
+        l.set_text_color(hex(if kind == Kind::Artifact { mix(0x8B5CF6, pal().text, 0.35) } else { pal().text }));
     }
     if let Some(mut l) = cx.get_mut(small.when) {
-        l.set_text(when(app, shot));
+        l.set_text(if kind == Kind::Artifact { ago(app, shot) } else { when(app, shot) });
     }
     if let Some(mut shape) = cx.get_mut(small.shape) {
         shape.set_accessibility_label(format!("{}, {}", title(shot), when(app, shot)));
-        shape.set_accessibility_hint(tr("Shows it large"));
+        shape.set_accessibility_hint(if is_seen_here(shot) { tr("Shows it large") } else { tr("Opens it in its app") });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filters_by_kind_and_sender() {
+        let shot = |origin, source| Shot { at_ms: 1, origin, title: String::new(), source };
+        let file = |name: &str| Source::File(name.into());
+        let shots = [
+            shot(Origin::Page, Source::Page("https://claude.ai/artifact/a".into(), 1, None)),
+            shot(Origin::Seen, file("a.PNG")),
+            shot(Origin::You, Source::Inside("chat.jsonl".into(), 1, 2)),
+            shot(Origin::Sent, file("a.mp4")),
+            shot(Origin::Sent, file("a.wav")),
+            shot(Origin::Sent, file("a.pdf")),
+        ];
+        let through = |name: &str| shots.iter().enumerate().filter(|(_, s)| passes(name, s)).map(|(i, _)| i).collect::<Vec<_>>();
+        let expected: [&[usize]; 8] = [&[0, 1, 2, 3, 4, 5], &[0], &[1, 2], &[3], &[4], &[5], &[0, 3, 4, 5], &[2]];
+        for (name, expected) in FILTERS.into_iter().zip(expected) {
+            assert_eq!(through(name), expected, "{name}");
+        }
+        assert_eq!(filter("videos"), "videos");
+        assert_eq!(filter("gone in a newer version"), "");
     }
 }

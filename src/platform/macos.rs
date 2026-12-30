@@ -141,6 +141,22 @@ pub fn home_dir() -> PathBuf {
     PathBuf::from(std::env::var("HOME").unwrap_or_default())
 }
 
+/// What Finder shows for a file: a frame of a video, a document's first page.
+pub fn thumbnail(path: &Path, side: i32) -> Option<drawnui::skia::Image> {
+    let folder = std::env::temp_dir().join("AgentSignals");
+    std::fs::create_dir_all(&folder).ok()?;
+    Command::new("qlmanage").args(["-t", "-s", &side.to_string(), "-o"]).arg(&folder).arg(path).output().ok()?;
+    let made = folder.join(format!("{}.png", path.file_name()?.to_string_lossy()));
+    let bytes = std::fs::read(&made).ok()?;
+    let _ = std::fs::remove_file(made);
+    drawnui::skia::Image::from_encoded(drawnui::skia::Data::new_copy(&bytes))
+}
+
+/// Shows a file in its folder.
+pub fn reveal(path: &Path) {
+    let _ = Command::new("open").arg("-R").arg(path).spawn();
+}
+
 /// Browsers that can draw a page into a picture.
 pub fn browsers() -> Vec<PathBuf> {
     ["Google Chrome", "Microsoft Edge", "Brave Browser", "Chromium"].map(|name| PathBuf::from(format!("/Applications/{name}.app/Contents/MacOS/{name}"))).to_vec()

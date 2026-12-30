@@ -548,7 +548,7 @@ fn period(hours: u64) -> &'static str {
     }
 }
 
-fn periods() -> Vec<Choice> {
+fn periods(_app: &App) -> Vec<Choice> {
     let choice = |hours: u64| {
         Choice::new(period(hours), move |app| app.map.hours == hours, move |app, cx| {
             app.map.hours = hours;
@@ -568,7 +568,7 @@ fn look(skin: Skin) -> &'static str {
     }
 }
 
-fn looks() -> Vec<Choice> {
+fn looks(_app: &App) -> Vec<Choice> {
     let choice = |skin: Skin| {
         Choice::new(look(skin), move |app| app.map.skin() == skin, move |app, cx| {
             dress(app, cx, skin);

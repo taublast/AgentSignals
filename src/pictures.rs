@@ -10,10 +10,9 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, LazyLock, Mutex};
 
-/// Pictures listed at most, and how much of a conversation is looked through for them.
-const MOST: usize = 240;
+/// How many are looked for at first, and then; after that the whole conversation is looked through.
 const FIRST: usize = 16;
-const DEPTH: u64 = 700_000_000;
+const MOST: usize = 240;
 const BLOCK: u64 = 24_000_000;
 /// The longer side of a small picture and of a large one, pixels.
 const SMALL: i32 = 360;
@@ -49,6 +48,44 @@ pub struct Shot {
     pub origin: Origin,
     pub title: String,
     pub source: Source,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Artifact,
+    Image,
+    Video,
+    Sound,
+    File,
+}
+
+impl Shot {
+    pub fn kind(&self) -> Kind {
+        let Source::File(path) = &self.source else {
+            return if matches!(self.source, Source::Page(..)) { Kind::Artifact } else { Kind::Image };
+        };
+        match extension(path).as_str() {
+            "png" | "jpg" | "jpeg" | "webp" | "gif" => Kind::Image,
+            "mp4" | "mov" | "webm" | "mkv" | "avi" | "m4v" => Kind::Video,
+            "wav" | "mp3" | "ogg" | "flac" | "m4a" | "aac" => Kind::Sound,
+            _ => Kind::File,
+        }
+    }
+}
+
+pub fn extension(path: &Path) -> String {
+    path.extension().unwrap_or_default().to_string_lossy().to_lowercase()
+}
+
+/// Opens a file in its app; one that could be a program is shown in its folder.
+pub fn open(path: &Path) {
+    const SAFE: [&str; 9] = ["pdf", "txt", "md", "csv", "json", "docx", "xlsx", "pptx", "log"];
+    let shot = Shot { at_ms: 0, origin: Origin::Sent, title: String::new(), source: Source::File(path.into()) };
+    if matches!(shot.kind(), Kind::Video | Kind::Sound) || SAFE.contains(&extension(path).as_str()) {
+        crate::platform::open_url(&path.to_string_lossy());
+    } else {
+        crate::platform::reveal(path);
+    }
 }
 
 /// The conversation file of a session.
@@ -96,7 +133,7 @@ pub fn scan(path: &Path, from: u64, to: u64, most: usize) -> Vec<Shot> {
     let mut pages: HashSet<String> = HashSet::new();
     let Ok(mut file) = File::open(path) else { return shots };
     let (mut end, mut size) = (to, BLOCK);
-    let floor = from.max(to.saturating_sub(DEPTH));
+    let floor = from;
     let mut block = Vec::new();
     let mut done = to;
     while end > floor && shots.len() < most {
@@ -153,6 +190,9 @@ pub fn scan(path: &Path, from: u64, to: u64, most: usize) -> Vec<Shot> {
 /// after it.
 static NEWS: Mutex<(u64, Vec<(bool, Vec<Shot>)>)> = Mutex::new((0, Vec::new()));
 
+/// Conversations looked through already: how far, and what they hold.
+static READ: LazyLock<Mutex<HashMap<String, (u64, Vec<Shot>)>>> = LazyLock::new(Default::default);
+
 /// Follows a session's pictures until another one is followed (or `stop`); `news` hands them out.
 pub fn follow(id: String, codex: bool) -> u64 {
     let turn = stop();
@@ -172,21 +212,34 @@ pub fn follow(id: String, codex: bool) -> u64 {
         let path = conversation(&id, codex);
         let long = || path.as_ref().and_then(|p| std::fs::metadata(p).ok()).map_or(0, |m| m.len());
         let mut read = long();
-        let mut mine = if codex { made(&id) } else { Vec::new() };
+        let mine = if codex { made(&id) } else { Vec::new() };
         let mut drawn = mine.len();
-        let look = |most: usize, mine: Vec<Shot>| {
-            let mut shots = path.as_ref().map(|p| scan(p, 0, read, most)).unwrap_or_default();
+        let known = READ.lock().unwrap().get(&id).filter(|(to, _)| *to <= read).cloned();
+        let mut goes_on = if let Some((to, before)) = known {
+            let mut shots = path.as_ref().map(|p| scan(p, to, read, usize::MAX)).unwrap_or_default();
+            shots.extend(before);
+            READ.lock().unwrap().insert(id.clone(), (read, shots.clone()));
             shots.extend(mine);
             shots.sort_by_key(|s| std::cmp::Reverse(s.at_ms));
-            shots
+            publish(true, shots)
+        } else {
+            // The newest ones at once: a long conversation takes seconds to look through.
+            let mut goes_on = true;
+            for most in [FIRST, MOST, usize::MAX] {
+                let mut shots = path.as_ref().map(|p| scan(p, 0, read, most)).unwrap_or_default();
+                let more = shots.len() >= most;
+                if !more {
+                    READ.lock().unwrap().insert(id.clone(), (read, shots.clone()));
+                }
+                shots.extend(mine.iter().cloned());
+                shots.sort_by_key(|s| std::cmp::Reverse(s.at_ms));
+                goes_on = publish(true, shots);
+                if !goes_on || !more {
+                    break;
+                }
+            }
+            goes_on
         };
-        // The newest ones at once: a long conversation takes seconds to look through.
-        let first = look(FIRST, mine.clone());
-        let more = first.len() >= FIRST;
-        let mut goes_on = publish(true, first);
-        if goes_on && more {
-            goes_on = publish(true, look(MOST, std::mem::take(&mut mine)));
-        }
         while goes_on {
             std::thread::sleep(std::time::Duration::from_secs(2));
             goes_on = NEWS.lock().unwrap().0 == turn;
@@ -314,7 +367,7 @@ fn line(path: &Path, at: u64, text: &[u8], shots: &mut Vec<Shot>, calls: &mut Ha
         let input = &part["input"];
         match part["name"].as_str() {
             Some("SendUserFile") => {
-                for file in input["files"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|f| is_picture_file(f)) {
+                for file in input["files"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|f| is_picture_file(f) || Path::new(f).is_file()) {
                     let title = input["caption"].as_str().filter(|c| !c.is_empty()).map_or_else(|| file_name(file), str::to_string);
                     shots.push(Shot { at_ms: when(), origin: Origin::Sent, title, source: Source::File(file.into()) });
                 }
@@ -548,6 +601,11 @@ fn address(path: &Path) -> String {
 }
 
 fn load(source: &Source, side: i32) -> Option<Image> {
+    if let Source::File(path) = source
+        && !is_picture_file(&path.to_string_lossy())
+    {
+        return crate::platform::thumbnail(path, side);
+    }
     let mut image = Image::from_encoded(Data::new_copy(&bytes(source)?))?;
     let mut side = side;
     if matches!(source, Source::Page(..)) {
