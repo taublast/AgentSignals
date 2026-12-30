@@ -66,7 +66,7 @@ fn passes(filter: &str, shot: &Shot) -> bool {
 fn filters(app: &App) -> Vec<Choice> {
     let choice = |filter: &'static str| {
         let count = app.gallery.all.iter().filter(|s| passes(filter, s)).count();
-        Choice::new(format!("{}  {count}", filter_name(filter)), move |app| app.gallery.filter == filter, move |app, cx| {
+        Choice::new(format!("{} ({count})", filter_name(filter)), move |app| app.gallery.filter == filter, move |app, cx| {
             app.gallery.filter = filter;
             save_settings(app);
             open(app, cx, None);
