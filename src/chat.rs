@@ -16,7 +16,7 @@ pub struct Chat {
     sent: Option<Sent>,
     /// The agent's last answer and when it came.
     pub answer: Option<(String, u64)>,
-    whole: bool,
+    pub whole: bool,
     /// The box the whole answer scrolls in.
     pub room: Handle<SkiaScroll>,
 }
@@ -241,7 +241,7 @@ pub fn composer(app: &mut App) -> Build<SkiaLayout> {
         .observe(|me, app: &App| {
             me.set_is_visible(app.chat.answer.is_some());
             if let Some((text, _)) = &app.chat.answer {
-                let flat = text.split_whitespace().take(60).collect::<Vec<_>>().join(" ");
+                let flat = md::gist(text, 60);
                 me.set_accessibility_label(format!("{}: {flat}", tr("Last answer")));
             }
         })
@@ -254,7 +254,7 @@ pub fn composer(app: &mut App) -> Build<SkiaLayout> {
             label("", 13).fill_x().max_lines(2).text_color(hex(pal().answer)).observe(|me, app: &App| {
                 me.set_is_visible(!app.chat.whole);
                 if let Some((text, _)) = &app.chat.answer {
-                    me.set_text(text.split_whitespace().take(80).collect::<Vec<_>>().join(" "));
+                    me.set_text(md::gist(text, 80));
                 }
             }),
             SkiaScroll::new()
@@ -269,11 +269,11 @@ pub fn composer(app: &mut App) -> Build<SkiaLayout> {
                     // The map and the messages keep their share of the window.
                     me.set_maximum_height_request((app.size.height * 0.28).clamp(110.0, 340.0));
                 })
-                .content(label("", 13).fill_x().padding((0, 0, 14, 0)).text_color(hex(pal().answer)).observe(|me, app: &App| {
+                .content(md::rich(13).fill_x().padding((0, 0, 14, 0)).observe(|me, app: &App| {
                     if let Some((text, _)) = &app.chat.answer
                         && app.chat.whole
                     {
-                        me.set_text(text.clone());
+                        me.set_text(md::source(text));
                     }
                 })),
         )),));

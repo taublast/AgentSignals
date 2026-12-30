@@ -13,6 +13,7 @@ mod http;
 mod hub;
 mod graph;
 mod map;
+mod md;
 mod mcp;
 mod i18n;
 mod icons;
@@ -1448,9 +1449,9 @@ fn answers_page(app: &mut App) -> Build<SkiaShape> {
                             me.set_text(entry.question.clone());
                         }
                     }),
-                    label("", 14).accessibility_role(Aria::TEXT).accessibility_text_selectable(true).observe(|me, app: &App| {
+                    md::rich(14).accessibility_role(Aria::TEXT).accessibility_text_selectable(true).observe(|me, app: &App| {
                         if let Some(entry) = opened(app) {
-                            me.set_text(entry.answer.clone());
+                            me.set_text(md::source(&entry.answer));
                         }
                     }),
                 ))),

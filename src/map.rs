@@ -376,7 +376,7 @@ pub fn refresh(app: &mut App, cx: &mut Cx) {
     let mut flights = Vec::new();
     for l in lines.iter().filter(|l| l.talk.at_ms > app.map.opened_at) {
         if app.map.flown.insert(l.talk.id.clone()) {
-            let words: String = l.talk.text.split_whitespace().take(20).collect::<Vec<_>>().join(" ");
+            let words: String = md::gist(&l.talk.text, 20);
             let words = if words.chars().count() > 44 { words.chars().take(43).collect::<String>() + "…" } else { words };
             flights.push(Flight { from: l.from.0.clone(), to: l.to.0.clone(), words, start: 0.0 });
         }
@@ -923,7 +923,7 @@ struct MessageCell {
     text: Handle<SkiaLabel>,
     /// The whole message, in a box of its own that scrolls.
     room: Handle<SkiaScroll>,
-    whole: Handle<SkiaLabel>,
+    whole: Handle<SkiaRichLabel>,
     /// Which message is open in it.
     open: std::cell::Cell<Option<std::sync::Arc<str>>>,
 }
@@ -993,7 +993,7 @@ fn message_cell() -> (Build<SkiaShape>, MessageCell) {
                 .scroll_bar_thumb_color(hex(pal().scroll_thumb))
                 .scroll_bar_track_color(Color::new(pal().scroll_track))
                 .assign(&mut handles.room)
-                .content(label("", 13).fill_x().padding((0, 0, 14, 0)).text_color(hex(pal().answer)).assign(&mut handles.whole)),
+                .content(md::rich(13).fill_x().padding((0, 0, 14, 0)).assign(&mut handles.whole)),
         )));
     (cell, handles)
 }
@@ -1002,7 +1002,7 @@ fn bind_message(cell: &MessageCell, app: &App, row: usize, cx: &mut Cx) {
     let Some(line) = app.map.lines.get(row) else { return };
     let whole = app.map.expanded.as_deref() == Some(&*line.talk.id);
     let when = trf("{age} ago", &[("age", &state::age(app.now.saturating_sub(line.talk.at_ms)))]);
-    let flat = line.talk.text.split_whitespace().take(60).collect::<Vec<_>>().join(" ");
+    let flat = md::gist(&line.talk.text, 60);
     if let Some(mut me) = cx.get_mut(cell.cell) {
         me.set_background_color(row_color(None, false, false));
         me.set_accessibility_label(trf("From {from} to {to}, {when}: {text}", &[("from", &line.from.1), ("to", &line.to.1), ("when", &when), ("text", &flat)]));
@@ -1026,7 +1026,7 @@ fn bind_message(cell: &MessageCell, app: &App, row: usize, cx: &mut Cx) {
         me.set_maximum_height_request(app.map.room.get());
     }
     if let Some(mut me) = cx.get_mut(cell.whole) {
-        me.set_text(if whole { line.talk.text.to_string() } else { String::new() });
+        me.set_text(if whole { md::source(&line.talk.text) } else { String::new() });
     }
     let open = whole.then(|| line.talk.id.clone());
     if cell.open.replace(open.clone()) != open {
@@ -1254,6 +1254,13 @@ mod tests {
         rest(&mut host);
         assert_eq!(host.ui.state.map.expanded, None);
         // The last answer under the field opens the same way.
+        let rich = "## Result\n\nThe **new build** is in `C:\\Users\\x_y_z`, see [the page](https://example.com).\n\n1. First, C:\\Users\\.claude\\save_page_1.jpg\n\n2. Second\n   - inner *point*\n\n**Open question:** ship it?\n- **A:** yes\n- **B:** no\n\n```\ncargo run --release\ncargo test\n```\n\nLast words.";
+        host.ui.state.chat.answer = Some((rich.into(), state::now_ms()));
+        host.ui.state.chat.whole = true;
+        host.ui.state_changed();
+        rest(&mut host);
+        if let Some(f) = &folder { host.save_png(&format!("{f}/rich.png")); }
+        host.ui.state.chat.whole = false;
         host.ui.state.chat.answer = Some((long.clone(), state::now_ms()));
         host.ui.state_changed();
         rest(&mut host);
