@@ -5,7 +5,7 @@ use crate::pictures::{self, Origin, Shot, Source};
 use drawnui::{Control, LayoutCx, PaintCx, Waker};
 use std::cell::Cell;
 
-const COLUMNS: i32 = 4;
+const COLUMNS: i32 = 3;
 
 #[derive(Default)]
 pub struct Gallery {
@@ -25,7 +25,7 @@ pub struct Gallery {
 struct Picture {
     layout: SkiaLayout,
     source: Option<Source>,
-    /// Whole and as large as there is room; else it fills its place.
+    /// Decoded at its full size.
     large: bool,
     waker: Option<Waker>,
 }
@@ -44,25 +44,16 @@ impl Control for Picture {
     }
 
     fn paint(&self, cx: &mut PaintCx) {
-        use drawnui::skia::{FilterMode, MipmapMode, Paint, SamplingOptions, canvas::SrcRectConstraint};
+        use drawnui::skia::{FilterMode, MipmapMode, Paint, SamplingOptions};
         let (Some(source), Some(waker)) = (&self.source, &self.waker) else { return };
         let Some(Some(image)) = pictures::picture(source, self.large, waker, cx.id) else { return };
         let (w, h, room) = (image.width() as f32, image.height() as f32, cx.rect);
         let smooth = SamplingOptions::new(FilterMode::Linear, MipmapMode::Linear);
-        let (wide, high) = (room.width() / w, room.height() / h);
-        if self.large {
-            // Never larger than it is.
-            let zoom = wide.min(high).min(cx.scale);
-            let (w, h) = (w * zoom, h * zoom);
-            let to = drawnui::skia::Rect::from_xywh((room.center_x() - w / 2.0).round(), (room.center_y() - h / 2.0).round(), w, h);
-            cx.canvas.draw_image_rect_with_sampling_options(&image, None, to, smooth, &Paint::default());
-        } else {
-            let zoom = wide.max(high);
-            let (sw, sh) = (room.width() / zoom, room.height() / zoom);
-            // Of a tall one the top: pages and phones begin there.
-            let from = drawnui::skia::Rect::from_xywh((w - sw) / 2.0, ((h - sh) / 2.0).min((h - sh) * 0.12), sw, sh);
-            cx.canvas.draw_image_rect_with_sampling_options(&image, Some((&from, SrcRectConstraint::Fast)), room, smooth, &Paint::default());
-        }
+        // Always whole, never larger than it is.
+        let zoom = (room.width() / w).min(room.height() / h).min(cx.scale);
+        let (w, h) = (w * zoom, h * zoom);
+        let to = drawnui::skia::Rect::from_xywh((room.center_x() - w / 2.0).round(), (room.center_y() - h / 2.0).round(), w, h);
+        cx.canvas.draw_image_rect_with_sampling_options(&image, None, to, smooth, &Paint::default());
     }
 }
 
@@ -342,7 +333,7 @@ fn cell() -> (Build<SkiaShape>, Small) {
             }
         })
         .children((SkiaStack::new().spacing(0).children((
-            SkiaLayer::new().fill_x().height_request(124).background_color(hex(mix(pal().bg, 0x000000, 0.18))).children((
+            SkiaLayer::new().fill_x().height_request(180).background_color(hex(mix(pal().bg, 0x000000, 0.18))).children((
                 picture(false).fill().assign(&mut small.picture),
                 SkiaSvg::from_string(icons::PANEL_TOP).width_request(34).height_request(34).tint_color(hex(pal().accent)).center().is_visible(false).assign(&mut small.page),
             )),
