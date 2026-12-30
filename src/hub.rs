@@ -459,10 +459,56 @@ pub struct Outgoing {
     pub idempotency_key: String,
 }
 
+/// The sender of what the user types in the window. Only `send_from_user` writes it: agents act on
+/// their user's word, so nobody else may use it.
+pub const USER: &str = "your user (typed in Agent Signals)";
+
+/// Whether a name passes itself off as the user, however it is spelled.
+fn as_user(from: &str) -> bool {
+    let plain: String = from.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
+    plain == "youruser" || plain.contains("typedinagentsignals")
+}
+
+/// A message the user typed in the window: its id, and what happens next in the user's language.
+pub fn send_from_user(shared: &Shared, session_id: &str, text: &str) -> Result<(String, &'static str)> {
+    let v = deliver(shared, Outgoing { session_id: session_id.into(), text: text.into(), from: USER.into(), ..Default::default() })?;
+    Ok((v["message_id"].as_str().unwrap_or_default().to_string(), fate(v["wake"].as_str().unwrap_or_default())))
+}
+
+/// The user's words for what `deliver` says in `wake`.
+pub fn fate(wake: &str) -> &'static str {
+    use crate::i18n::tr;
+    if wake.starts_with("waking") {
+        tr("Sent. It wakes up and reads it now.")
+    } else if wake.starts_with("not woken: the session is closed") {
+        tr("Sent. It reads it when you reopen the session.")
+    } else if wake.contains("when its turn ends") {
+        tr("Sent. It is working and reads it when its turn ends.")
+    } else if wake.contains("gets the message now") {
+        tr("Sent. It is working and gets it now.")
+    } else if wake.starts_with("held") {
+        tr("Sent. Codex paused this chat: press Resume there.")
+    } else {
+        tr("Sent. It reads it on its next turn.")
+    }
+}
+
+/// The last answer in a conversation, and when it came.
+pub fn last_answer(path: &std::path::Path, codex: bool) -> Option<(String, u64)> {
+    let page = read_page(path, codex, None, MAX_LIMIT, false).ok()?;
+    page.messages.into_iter().rev().find(|m| m.role == "assistant" && !m.commentary && !m.text.trim().is_empty()).map(|m| (m.text, m.at_ms))
+}
+
 /// Tells the sender of a message that it could not be handed over: a message from Agent Signals in
 /// the sender's own mailbox (a session, which is woken for it, or an outside agent).
 fn tell_sender(shared: &Shared, from: &str, text: String) {
     if from.is_empty() || from == "Agent Signals" {
+        return;
+    }
+    if from == USER {
+        let mut st = shared.lock().unwrap();
+        st.notice = Some(crate::state::Notice::Failed(text));
+        st.version += 1;
         return;
     }
     let out = |session_id: String, to_agent: String| Outgoing { session_id, to_agent, text: text.clone(), from: "Agent Signals".into(), ..Default::default() };
@@ -478,6 +524,16 @@ pub fn send(shared: &Shared, mut out: Outgoing) -> Result<Value> {
     if let Ok(me) = session(shared, &out.from) && me.session_id == out.from && session(shared, &me.name).is_ok_and(|s| s.session_id == me.session_id) {
         out.from = me.name;
     }
+    if as_user(&out.from) {
+        return Err(err("bad_request", "from names your user; give your own session or agent name"));
+    }
+    if as_user(&out.session_id) || as_user(&out.to_agent) {
+        return Err(err("bad_request", "your user reads your answers in your own chat: answer there"));
+    }
+    deliver(shared, out)
+}
+
+fn deliver(shared: &Shared, out: Outgoing) -> Result<Value> {
     if out.text.trim().is_empty() && out.attachments.is_empty() {
         return Err(err("bad_request", "nothing to send: text or attachments"));
     }
@@ -533,7 +589,7 @@ pub fn send(shared: &Shared, mut out: Outgoing) -> Result<Value> {
         // end of its turn instead, without that notice.
         if s.agent != "codex" && wake_claude && (idle || inbox_now) { wake(shared, &s.session_id, &out); }
         let mut st = shared.lock().unwrap();
-        let from = if out.from.is_empty() { "an agent".to_string() } else { out.from.clone() };
+        let from = if out.from.is_empty() { "an agent".to_string() } else if out.from == USER { "you".into() } else { out.from.clone() };
         let unread = mailbox::unread(&s.session_id);
         if unread > 0 {
             st.notes.insert(s.name.to_lowercase(), format!("📨 {unread} from {from}"));
@@ -600,7 +656,8 @@ pub fn dispatch_codex_pages(shared: &Shared, live: &std::collections::HashMap<u3
             }
             if !*started { return at.elapsed() < Duration::from_secs(600); }
             match crate::turn::codex_last_turn_stopped(id) {
-                Some(true) => { out.push((id.clone(), from.clone(), s.name.clone())); false }
+                // The user knows what they stopped.
+                Some(true) => { if from != USER { out.push((id.clone(), from.clone(), s.name.clone())); } false }
                 Some(false) => false,
                 None => at.elapsed() < Duration::from_secs(600),
             }
@@ -735,7 +792,11 @@ pub fn learn_inboxes(sessions: &[crate::state::Session], tried: &mut std::collec
 /// The line Claude Code's inbox takes to wake a session (a user turn), after the auth line: who
 /// wrote and where to read it. The message itself stays unread in the mailbox for read_inbox.
 pub(crate) fn inbox_lines(token: &str, from: &str, session_id: &str) -> String {
-    let body = format!("New Agent Signals message from {from}. Read it with read_inbox (session_id {session_id}). If it gives you work, do it now and report with send_message when done or blocked.");
+    let body = if from == USER {
+        format!("Your user typed a message for you in the Agent Signals window. Read it with read_inbox (session_id {session_id}) and answer it here, in this chat.")
+    } else {
+        format!("New Agent Signals message from {from}. Read it with read_inbox (session_id {session_id}). If it gives you work, do it now and report with send_message when done or blocked.")
+    };
     format!(
         "{}\n{}\n",
         json!({"type": "auth", "token": token}),
@@ -760,7 +821,8 @@ fn wake(shared: &Shared, session_id: &str, out: &Outgoing) {
     {
         let mut woken = WOKEN.lock().unwrap();
         let map = woken.get_or_insert_default();
-        if map.get(session_id).is_some_and(|t| t.elapsed() < Duration::from_secs(30)) {
+        // A user who writes again waits for an answer.
+        if out.from != USER && map.get(session_id).is_some_and(|t| t.elapsed() < Duration::from_secs(30)) {
             return;
         }
         map.insert(session_id.to_string(), Instant::now());
@@ -1111,6 +1173,16 @@ mod tests {
         assert_eq!(base64(b"fo"), "Zm8=");
         assert_eq!(base64(b"foo"), "Zm9v");
         assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn nobody_writes_as_the_user() {
+        let shared: Shared = Default::default();
+        for from in [USER, "Your User", "YOUR USER  (typed in agent signals)", "nick (typed in Agent Signals)"] {
+            let out: Outgoing = serde_json::from_value(json!({"to_agent": "grok", "text": "x", "from": from})).unwrap();
+            assert_eq!(send(&shared, out).unwrap_err().code, "bad_request", "{from}");
+        }
+        assert!(!as_user("web") && !as_user("user-tests"));
     }
 
     #[test]

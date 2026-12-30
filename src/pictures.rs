@@ -80,13 +80,29 @@ pub fn extension(path: &Path) -> String {
 
 /// Opens a file in its app; one that could be a program is shown in its folder.
 pub fn open(path: &Path) {
-    const SAFE: [&str; 9] = ["pdf", "txt", "md", "csv", "json", "docx", "xlsx", "pptx", "log"];
-    let shot = Shot { at_ms: 0, origin: Origin::Sent, title: String::new(), source: Source::File(path.into()) };
-    if matches!(shot.kind(), Kind::Video | Kind::Sound) || SAFE.contains(&extension(path).as_str()) {
+    if opens(path) {
         crate::platform::open_url(&path.to_string_lossy());
     } else {
         crate::platform::reveal(path);
     }
+}
+
+/// Whether a file opens in its app; the others are only shown in their folder.
+pub fn opens(path: &Path) -> bool {
+    const SAFE: [&str; 9] = ["pdf", "txt", "md", "csv", "json", "docx", "xlsx", "pptx", "log"];
+    let shot = Shot { at_ms: 0, origin: Origin::Sent, title: String::new(), source: Source::File(path.into()) };
+    shot.kind() != Kind::File || SAFE.contains(&extension(path).as_str())
+}
+
+/// Puts a picture or a file on the clipboard: a picture pastes as one, and as a file in a folder.
+pub fn copy(source: Source) {
+    std::thread::spawn(move || {
+        let Some(path) = file(&source) else { return };
+        let image = is_picture_file(&path.to_string_lossy()).then(|| std::fs::read(&path).ok().and_then(|b| Image::from_encoded(Data::new_copy(&b)))).flatten();
+        if let Err(e) = crate::platform::copy_file(&path, image.as_ref()) {
+            eprintln!("copy: {e}");
+        }
+    });
 }
 
 /// The conversation file of a session.

@@ -5,6 +5,7 @@ mod answers;
 mod hooks;
 mod setup;
 mod tasks;
+mod chat;
 mod codex;
 mod demo;
 mod gallery;
@@ -144,6 +145,7 @@ struct App {
     /// The Agent map beside the list.
     map: map::MapState,
     gallery: gallery::Gallery,
+    chat: chat::Chat,
 }
 
 /// The Answers screen: whose answers, the list once read, the search, the one open.
@@ -935,10 +937,12 @@ fn help_page() -> Build<SkiaScroll> {
             heading(tr("Attachments")),
             text(tr("Pictures and artifacts of a session, newest first: what the agent looked at, what you pasted, what it sent or made, and the artifacts it published. The paperclip in a row opens them; click one to see it large, the arrow keys go to the next.")),
             text(tr("On the Agent map the paperclip at an agent does the same, and the agent in the middle has its first ones under the map. Escape or ← brings you back to the map.")),
+            text(tr("Right-click a picture or a file to open it in its app, to show it in its folder or to copy it.")),
             )),
             SkiaStack::new().spacing(6).children((
             heading(tr("Agent map")),
             text(tr("Shows live who sends messages to whom. Click an agent to put it in the middle with everybody it talks to; click beside the agents to see everybody again. Right-click one for its menu, with its attachments. A click on a row of the list does the same and brings its terminal to the front. The frame has the color of what the session does.")),
+            text(tr("Write to the agent in the middle in the field under the map: Enter sends, Shift+Enter starts a new line. An idle agent wakes up and reads it, a working one gets it when its turn ends. Its last answer stands under the field. Send a message in a row's menu brings you there.")),
             )),
             SkiaStack::new().spacing(6).children((
             heading(tr("Keys")),
@@ -1776,6 +1780,7 @@ fn menu_panel() -> Build<SkiaShape> {
                     }),
                     // One slot again.
                     SkiaStack::new().children((
+                        menu_item("📨", tr("Send a message"), chat::open),
                         menu_item("💬", tr("Answers"), open_answers).observe(|me, app: &App| me.set_is_visible(!menu_is_codex(app))),
                         menu_item("📎", tr("Attachments"), open_pictures),
                     )),
@@ -1817,6 +1822,7 @@ fn menu_panel() -> Build<SkiaShape> {
                             cx.set_clipboard(m.name);
                         }
                     }),
+                    menu_item("📨", tr("Send a message"), chat::open),
                     menu_item("💬", tr("Answers"), open_answers).observe(|me, app: &App| me.set_is_visible(!menu_is_codex(app))),
                     menu_item("📎", tr("Attachments"), open_pictures),
                     menu_item("🔄", tr("Reopen"), |app, _cx| {
@@ -2609,6 +2615,7 @@ fn open_window() {
             button: MouseButton::Left,
             size: Size::default(),
             gallery: Default::default(),
+            chat: Default::default(),
             map: Default::default(),
         };
         Box::new(
@@ -2710,6 +2717,7 @@ mod menu_keys {
             button: MouseButton::Left,
             size: Size::default(),
             gallery: Default::default(),
+            chat: Default::default(),
             map: Default::default(),
         };
         let mut host = Headless::new(ui(app), 600, 600, 1.0);
@@ -2844,7 +2852,7 @@ mod menu_keys {
         open(&mut host);
         assert_eq!(focused(&host), "Pin to top", "the menu opens on its first item");
         assert_eq!(key(&mut host, "ArrowDown"), "Copy name");
-        assert_eq!(key(&mut host, "ArrowDown"), "Answers");
+        assert_eq!(key(&mut host, "ArrowDown"), "Send a message");
         assert_eq!(key(&mut host, "ArrowUp"), "Copy name");
 
         open_palette(&mut host.ui.state, &mut host.ui.tree.cx());

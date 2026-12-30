@@ -85,17 +85,26 @@ pub enum Kind {
     Claude,
     Codex,
     Other,
+    /// The user, who wrote from this window.
+    You,
 }
 
 impl Kind {
     pub fn color(self, skin: Skin) -> u32 {
         match (self, skin, skin.ink().dark) {
-            (Kind::Claude, Skin::Pond, _) => 0xFF8F78,
+            (Kind::You, ..) => skin.ink().text,
+            (Kind::Claude, Skin::Space, _) => 0x8FD6FF,
+            (Kind::Codex, Skin::Space, _) => 0xFFC861,
+            (Kind::Other, Skin::Space, _) => 0xD58CFF,
+            (Kind::Claude, Skin::Circuit, _) => 0x5CFF7E,
+            (Kind::Codex, Skin::Circuit, _) => 0xFFB347,
+            (Kind::Other, Skin::Circuit, _) => 0x6FD2FF,
+            (Kind::Claude, Skin::Pond, _) => 0xFFA9CB,
             (Kind::Codex, Skin::Pond, _) => 0x8DF2E2,
-            (Kind::Other, Skin::Pond, _) => 0xC9A6FF,
-            (Kind::Claude, Skin::Nature, _) => 0xFF7A3D,
+            (Kind::Other, Skin::Pond, _) => 0xB396FF,
+            (Kind::Claude, Skin::Nature, _) => 0xFFE03D,
             (Kind::Codex, Skin::Nature, _) => 0x3BD8F5,
-            (Kind::Other, Skin::Nature, _) => 0xCB8CFF,
+            (Kind::Other, Skin::Nature, _) => 0xD79BFF,
             (Kind::Claude, _, true) => 0xE58A68,
             (Kind::Claude, ..) => 0xC2572F,
             (Kind::Codex, _, true) => 0x2DD4BF,
@@ -105,8 +114,28 @@ impl Kind {
         }
     }
 
+    /// The same on the app's own page, beside the map: darker where that is light.
+    pub fn on_page(self, skin: Skin) -> u32 {
+        match (self, skin) {
+            (Kind::You, _) => pal().text,
+            (_, Skin::Classic) => self.color(skin),
+            _ if theme::is_dark() => self.color(skin),
+            _ => crate::mix(self.color(skin), 0x000000, 0.5),
+        }
+    }
+
+    /// The light its planet gives.
+    fn glow(self) -> u32 {
+        match self {
+            Kind::Claude => 0xE58A68,
+            Kind::Codex => 0x2DD4BF,
+            Kind::Other | Kind::You => 0xB59CFB,
+        }
+    }
+
     pub fn icon(self) -> &'static str {
         match self {
+            Kind::You => icons::USER,
             Kind::Claude => icons::ASTERISK,
             Kind::Codex => icons::CODEX,
             Kind::Other => icons::BOT,
@@ -516,7 +545,7 @@ fn planet(kind: Kind, seed: f32, side: i32) -> Option<Image> {
                 let air = (1.0 - step(1.0, 1.22, far)) * (0.25 + 0.75 * ((-x * 0.52 - y * 0.58) + 0.5).clamp(0.0, 1.0));
                 (blend(rgb(0x3FE8D8), color, cover), cover.max(air * air * 0.8))
             }
-            Kind::Other => {
+            Kind::Other | Kind::You => {
                 let wave = clouds(x * 1.5 + seed, y * 7.0, z * 1.5, 5);
                 let band = ((y * 9.0 + (wave - 0.5) * 5.0 + seed).sin() * 0.5 + 0.5) * 0.75 + wave * 0.25;
                 let mut color = blend(blend(rgb(0x3B1F87), rgb(0x9B7BF2), band * 1.4), rgb(0xF2E3FF), (band - 0.72) * 2.6);
@@ -1284,7 +1313,7 @@ impl Pen<'_> {
                     // The ball leaves room for its air or its ring.
                     let radius = spot.width() * 0.36;
                     let (glow, strong) = if agent.kind == Kind::Claude { (radius * 3.4, 95) } else { (radius * 2.4, 50) };
-                    let c = hex(color);
+                    let c = hex(agent.kind.glow());
                     self.fill.set_blend_mode(BlendMode::Plus).set_alpha_f(1.0);
                     self.fill.set_shader(radial(middle, glow, &[Color::from_argb(strong, c.r(), c.g(), c.b()), Color::from_argb(strong / 4, c.r(), c.g(), c.b()), Color::from_argb(0, c.r(), c.g(), c.b())]));
                     canvas.draw_circle(middle, glow, &self.fill);
@@ -1317,10 +1346,10 @@ impl Pen<'_> {
                     let photo = art.photo(match (pond, agent.kind) {
                         (true, Kind::Claude) => include_bytes!("../assets/map/lily-coral.png").as_slice(),
                         (true, Kind::Codex) => include_bytes!("../assets/map/lily-white.png"),
-                        (true, Kind::Other) => include_bytes!("../assets/map/lily-violet.png"),
+                        (true, Kind::Other | Kind::You) => include_bytes!("../assets/map/lily-violet.png"),
                         (false, Kind::Claude) => include_bytes!("../assets/map/poppy.png"),
                         (false, Kind::Codex) => include_bytes!("../assets/map/cornflower.png"),
-                        (false, Kind::Other) => include_bytes!("../assets/map/cosmos.png"),
+                        (false, Kind::Other | Kind::You) => include_bytes!("../assets/map/cosmos.png"),
                     });
                     self.put_down(photo, middle, radius * if pond { 2.0 } else { 1.84 }, hash(seed, 2, 2) * 360.0, if pond { 5.0 } else { 2.5 } * scale);
                     self.state(agent, middle, ring(scene.skin, body.width()), scene.lit == Some(i));
@@ -1515,7 +1544,7 @@ impl Pen<'_> {
         let photo = art.photo(match kind {
             Kind::Claude => include_bytes!("../assets/map/butterfly-orange.png").as_slice(),
             Kind::Codex => include_bytes!("../assets/map/butterfly-blue.png"),
-            Kind::Other => include_bytes!("../assets/map/butterfly-violet.png"),
+            Kind::Other | Kind::You => include_bytes!("../assets/map/butterfly-violet.png"),
         });
         let flap = 0.22 + 0.78 * (self.seconds() * 11.0 + beat).sin().abs();
         let turn = way.y.atan2(way.x).to_degrees() + 90.0;

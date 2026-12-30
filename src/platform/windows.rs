@@ -78,6 +78,72 @@ pub fn reveal(path: &Path) {
     let _ = std::process::Command::new("explorer.exe").raw_arg(format!("/select,\"{}\"", path.display())).spawn();
 }
 
+/// Puts a file on the clipboard, and the picture in it: each program pastes what it can.
+pub fn copy_file(path: &Path, image: Option<&drawnui::skia::Image>) -> Result<()> {
+    use drawnui::skia::{AlphaType, Color, ColorType, EncodedImageFormat, ImageInfo, surfaces};
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData};
+    use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+    const DIB: u32 = 8;
+    const HDROP: u32 = 15;
+    let mut parts: Vec<(u32, Vec<u8>)> = Vec::new();
+    if let Some(image) = image {
+        if let Some(png) = image.encode(None, EncodedImageFormat::PNG, None) {
+            parts.push((unsafe { RegisterClipboardFormatW(windows::core::w!("PNG")) }, png.as_bytes().to_vec()));
+        }
+        // Without transparency, for programs that know nothing else; rows from the bottom.
+        let (w, h) = (image.width(), image.height());
+        let info = ImageInfo::new((w, h), ColorType::BGRA8888, AlphaType::Premul, None);
+        let row = w as usize * 4;
+        let mut pixels = vec![0_u8; row * h as usize];
+        if let Some(mut surface) = surfaces::raster(&info, None, None) {
+            surface.canvas().clear(Color::WHITE).draw_image(image, (0, 0), None);
+            if surface.read_pixels(&info, &mut pixels, row, (0, 0)) {
+                let mut dib = Vec::with_capacity(40 + pixels.len());
+                for n in [40, w, h, 1 | 32 << 16, 0, pixels.len() as i32, 0, 0, 0, 0] {
+                    dib.extend(n.to_le_bytes());
+                }
+                pixels.chunks_exact(row).rev().for_each(|line| dib.extend(line));
+                parts.push((DIB, dib));
+            }
+        }
+    }
+    // DROPFILES: where the names begin, a point, not in the frame, wide letters; then the names.
+    let mut files: Vec<u8> = [20, 0, 0, 0, 1_i32].iter().flat_map(|n| n.to_le_bytes()).collect();
+    files.extend(path.as_os_str().encode_wide().chain([0, 0]).flat_map(u16::to_le_bytes));
+    parts.push((HDROP, files));
+    unsafe {
+        // Another program may hold it for a moment.
+        let mut open = OpenClipboard(None);
+        for _ in 0..10 {
+            if open.is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            open = OpenClipboard(None);
+        }
+        open.map_err(|e| e.to_string())?;
+        let put = || -> windows::core::Result<()> {
+            EmptyClipboard()?;
+            for (format, bytes) in &parts {
+                let memory = GlobalAlloc(GMEM_MOVEABLE, bytes.len())?;
+                let to = GlobalLock(memory);
+                if to.is_null() {
+                    return Err(windows::core::Error::from_thread());
+                }
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), to.cast(), bytes.len());
+                let _ = GlobalUnlock(memory);
+                // The clipboard owns the memory from here on.
+                SetClipboardData(*format, Some(windows::Win32::Foundation::HANDLE(memory.0)))?;
+            }
+            Ok(())
+        };
+        let result = put().map_err(|e| e.to_string());
+        let _ = CloseClipboard();
+        result
+    }
+}
+
 /// Browsers that can draw a page into a picture; Edge comes with Windows.
 pub fn browsers() -> Vec<PathBuf> {
     let programs = ["Microsoft\\Edge\\Application\\msedge.exe", "Google\\Chrome\\Application\\chrome.exe"];
@@ -949,6 +1015,16 @@ mod env_tests {
         unsafe { std::env::set_var("AS_ENV_PROBE", "x1") };
         let got = super::process_env(std::process::id(), &["AS_ENV_PROBE", "AS_NOT_SET"]).unwrap();
         assert_eq!(got, vec![Some("x1".to_string()), None]);
+    }
+
+    /// Takes the clipboard of whoever runs it: `cargo test -- --ignored copies_a_picture`.
+    #[test]
+    #[ignore]
+    fn copies_a_picture() {
+        let path = std::fs::canonicalize("assets/map/lily-coral.png").unwrap();
+        let path = std::path::PathBuf::from(path.to_string_lossy().trim_start_matches(r"\\?\"));
+        let image = drawnui::skia::Image::from_encoded(drawnui::skia::Data::new_copy(&std::fs::read(&path).unwrap()));
+        super::copy_file(&path, image.as_ref()).unwrap();
     }
 
     #[test]

@@ -157,6 +157,19 @@ pub fn reveal(path: &Path) {
     let _ = Command::new("open").arg("-R").arg(path).spawn();
 }
 
+/// Puts a picture, or any other file, on the clipboard.
+pub fn copy_file(path: &Path, image: Option<&drawnui::skia::Image>) -> Result<()> {
+    let mut file = path.to_path_buf();
+    let mut what = "set the clipboard to (POSIX file (item 1 of argv))";
+    if let Some(png) = image.and_then(|i| i.encode(None, drawnui::skia::EncodedImageFormat::PNG, None)) {
+        file = std::env::temp_dir().join("AgentSignals-copy.png");
+        std::fs::write(&file, png.as_bytes()).map_err(|e| e.to_string())?;
+        what = "set the clipboard to (read (POSIX file (item 1 of argv)) as «class PNGf»)";
+    }
+    let done = Command::new("osascript").args(["-e", "on run argv", "-e", what, "-e", "end run"]).arg(&file).output().map_err(|e| e.to_string())?;
+    if done.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&done.stderr).into_owned()) }
+}
+
 /// Browsers that can draw a page into a picture.
 pub fn browsers() -> Vec<PathBuf> {
     ["Google Chrome", "Microsoft Edge", "Brave Browser", "Chromium"].map(|name| PathBuf::from(format!("/Applications/{name}.app/Contents/MacOS/{name}"))).to_vec()

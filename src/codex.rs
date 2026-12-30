@@ -401,7 +401,11 @@ pub fn queue_inbox(id: &str, from: &str, pending: impl FnOnce() -> bool) -> Resu
     let cli = crate::setup::codex_cli().ok_or("Codex CLI not found")?;
     if !pending() { return Ok(()); }
     let from = if from.is_empty() { "an agent" } else { from };
-    let notice = format!("Agent Signals: new message from {from}. Read it with read_inbox (session_id {id}). If it gives you work, do that work now in this turn and report with send_message when it is done or when you are blocked. A short reply alone does not finish the turn.");
+    let notice = if from == crate::hub::USER {
+        format!("Agent Signals: your user typed a message for you in its window. Read it with read_inbox (session_id {id}), do what it asks now, in this turn, and answer here in this chat.")
+    } else {
+        format!("Agent Signals: new message from {from}. Read it with read_inbox (session_id {id}). If it gives you work, do that work now in this turn and report with send_message when it is done or when you are blocked. A short reply alone does not finish the turn.")
+    };
     let (ok, _) = crate::setup::run(crate::setup::hidden(&cli).args(["queue", "--thread", id, "--message", &notice]))?;
     if ok { Ok(()) } else { Err("codex queue unavailable or rejected".into()) }
 }

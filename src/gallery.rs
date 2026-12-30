@@ -29,6 +29,8 @@ pub struct Gallery {
     open: Option<usize>,
     /// It was opened from the map.
     direct: bool,
+    /// Whose right-click menu is open.
+    pub menu: Option<Rc<Shot>>,
     /// What the strip under the map shows.
     first: Vec<Rc<Shot>>,
     /// The strip was built anew and shows nothing yet.
@@ -192,10 +194,10 @@ fn put(cx: &mut Cx, at: Handle<Picture>, shot: Option<&Shot>, page: bool) {
 }
 
 /// A session's conversation: its id, the session's name, and whether it is Codex.
-type Talk = (String, String, bool);
+pub type Talk = (String, String, bool);
 
 /// The session of an agent on the map (its name in lower case), open or closed.
-fn talk(app: &App, key: &str) -> Option<Talk> {
+pub fn talk(app: &App, key: &str) -> Option<Talk> {
     let open = app.sessions.iter().find(|s| s.name.to_lowercase() == key).map(|s| (s.transcript_id().to_string(), s.name.clone(), s.codex));
     open.or_else(|| app.inactive.iter().find(|s| s.label.to_lowercase() == key).map(|s| (s.id.clone(), s.label.clone(), s.codex)))
 }
@@ -348,12 +350,20 @@ fn fit(app: &App) -> usize {
 
 /// The attachments of the agent in the map's middle: a tile that opens them all, then the first ones.
 pub fn strip(app: &mut App) -> Build<SkiaLayout> {
-    let tile = || SkiaShape::new().corner_radius(8).width_request(THUMB.width).height_request(THUMB.height).background_color(hex(pal().row)).stroke_color(hex(pal().border)).stroke_width(1.2).accessibility_role(Aria::BUTTON).animation_tapped(SkiaTouchAnimation::Ripple);
+    let tile = || SkiaShape::new().corner_radius(8).width_request(THUMB.width).height_request(THUMB.height).background_color(hex(pal().row)).stroke_color(hex(pal().border)).stroke_width(1.2).accessibility_role(Aria::BUTTON).animation_tapped(SkiaTouchAnimation::Ripple).consume_gestures(|_me, app: &mut App, _cx, gesture| {
+        // Every button taps: remember which one pressed.
+        app.button = gesture.button;
+        false
+    });
     let all = tile()
         .accessibility_hint(tr("Shows all of them"))
         .on_hovered(|me, _app: &mut App, _cx, on| me.set_background_color(hex(if on { mix(pal().row, pal().hover_toward, pal().hover_control) } else { pal().row })))
         .observe(|me, app: &App| me.set_accessibility_label(trf("Attachments of {name}", &[("name", &app.gallery.name)])))
-        .on_tapped(|_me, app: &mut App, cx| map::show(app, cx, map::Side::Pictures))
+        .on_tapped(|_me, app: &mut App, cx| {
+            if app.button == MouseButton::Left {
+                map::show(app, cx, map::Side::Pictures);
+            }
+        })
         .children((SkiaStack::new().spacing(2).center().children((
             SkiaSvg::from_string(icons::PAPERCLIP).width_request(20).height_request(20).tint_color(hex(pal().text)).horizontal_options(LayoutOptions::Center),
             label(tr("Attachments"), 12).text_color(hex(pal().text)).max_lines(1).horizontal_options(LayoutOptions::Center),
@@ -369,7 +379,15 @@ pub fn strip(app: &mut App) -> Build<SkiaLayout> {
                 .assign(&mut t.shape)
                 .observe(move |me, app: &App| me.set_is_visible(i < app.gallery.first.len().min(fit(app))))
                 .on_hovered(move |me, app: &mut App, _cx, on| me.set_stroke_color(frame(app, i, on)))
-                .on_tapped(move |_me, app: &mut App, cx| open_first(app, cx, i))
+                .on_tapped(move |_me, app: &mut App, cx| {
+                    if app.button == MouseButton::Left {
+                        open_first(app, cx, i);
+                    }
+                })
+                .on_context_menu(move |_me, app: &mut App, cx, at| {
+                    let shot = app.gallery.first.get(i).cloned();
+                    open_picture_menu(app, cx, shot, at.location)
+                })
                 .children((
                     label("", 11).text_color(hex(pal().text)).max_lines(3).center().margin(8).is_visible(false).assign(&mut t.name),
                     picture(false, false).fill().margin(2).assign(&mut t.picture),
@@ -440,6 +458,72 @@ fn open_first(app: &mut App, cx: &mut Cx, i: usize) {
     app.gallery.direct = true;
 }
 
+/// The right-click menu of a picture, wherever it is shown.
+fn open_picture_menu(app: &mut App, cx: &mut Cx, shot: Option<Rc<Shot>>, at: Point) -> bool {
+    let Some(shot) = shot else { return false };
+    app.menu = None;
+    app.gallery.menu = Some(shot.clone());
+    show_popup(app, cx, picture_menu(&shot), at);
+    true
+}
+
+fn picture_menu(shot: &Shot) -> Build<SkiaShape> {
+    let mut items = Vec::new();
+    match &shot.source {
+        Source::Page(_, _, made_from) => {
+            items.push(menu_item("↗", tr("Open in the browser"), |app, _cx| launch(app.gallery.menu.take())));
+            if made_from.is_some() {
+                items.push(menu_item("📂", tr("Show in folder"), |app, _cx| show_in_folder(app.gallery.menu.take())));
+            }
+            items.push(menu_item("🔗", tr("Copy link"), |app, cx| {
+                if let Some(Source::Page(url, ..)) = app.gallery.menu.take().map(|s| s.source.clone()) {
+                    cx.set_clipboard(url);
+                }
+            }));
+        }
+        source => {
+            if !matches!(source, Source::File(path) if !pictures::opens(path)) {
+                items.push(menu_item("↗", tr("Open in its app"), |app, _cx| launch(app.gallery.menu.take())));
+            }
+            items.push(menu_item("📂", tr("Show in folder"), |app, _cx| show_in_folder(app.gallery.menu.take())));
+            items.push(menu_item("📋", tr("Copy"), |app, _cx| {
+                if let Some(shot) = app.gallery.menu.take() {
+                    pictures::copy(shot.source.clone());
+                }
+            }));
+        }
+    }
+    SkiaShape::new().corner_radius(8).background_color(hex(pal().panel)).stroke_color(hex(pal().border)).stroke_width(1.55).width_request(MENU_WIDTH).padding((4, 4, 4, 4)).children(SkiaStack::new().children((
+        label(&title(shot), 12).text_color(hex(pal().text_soft)).max_lines(1).padding((12, 4, 12, 4)),
+        SkiaShape::new().fill_x().height_request(1).margin((4, 0, 4, 4)).background_color(hex(pal().border)),
+        SkiaStack::new().accessibility_role(Aria::MENU).accessibility_label(trf("Menu of {name}", &[("name", &title(shot))])).children(items),
+    )))
+}
+
+/// Opens it outside: a page in the browser, a file in its app.
+fn launch(shot: Option<Rc<Shot>>) {
+    match shot.map(|s| s.source.clone()) {
+        Some(Source::Page(url, ..)) => platform::open_url(&url),
+        // One inside a conversation is written to a file first.
+        Some(source) => drop(std::thread::spawn(move || {
+            if let Some(file) = pictures::file(&source) {
+                pictures::open(&file);
+            }
+        })),
+        None => {}
+    }
+}
+
+fn show_in_folder(shot: Option<Rc<Shot>>) {
+    let Some(source) = shot.map(|s| s.source.clone()) else { return };
+    std::thread::spawn(move || {
+        let path = if let Source::Page(_, _, made_from) = source { made_from } else { pictures::file(&source) };
+        if let Some(path) = path {
+            platform::reveal(&path);
+        }
+    });
+}
+
 /// Escape: from the large picture to all of them (or to the map it was opened from), then back.
 pub fn escape(app: &mut App, cx: &mut Cx) {
     if app.gallery.open.is_some() && !app.gallery.direct { open(app, cx, None) } else { leave(app, cx) }
@@ -497,8 +581,13 @@ fn is_page(app: &App) -> bool {
     shown(app).is_some_and(|s| s.origin == Origin::Page)
 }
 
-fn shown(app: &App) -> Option<&Shot> {
-    app.gallery.shots.get(app.gallery.open?).map(|s| &**s)
+fn shown(app: &App) -> Option<&Rc<Shot>> {
+    app.gallery.shots.get(app.gallery.open?)
+}
+
+fn large_menu(app: &mut App, cx: &mut Cx, at: Point) -> bool {
+    let shot = shown(app).cloned();
+    open_picture_menu(app, cx, shot, at)
 }
 
 fn title(shot: &Shot) -> String {
@@ -596,17 +685,7 @@ pub fn panel(app: &mut App) -> Build<SkiaShape> {
                     tool_button(|_| ("›", tr("Next"))).on_tapped(|_me, app: &mut App, cx| {
                         step(app, cx, 1);
                     }),
-                    tool_button(|app| ("↗", if is_page(app) { tr("Open in the browser") } else { tr("Open in its app") })).on_tapped(|_me, app: &mut App, _cx| {
-                        if let Some(Source::Page(url, ..)) = shown(app).map(|s| &s.source) {
-                            platform::open_url(url);
-                        } else if let Some(source) = shown(app).map(|s| s.source.clone()) {
-                            std::thread::spawn(move || {
-                                if let Some(file) = pictures::file(&source) {
-                                    platform::open_url(&file.to_string_lossy());
-                                }
-                            });
-                        }
-                    }),
+                    tool_button(|app| ("↗", if is_page(app) { tr("Open in the browser") } else { tr("Open in its app") })).on_tapped(|_me, app: &mut App, _cx| launch(shown(app).cloned())),
                 )),
                 label("", 13).row(1).center().text_color(hex(pal().text_soft)).accessibility_role(Aria::TEXT).observe(|me, app: &App| {
                     me.set_is_visible(is_page(app));
@@ -623,12 +702,12 @@ pub fn panel(app: &mut App) -> Build<SkiaShape> {
                     .scroll_bar_track_color(Color::new(pal().scroll_track))
                     .assign(&mut app.gallery.scroll)
                     .observe(|me, app: &App| me.set_is_visible(is_page(app)))
-                    .content(picture(true, true).fill_x().assign(&mut app.gallery.page).accessibility_role(Aria::IMG).observe(|me, app: &App| {
+                    .content(picture(true, true).fill_x().assign(&mut app.gallery.page).accessibility_role(Aria::IMG).on_context_menu(|_me, app: &mut App, cx, at| large_menu(app, cx, at.location)).observe(|me, app: &App| {
                         if let Some(shot) = shown(app) {
                             me.set_accessibility_label(title(shot));
                         }
                     })),
-                picture(true, false).fill().row(1).assign(&mut app.gallery.large).accessibility_role(Aria::IMG).observe(|me, app: &App| {
+                picture(true, false).fill().row(1).assign(&mut app.gallery.large).accessibility_role(Aria::IMG).on_context_menu(|_me, app: &mut App, cx, at| large_menu(app, cx, at.location)).observe(|me, app: &App| {
                     me.set_is_visible(!is_page(app));
                     if let Some(shot) = shown(app) {
                         me.set_accessibility_label(title(shot));
@@ -666,7 +745,7 @@ struct Small {
 
 fn cell() -> (Build<SkiaShape>, Small) {
     let index = Rc::new(Cell::new(0));
-    let tapped = index.clone();
+    let (tapped, asked) = (index.clone(), index.clone());
     let mut small = Small { shape: Handle::default(), picture: Handle::default(), name: Handle::default(), badge: Handle::default(), kind: Handle::default(), play: Handle::default(), title: Handle::default(), when: Handle::default(), index };
     let shape = SkiaShape::new()
         .fill_x()
@@ -694,6 +773,10 @@ fn cell() -> (Build<SkiaShape>, Small) {
                 Source::File(path) if !is_seen_here(&shot) => pictures::open(path),
                 _ => open(app, cx, Some(tapped.get())),
             }
+        })
+        .on_context_menu(move |_me, app: &mut App, cx, at| {
+            let shot = app.gallery.shots.get(asked.get()).cloned();
+            open_picture_menu(app, cx, shot, at.location)
         })
         .children((SkiaStack::new().spacing(0).children((
             SkiaLayer::new().fill_x().height_request(180).background_color(hex(mix(pal().bg, 0x000000, 0.18))).children((

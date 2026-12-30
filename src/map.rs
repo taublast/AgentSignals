@@ -105,6 +105,11 @@ impl MapState {
         self.selected.as_ref().map(|s| s.0.clone())
     }
 
+    /// Whether a message the list shows was read.
+    pub fn has_read(&self, id: &str) -> bool {
+        self.lines.iter().any(|l| *l.talk.id == *id && l.talk.read)
+    }
+
     /// Whether the attachments were opened from the map, which comes back after them.
     pub fn waits(&self) -> bool {
         self.kept.is_some()
@@ -195,6 +200,7 @@ pub fn show(app: &mut App, cx: &mut Cx, side: Side) {
         app.map.hovered = None;
         app.map.hovered_line = None;
         app.map.thumbs.clear();
+        chat::left(app);
         let skin = app.map.skin();
         app.map.scene.take();
         app.map.wear(skin);
@@ -291,6 +297,9 @@ pub fn fit(app: &mut App, cx: &mut Cx) {
 /// Who a message names: its key, its name to show, its program.
 fn who(app: &App, talk_name: &str, direct: bool, pretty: &HashMap<String, String>) -> (String, String, Kind) {
     let named = |name: String, kind: Kind| (name.to_lowercase(), name, kind);
+    if talk_name == hub::USER {
+        return (hub::USER.to_string(), tr("You").to_string(), Kind::You);
+    }
     if traffic::is_id(talk_name) {
         if let Some((name, kind)) = app.map.names.get(talk_name) {
             return named(name.clone(), *kind);
@@ -313,6 +322,7 @@ pub fn refresh(app: &mut App, cx: &mut Cx) {
         return;
     }
     gallery::follow_map(app, cx);
+    chat::follow(app, cx);
     let now = state::now_ms();
     // An arrow comes to rest on time, not with the next message.
     let rests = {
@@ -612,10 +622,10 @@ fn looks(_app: &App) -> Vec<Choice> {
 
 fn panel(app: &mut App) -> Build<SkiaShape> {
     let scene = app.map.scene.clone();
-    let strip = gallery::strip(app);
+    let (strip, composer) = (gallery::strip(app), chat::composer(app));
     let legend = |kind: Kind, text: &'static str| {
         SkiaRow::new().spacing(5).children((
-            SkiaSvg::from_string(kind.icon()).width_request(12).height_request(12).tint_color(hex(kind.color(Skin::Classic))).vertical_options(LayoutOptions::Center),
+            SkiaSvg::from_string(kind.icon()).width_request(12).height_request(12).vertical_options(LayoutOptions::Center).observe(move |me, app: &App| me.set_tint_color(hex(kind.on_page(app.map.skin())))),
             label(text, 12).text_color(hex(pal().text_soft)).vertical_options(LayoutOptions::Center),
         ))
     };
@@ -628,8 +638,8 @@ fn panel(app: &mut App) -> Build<SkiaShape> {
         // Its parts keep their own: with one for all, every frame would record the whole panel.
         .use_cache(CacheType::None)
         .assign(&mut app.map.panel)
-        .children(SkiaGrid::new().fill().column_definitions("1, *").row_definitions("Auto, 2*, 1, Auto, Auto, *").row_spacing(0).column_spacing(0).children((
-            SkiaShape::new().fill().row_span(6).background_color(hex(pal().border)),
+        .children(SkiaGrid::new().fill().column_definitions("1, *").row_definitions("Auto, 2*, 1, Auto, Auto, Auto, *").row_spacing(0).column_spacing(0).children((
+            SkiaShape::new().fill().row_span(7).background_color(hex(pal().border)),
             // Header: what it is and how much, the time it covers, close; the colors under it.
             SkiaStack::new().column(1).fill_x().spacing(8).padding((14, 10, 10, 8)).children((
                 SkiaGrid::new().fill_x().column_definitions("*, Auto, Auto, Auto").column_spacing(8).children((
@@ -684,8 +694,9 @@ fn panel(app: &mut App) -> Build<SkiaShape> {
             )),
             SkiaShape::new().column(1).row(2).fill_x().height_request(1).background_color(hex(pal().border)),
             strip.column(1).row(3),
+            composer.column(1).row(4),
             // Whose messages the list shows; the X shows all again.
-            SkiaRow::new().column(1).row(4).height_request(34).spacing(4).padding((14, 7, 10, 5)).children((
+            SkiaRow::new().column(1).row(5).height_request(34).spacing(4).padding((14, 7, 10, 5)).children((
                 label("", 13).text_color(hex(pal().text)).vertical_options(LayoutOptions::Center).accessibility_role(Aria::HEADING).observe(|me, app: &App| {
                     me.set_text(app.map.selected.as_ref().map_or(tr("All messages").to_string(), |s| trf("Messages of {name}", &[("name", &s.1)])));
                 }),
@@ -693,7 +704,7 @@ fn panel(app: &mut App) -> Build<SkiaShape> {
             )),
             SkiaScroll::new()
                 .column(1)
-                .row(5)
+                .row(6)
                 .fill()
                 .scroll_bar(SkiaScrollBar::new().is_draggable(true).thickness(6))
                 .scroll_bar_thumb_color(hex(pal().scroll_thumb))
@@ -719,6 +730,8 @@ fn dress(app: &mut App, cx: &mut Cx, skin: Skin) {
     for (key, kind, middle) in app.map.cards.clone() {
         cx.add_child(app.map.graph, card(key, kind, middle, skin));
     }
+    // The names in the list have the look's colors.
+    cx.items_reset(app.map.feed);
     redraw(app, cx, Dirty::MEASURE);
     animate(app, cx);
 }
@@ -824,7 +837,7 @@ fn card(key: String, kind: Kind, middle: bool, skin: Skin) -> Build<SkiaShape> {
                 let values: Vec<(&str, &str)> = values.iter().map(|(k, v)| (*k, v.as_str())).collect();
                 let label = trf("{name}: sent {sent}, received {received}, unread {unread}", &values);
                 let status = session.as_ref().map_or(tr("closed").to_string(), |s| status_words(s, false));
-                me.set_accessibility_label(format!("{label}, {status}"));
+                me.set_accessibility_label(if kind == Kind::You { label } else { format!("{label}, {status}") });
             }
         })
         .on_hovered(move |me, app: &mut App, cx, on| {
@@ -941,7 +954,7 @@ fn bind_message(cell: &MessageCell, app: &App, row: usize, cx: &mut Cx) {
     for (handle, side) in [(cell.from, &line.from), (cell.to, &line.to)] {
         if let Some(mut me) = cx.get_mut(handle) {
             me.set_text(side.1.clone());
-            me.set_text_color(hex(side.2.color(Skin::Classic)));
+            me.set_text_color(hex(side.2.on_page(app.map.skin())));
         }
     }
     if let Some(mut me) = cx.get_mut(cell.when) {
@@ -1100,11 +1113,53 @@ mod tests {
             rest(&mut host);
             assert_eq!((host.ui.state.map.side, host.ui.state.map.cards[0].0.as_str(), host.ui.state.gallery.all.len()), (Side::Map, "release", 9), "back by {back}");
         }
+        // A right click on a picture opens its menu, and no picture.
+        let place = |host: &drawnui::testing::Headless<App>, label: &str| host.ui.accessibility_nodes().iter().find(|n| n.label.starts_with(label)).map(|n| (n.id, n.rect.center())).unwrap_or_else(|| panic!("{label}"));
+        let (_, at) = place(&host, "Shot 1,");
+        click(&mut host, MouseButton::Right, at);
+        assert_eq!((host.ui.state.map.side, host.ui.state.gallery.menu.as_ref().map(|s| s.title.as_str())), (Side::Map, Some("Shot 1")));
+        assert!(has(&host, "Open in its app") && has(&host, "Show in folder") && has(&host, "Copy"));
+        if let Some(f) = &folder { host.save_png(&format!("{f}/picture-menu.png")); }
+        close_popup(&mut host.ui.state, &mut host.ui.tree.cx());
+        host.ui.state_changed();
+        rest(&mut host);
+        // A message typed to the one in the middle; it is the user's, in the list too.
+        let typed = |host: &drawnui::testing::Headless<App>| chat::draft(&host.ui.state).to_string();
+        let (_, at) = place(&host, "Message to release");
+        click(&mut host, MouseButton::Left, at);
+        host.type_text("Ship it");
+        rest(&mut host);
+        assert_eq!(typed(&host), "Ship it");
+        if let Some(f) = &folder { host.save_png(&format!("{f}/typing.png")); }
+        host.press_key("Enter");
+        for _ in 0..20 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            host.frame_after(50.0);
+        }
+        assert_eq!(typed(&host), "");
+        let line = &host.ui.state.map.lines[0];
+        assert_eq!((line.from.2, line.to.1.as_str(), &*line.talk.text), (Kind::You, "release", "Ship it"));
+        assert!(has(&host, "Sent. It wakes up"));
+        if let Some(f) = &folder { host.save_png(&format!("{f}/sent.png")); }
+        // What is typed stays with its agent; the list's menu leads to the field.
+        let (_, at) = place(&host, "Message to release");
+        click(&mut host, MouseButton::Left, at);
+        host.type_text("Later");
+        for (pid, name, text) in [(5, "tests", ""), (4, "release", "Later")] {
+            host.ui.state.menu = Some(Menu { name: name.into(), pid, closed: None, at: Point::default(), confirm: false, modes: false });
+            chat::open(&mut host.ui.state, &mut host.ui.tree.cx());
+            host.ui.state_changed();
+            rest(&mut host);
+            let typed = typed(&host);
+            assert_eq!((host.ui.state.map.cards[0].0.as_str(), typed.as_str()), (name, text));
+            assert!(host.ui.tree.cx().get_mut(host.ui.state.chat.field).unwrap().is_focused());
+        }
+        host.type_text("!");
+        assert_eq!(typed(&host).len(), 6, "the draft stands in the field again");
         // "release" in the middle: the agents it talks to, and no other.
         assert_eq!(host.ui.state.map.cards.iter().map(|c| c.0.as_str()).collect::<Vec<_>>()[0], "release");
         assert!(has(&host, "tests: ") && !has(&host, "Grok: "));
         // The one in the middle stays there when it is clicked; a right click opens a menu and moves nobody.
-        let place = |host: &drawnui::testing::Headless<App>, label: &str| host.ui.accessibility_nodes().iter().find(|n| n.label.starts_with(label)).map(|n| (n.id, n.rect.center())).unwrap();
         let (_, at) = place(&host, "release: ");
         for button in [MouseButton::Left, MouseButton::Right] {
             click(&mut host, button, at);
