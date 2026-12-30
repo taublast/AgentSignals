@@ -787,9 +787,16 @@ impl Control for Graph {
                     pen().march();
                     pen().life(&mut self.art.borrow_mut());
                 }
+                // Around a planet or a flower, under its paperclip; on a card, over its frame.
+                let floats = scene.skin.floats();
+                if ready && floats {
+                    pen().work();
+                }
                 cx.paint_children();
                 if ready {
-                    pen().work();
+                    if !floats {
+                        pen().work();
+                    }
                     pen().flights(&mut self.art.borrow_mut());
                 }
             }

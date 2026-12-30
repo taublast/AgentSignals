@@ -7,13 +7,15 @@ use drawnui::{Control, LayoutCx, PaintCx, Waker};
 use std::cell::Cell;
 
 const COLUMNS: i32 = 3;
+/// An artifact's badge.
+const ARTIFACT: u32 = 0x7C3AED;
 
 #[derive(Default)]
 pub struct Gallery {
     /// The session: its conversation's id and its name.
     id: String,
     name: String,
-    all: Vec<Rc<Shot>>,
+    pub all: Vec<Rc<Shot>>,
     /// Those the filter lets through.
     shots: Vec<Rc<Shot>>,
     /// One of `FILTERS`; the same for every session, and kept.
@@ -25,6 +27,12 @@ pub struct Gallery {
     ready: bool,
     /// The one shown large.
     open: Option<usize>,
+    /// It was opened from the map.
+    direct: bool,
+    /// What the strip under the map shows.
+    first: Vec<Rc<Shot>>,
+    /// The strip was built anew and shows nothing yet.
+    blank: bool,
     list: Handle<SkiaLayout>,
     large: Handle<Picture>,
     /// An artifact shown large: as wide as there is room, scrolled.
@@ -106,12 +114,13 @@ fn orders(_app: &App) -> Vec<Choice> {
 }
 
 /// Puts what the filter lets through in the list; the one shown large stays.
-fn sift(app: &mut App, cx: &mut Cx) {
+pub fn sift(app: &mut App, cx: &mut Cx) {
     let g = &mut app.gallery;
     let large = g.open.and_then(|i| g.shots.get(i)).map(|s| s.source.clone());
     g.shots = ordered(&g.all, g.filter, g.by_date);
     g.open = large.and_then(|source| g.shots.iter().position(|s| s.source == source));
     cx.items_reset(g.list);
+    fill_strip(app, cx);
 }
 
 /// Draws one picture of a session once it is decoded.
@@ -182,16 +191,50 @@ fn put(cx: &mut Cx, at: Handle<Picture>, shot: Option<&Shot>, page: bool) {
     }
 }
 
+/// A session's conversation: its id, the session's name, and whether it is Codex.
+type Talk = (String, String, bool);
+
+/// The session of an agent on the map (its name in lower case), open or closed.
+fn talk(app: &App, key: &str) -> Option<Talk> {
+    let open = app.sessions.iter().find(|s| s.name.to_lowercase() == key).map(|s| (s.transcript_id().to_string(), s.name.clone(), s.codex));
+    open.or_else(|| app.inactive.iter().find(|s| s.label.to_lowercase() == key).map(|s| (s.id.clone(), s.label.clone(), s.codex)))
+}
+
+/// Whether an agent on the map has attachments.
+pub fn has(app: &App, key: &str) -> bool {
+    talk(app, key).is_some_and(|t| pictures::holds(&t.0))
+}
+
+/// Reads a session's attachments, unless they are the ones already here.
+fn read(app: &mut App, (id, name, codex): Talk) {
+    if app.gallery.id != id {
+        left(app);
+        pictures::follow(id.clone(), codex);
+        app.gallery = Gallery { id, name, filter: app.gallery.filter, by_date: app.gallery.by_date, ..Default::default() };
+    }
+}
+
+/// The map shows under it what the agent in its middle has.
+pub fn follow_map(app: &mut App, cx: &mut Cx) {
+    let id = app.gallery.id.clone();
+    match app.map.selected_key().and_then(|key| talk(app, &key)) {
+        Some(talk) => read(app, talk),
+        None if !id.is_empty() => left(app),
+        None => {}
+    }
+    if app.gallery.id != id || app.gallery.blank {
+        fill_strip(app, cx);
+    }
+}
+
 /// Opens a session's pictures, or closes them when they are open.
 pub fn show(app: &mut App, cx: &mut Cx, id: String, name: String, codex: bool) {
     let there = app.map.side == map::Side::Pictures;
     if there && app.gallery.id == id {
-        close(app, cx);
+        leave(app, cx);
         return;
     }
-    left(app);
-    pictures::follow(id.clone(), codex);
-    app.gallery = Gallery { id, name, filter: app.gallery.filter, by_date: app.gallery.by_date, ..Default::default() };
+    read(app, (id, name, codex));
     if there {
         // Another session's were shown: the panel keeps its place.
         cx.remove(app.map.panel);
@@ -206,6 +249,11 @@ fn close(app: &mut App, cx: &mut Cx) {
     map::show(app, cx, map::Side::Pictures);
 }
 
+/// Back to where they were opened: the map as it was, or the list alone.
+pub fn leave(app: &mut App, cx: &mut Cx) {
+    if app.map.waits() { map::show(app, cx, map::Side::Map) } else { close(app, cx) }
+}
+
 /// The panel is gone.
 pub fn left(app: &mut App) {
     pictures::stop();
@@ -213,26 +261,53 @@ pub fn left(app: &mut App) {
     app.gallery = Gallery { filter: app.gallery.filter, by_date: app.gallery.by_date, ..Default::default() };
 }
 
+/// The panel is gone, and the map that comes back shows the same ones small.
+pub fn shrink(app: &mut App) {
+    app.gallery.open = None;
+    app.gallery.direct = false;
+}
+
 /// A session row's icon: it has pictures, and a click shows them.
 pub fn row_icon(pid: u32) -> Build<SkiaShape> {
+    clip(26.0, false, move |app| app.session(pid).map(|s| (s.transcript_id().to_string(), s.name.clone(), s.codex)))
+}
+
+/// The same on an agent of the map; `bright` on a planet or a flower.
+pub fn agent_icon(key: String, bright: bool) -> Build<SkiaShape> {
+    clip(22.0, bright, move |app| talk(app, &key))
+}
+
+fn clip(size: f32, bright: bool, session: impl Fn(&App) -> Option<Talk> + Clone + 'static) -> Build<SkiaShape> {
     let mut icon = Handle::<SkiaSvg>::default();
-    let picture = SkiaSvg::from_string(icons::PAPERCLIP).width_request(15).height_request(15).tint_color(hex(pal().text_soft)).center().assign(&mut icon);
+    // The square and the icon, at rest and under the mouse.
+    let look = move |on: bool| match (bright, on) {
+        (true, false) => (hex(0xF8FAFC), hex(0x1F2937)),
+        (true, true) => (hex(pal().accent), Color::WHITE),
+        (false, false) => (Color::TRANSPARENT, hex(pal().text_soft)),
+        (false, true) => (hex(mix(pal().row_active, pal().hover_toward, pal().hover_control)), hex(pal().text)),
+    };
+    let picture = SkiaSvg::from_string(icons::PAPERCLIP).width_request(size * 0.58).height_request(size * 0.58).tint_color(look(false).1).center().assign(&mut icon);
+    let of = session.clone();
     SkiaShape::new()
-        .corner_radius(6)
-        .width_request(26)
-        .height_request(26)
+        .corner_radius(if bright { size / 2.0 } else { 6.0 })
+        .width_request(size)
+        .height_request(size)
+        .background_color(look(false).0)
         .vertical_options(LayoutOptions::Center)
         .accessibility_role(Aria::BUTTON)
         .tooltip(tr("Attachments"))
         .observe(move |me, app: &App| {
-            let Some(s) = app.session(pid) else { return };
-            me.set_is_visible(pictures::holds(s.transcript_id()));
-            me.set_accessibility_label(trf("Attachments of {name}", &[("name", &s.name)]));
+            let Some((id, name, _)) = of(app) else {
+                me.set_is_visible(false);
+                return;
+            };
+            me.set_is_visible(pictures::holds(&id));
+            me.set_accessibility_label(trf("Attachments of {name}", &[("name", &name)]));
         })
         .on_hovered(move |me, _app: &mut App, cx, on| {
-            me.set_background_color(if on { hex(mix(pal().row_active, pal().hover_toward, pal().hover_control)) } else { Color::TRANSPARENT });
+            me.set_background_color(look(on).0);
             if let Some(mut icon) = cx.get_mut(icon) {
-                icon.set_tint_color(hex(if on { pal().text } else { pal().text_soft }));
+                icon.set_tint_color(look(on).1);
             }
         })
         // Every button taps: remember which one pressed.
@@ -244,21 +319,135 @@ pub fn row_icon(pid: u32) -> Build<SkiaShape> {
             if app.button != MouseButton::Left {
                 return;
             }
-            let Some(s) = app.session(pid) else { return };
-            let (id, name, codex) = (s.transcript_id().to_string(), s.name.clone(), s.codex);
-            show(app, cx, id, name, codex);
+            if let Some((id, name, codex)) = session(app) {
+                show(app, cx, id, name, codex);
+            }
         })
         .children((picture,))
 }
 
-/// Escape: from the large picture to all of them, then the panel closes.
+// ---------------------------------------------------------------- under the map
+
+/// The most the strip under the map shows, and a picture's size and its distance to the next.
+const STRIP: usize = 16;
+const THUMB: Size = Size::new(112.0, 74.0);
+const GAP: f32 = 8.0;
+
+/// One picture of the strip.
+pub struct Thumb {
+    shape: Handle<SkiaShape>,
+    picture: Handle<Picture>,
+    name: Handle<SkiaLabel>,
+    play: Handle<SkiaShape>,
+}
+
+/// How many pictures fit beside the strip's first tile.
+fn fit(app: &App) -> usize {
+    (((map::panel_width(app) - 28.0 + GAP) / (THUMB.width + GAP)) as usize).saturating_sub(1)
+}
+
+/// The attachments of the agent in the map's middle: a tile that opens them all, then the first ones.
+pub fn strip(app: &mut App) -> Build<SkiaLayout> {
+    let tile = || SkiaShape::new().corner_radius(8).width_request(THUMB.width).height_request(THUMB.height).background_color(hex(pal().row)).stroke_color(hex(pal().border)).stroke_width(1.2).accessibility_role(Aria::BUTTON).animation_tapped(SkiaTouchAnimation::Ripple);
+    let all = tile()
+        .accessibility_hint(tr("Shows all of them"))
+        .on_hovered(|me, _app: &mut App, _cx, on| me.set_background_color(hex(if on { mix(pal().row, pal().hover_toward, pal().hover_control) } else { pal().row })))
+        .observe(|me, app: &App| me.set_accessibility_label(trf("Attachments of {name}", &[("name", &app.gallery.name)])))
+        .on_tapped(|_me, app: &mut App, cx| map::show(app, cx, map::Side::Pictures))
+        .children((SkiaStack::new().spacing(2).center().children((
+            SkiaSvg::from_string(icons::PAPERCLIP).width_request(20).height_request(20).tint_color(hex(pal().text)).horizontal_options(LayoutOptions::Center),
+            label(tr("Attachments"), 12).text_color(hex(pal().text)).max_lines(1).horizontal_options(LayoutOptions::Center),
+            label("", 11).text_color(hex(pal().text_soft)).max_lines(1).horizontal_options(LayoutOptions::Center).observe(|me, app: &App| {
+                me.set_text(if app.gallery.ready { format!("({})", app.gallery.all.len()) } else { "…".into() });
+            }),
+        )),));
+    let mut thumbs = Vec::new();
+    let shapes: Vec<_> = (0..STRIP)
+        .map(|i| {
+            let mut t = Thumb { shape: Handle::default(), picture: Handle::default(), name: Handle::default(), play: Handle::default() };
+            let shape = tile()
+                .assign(&mut t.shape)
+                .observe(move |me, app: &App| me.set_is_visible(i < app.gallery.first.len().min(fit(app))))
+                .on_hovered(move |me, app: &mut App, _cx, on| me.set_stroke_color(frame(app, i, on)))
+                .on_tapped(move |_me, app: &mut App, cx| open_first(app, cx, i))
+                .children((
+                    label("", 11).text_color(hex(pal().text)).max_lines(3).center().margin(8).is_visible(false).assign(&mut t.name),
+                    picture(false, false).fill().margin(2).assign(&mut t.picture),
+                    SkiaShape::new().corner_radius(13).width_request(26).height_request(26).background_color(Color::new(0x99000000)).center().is_visible(false).assign(&mut t.play).children((
+                        SkiaSvg::from_string(icons::PLAY).width_request(14).height_request(14).tint_color(Color::WHITE).center(),
+                    )),
+                ));
+            thumbs.push(t);
+            shape
+        })
+        .collect();
+    app.map.thumbs = thumbs;
+    app.gallery.blank = true;
+    let has_some = |app: &App| !app.gallery.id.is_empty() && (pictures::holds(&app.gallery.id) || !app.gallery.all.is_empty());
+    SkiaRow::new()
+        .spacing(GAP)
+        .padding((14, 10, 14, 2))
+        .accessibility_role(Aria::LIST)
+        .accessibility_label(tr("Attachments"))
+        .observe(move |me, app: &App| me.set_is_visible(has_some(app)))
+        .children((all, SkiaRow::new().spacing(GAP).children(shapes)))
+}
+
+/// A picture's frame in the strip: an artifact's has the color of its badge.
+fn frame(app: &App, i: usize, hovered: bool) -> Color {
+    let artifact = app.gallery.first.get(i).is_some_and(|s| s.kind() == Kind::Artifact);
+    hex(if hovered { pal().accent } else if artifact { ARTIFACT } else { pal().border })
+}
+
+fn fill_strip(app: &mut App, cx: &mut Cx) {
+    let g = &mut app.gallery;
+    g.first = ordered(&g.all, "", g.by_date);
+    g.first.truncate(STRIP);
+    g.blank = false;
+    for (i, t) in app.map.thumbs.iter().enumerate() {
+        let shot = app.gallery.first.get(i);
+        let kind = shot.map(|s| s.kind());
+        put(cx, t.picture, shot.map(|s| &**s).filter(|_| kind != Some(Kind::Sound)), kind == Some(Kind::Artifact));
+        if let Some(mut name) = cx.get_mut(t.name) {
+            name.set_is_visible(kind != Some(Kind::Image));
+            name.set_text(shot.map_or(String::new(), |s| title(s)));
+        }
+        if let Some(mut play) = cx.get_mut(t.play) {
+            play.set_is_visible(kind == Some(Kind::Video));
+        }
+        if let (Some(mut shape), Some(shot)) = (cx.get_mut(t.shape), shot) {
+            shape.set_stroke_color(frame(app, i, false));
+            shape.set_accessibility_label(format!("{}, {}", title(shot), when(app, shot)));
+            shape.set_accessibility_hint(hint(shot));
+        }
+    }
+}
+
+/// A click on a picture under the map: large, in place of the map; Escape brings the map back.
+fn open_first(app: &mut App, cx: &mut Cx, i: usize) {
+    let Some(shot) = app.gallery.first.get(i).cloned() else { return };
+    match &shot.source {
+        Source::File(path) if !is_seen_here(&shot) => return pictures::open(path),
+        _ => {}
+    }
+    map::show(app, cx, map::Side::Pictures);
+    if !passes(app.gallery.filter, &shot) {
+        app.gallery.filter = "";
+        sift(app, cx);
+    }
+    let at = app.gallery.shots.iter().position(|s| s.source == shot.source);
+    open(app, cx, at);
+    app.gallery.direct = true;
+}
+
+/// Escape: from the large picture to all of them (or to the map it was opened from), then back.
 pub fn escape(app: &mut App, cx: &mut Cx) {
-    if app.gallery.open.is_some() { open(app, cx, None) } else { close(app, cx) }
+    if app.gallery.open.is_some() && !app.gallery.direct { open(app, cx, None) } else { leave(app, cx) }
 }
 
 /// Takes the pictures that came since the last call.
 pub fn refresh(app: &mut App, cx: &mut Cx) {
-    if app.map.side != map::Side::Pictures {
+    if app.gallery.id.is_empty() {
         return;
     }
     for (all, shots) in pictures::news() {
@@ -273,6 +462,7 @@ pub fn refresh(app: &mut App, cx: &mut Cx) {
 
 fn open(app: &mut App, cx: &mut Cx, index: Option<usize>) {
     app.gallery.open = index;
+    app.gallery.direct &= index.is_some();
     let shot = index.and_then(|i| app.gallery.shots.get(i)).cloned();
     let (page, picture) = (shot.as_deref().filter(|s| s.origin == Origin::Page), shot.as_deref().filter(|s| s.origin != Origin::Page));
     put(cx, app.gallery.large, picture, false);
@@ -297,6 +487,10 @@ pub fn step(app: &mut App, cx: &mut Cx, by: isize) -> bool {
 /// Shown large in the app; the others open in theirs.
 fn is_seen_here(shot: &Shot) -> bool {
     matches!(shot.kind(), Kind::Image | Kind::Artifact)
+}
+
+fn hint(shot: &Shot) -> &'static str {
+    if is_seen_here(shot) { tr("Shows it large") } else { tr("Opens it in its app") }
 }
 
 fn is_page(app: &App) -> bool {
@@ -340,8 +534,17 @@ pub fn panel(app: &mut App) -> Build<SkiaShape> {
         .assign(&mut app.map.panel)
         .children(SkiaGrid::new().fill().column_definitions("1, *").row_definitions("Auto, *").row_spacing(0).column_spacing(0).children((
             SkiaShape::new().fill().row_span(2).background_color(hex(pal().border)),
-            SkiaGrid::new().column(1).fill_x().column_definitions("*, Auto, Auto, Auto").column_spacing(8).padding((16, 12, 10, 10)).children((
-                SkiaStack::new().spacing(1).children((
+            SkiaGrid::new().column(1).fill_x().column_definitions("Auto, *, Auto, Auto, Auto").column_spacing(8).padding((16, 12, 10, 10)).children((
+                // Opened from the map: the way back to it, as it was.
+                tool_button(|_| ("←", tr("Agent map")))
+                    .stroke_color(hex(pal().border))
+                    .stroke_width(1.55)
+                    .margin((0, 0, 4, 0))
+                    .vertical_options(LayoutOptions::Center)
+                    .accessibility_hint(tr("Back to the map as it was"))
+                    .is_visible(app.map.waits())
+                    .on_tapped(|_me, app: &mut App, cx| leave(app, cx)),
+                SkiaStack::new().column(1).spacing(1).children((
                     label(tr("Attachments"), 16).text_color(hex(pal().text)).accessibility_role(Aria::HEADING),
                     label("", 12).text_color(hex(pal().text_soft)).max_lines(1).observe(|me, app: &App| {
                         let g = &app.gallery;
@@ -349,9 +552,9 @@ pub fn panel(app: &mut App) -> Build<SkiaShape> {
                         me.set_text(if g.ready { format!("{} · {count}", g.name) } else { g.name.clone() });
                     }),
                 )),
-                dropdown(tr("Show"), true, |app| filter_name(app.gallery.filter).to_string(), |_| Handle::default(), filters).column(1),
-                dropdown(tr("Order"), true, |app| order_name(app.gallery.by_date).to_string(), |_| Handle::default(), orders).column(2),
-                icon_button(icons::X, tr("Close the attachments"), "", close).column(3),
+                dropdown(tr("Show"), true, |app| filter_name(app.gallery.filter).to_string(), |_| Handle::default(), filters).column(2),
+                dropdown(tr("Order"), true, |app| order_name(app.gallery.by_date).to_string(), |_| Handle::default(), orders).column(3),
+                icon_button(icons::X, tr("Close the attachments"), "", close).column(4),
             )),
             // All of them, small.
             SkiaLayer::new().fill().column(1).row(1).padding((16, 0, 4, 0)).observe(move |me, app: &App| me.set_is_visible(all(app))).children((
@@ -537,7 +740,7 @@ fn bind(small: &Small, app: &App, index: usize, cx: &mut Cx) {
     }
     if let Some(mut on) = cx.get_mut(small.badge) {
         on.set_is_visible(!badge.is_empty());
-        on.set_background_color(hex(if kind == Kind::Artifact { 0x7C3AED } else { 0x475569 }));
+        on.set_background_color(hex(if kind == Kind::Artifact { ARTIFACT } else { 0x475569 }));
     }
     if let Some(mut l) = cx.get_mut(small.kind) {
         l.set_text(badge);
@@ -552,7 +755,7 @@ fn bind(small: &Small, app: &App, index: usize, cx: &mut Cx) {
     }
     if let Some(mut shape) = cx.get_mut(small.shape) {
         shape.set_accessibility_label(format!("{}, {}", title(shot), when(app, shot)));
-        shape.set_accessibility_hint(if is_seen_here(shot) { tr("Shows it large") } else { tr("Opens it in its app") });
+        shape.set_accessibility_hint(hint(shot));
     }
 }
 

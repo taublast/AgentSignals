@@ -934,6 +934,7 @@ fn help_page() -> Build<SkiaScroll> {
             SkiaStack::new().spacing(6).children((
             heading(tr("Attachments")),
             text(tr("Pictures and artifacts of a session, newest first: what the agent looked at, what you pasted, what it sent or made, and the artifacts it published. The paperclip in a row opens them; click one to see it large, the arrow keys go to the next.")),
+            text(tr("On the Agent map the paperclip at an agent does the same, and the agent in the middle has its first ones under the map. Escape or ← brings you back to the map.")),
             )),
             SkiaStack::new().spacing(6).children((
             heading(tr("Agent map")),
@@ -2533,7 +2534,11 @@ pub fn run_demo() {
 fn look_for_pictures(shared: Shared) {
     std::thread::spawn(move || {
         loop {
-            let sessions: Vec<(String, bool)> = shared.lock().unwrap().sessions.iter().map(|s| (s.transcript_id().to_string(), s.codex)).collect();
+            // The open ones first; the closed ones stand on the map too.
+            let sessions: Vec<(String, bool)> = {
+                let st = shared.lock().unwrap();
+                st.sessions.iter().map(|s| (s.transcript_id().to_string(), s.codex)).chain(st.inactive.iter().map(|s| (s.id.clone(), s.codex))).collect()
+            };
             if pictures::look(&sessions) {
                 shared.lock().unwrap().version += 1;
             }

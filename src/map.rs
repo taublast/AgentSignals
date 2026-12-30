@@ -60,6 +60,10 @@ pub struct MapState {
     hours: u64,
     /// The agent in the middle (its key, its name, its program), with its own messages only.
     selected: Option<(String, String, Kind)>,
+    /// The attachments stand in the map's place: who was in its middle, for the way back.
+    kept: Option<Option<(String, String, Kind)>>,
+    /// The pictures under the map.
+    pub thumbs: Vec<gallery::Thumb>,
     /// The agent and the message under the mouse, and the message shown in full.
     hovered: Option<String>,
     hovered_line: Option<String>,
@@ -97,6 +101,15 @@ impl MapState {
         self.scene.borrow_mut().skin = skin;
     }
 
+    pub fn selected_key(&self) -> Option<String> {
+        self.selected.as_ref().map(|s| s.0.clone())
+    }
+
+    /// Whether the attachments were opened from the map, which comes back after them.
+    pub fn waits(&self) -> bool {
+        self.kept.is_some()
+    }
+
     /// Whether a click on this session in the list puts it in the middle.
     pub fn offers(&self, name: &str) -> bool {
         self.side == Side::Map && self.selected.as_ref().is_none_or(|s| s.0 != name.to_lowercase())
@@ -113,6 +126,8 @@ impl Default for MapState {
             opened_at: 0,
             hours: 24,
             selected: None,
+            kept: None,
+            thumbs: Vec::new(),
             hovered: None,
             hovered_line: None,
             expanded: None,
@@ -175,22 +190,34 @@ pub fn show(app: &mut App, cx: &mut Cx, side: Side) {
         app.map.seen = Default::default();
         app.map.lines.clear();
         app.map.flown.clear();
-        app.map.selected = None;
+        let middle = app.map.selected.take();
+        app.map.kept = (side == Side::Pictures).then_some(middle);
+        app.map.hovered = None;
+        app.map.hovered_line = None;
+        app.map.thumbs.clear();
         let skin = app.map.skin();
         app.map.scene.take();
         app.map.wear(skin);
-        traffic::follow(false);
+        if side != Side::Pictures {
+            gallery::left(app);
+        }
     }
     if was == Side::Pictures {
-        gallery::left(app);
+        let middle = app.map.kept.take();
+        if side == Side::Map {
+            app.map.selected = middle.flatten();
+            gallery::shrink(app);
+        } else {
+            gallery::left(app);
+        }
     }
+    traffic::follow(side == Side::Map || app.map.waits());
     if side == Side::None {
         let _ = app.tx.send(Cmd::Grow(app.map.before - app.size.width, -app.map.grew));
     } else {
         let higher = if matches!(side, Side::Map | Side::Pictures) { (HEIGHT - app.size.height).max(0.0) } else { 0.0 };
         app.map.grew += higher;
         app.map.opened_at = state::now_ms();
-        traffic::follow(side == Side::Map);
         let _ = app.tx.send(Cmd::Grow((app.map.before + side.width() - app.size.width).max(0.0), higher));
         let panel = side_panel(app);
         cx.add_child(app.map.grid, panel);
@@ -285,6 +312,7 @@ pub fn refresh(app: &mut App, cx: &mut Cx) {
     if app.map.side != Side::Map || cx.find::<Graph>(app.map.graph).is_none() {
         return;
     }
+    gallery::follow_map(app, cx);
     let now = state::now_ms();
     // An arrow comes to rest on time, not with the next message.
     let rests = {
@@ -414,10 +442,14 @@ fn animate(app: &mut App, cx: &mut Cx) {
     }
 }
 
+/// The room beside the list.
+pub fn panel_width(app: &App) -> f32 {
+    app.size.width - if app.size.width >= app.map.list_width + MIN_WIDTH { app.map.list_width } else { 0.0 }
+}
+
 /// How many agents fit the ring: two neighbours at its top must not touch. The busiest are shown.
 fn room(app: &App) -> usize {
-    let list = if app.size.width >= app.map.list_width + MIN_WIDTH { app.map.list_width } else { 0.0 };
-    let radius = (app.size.width - list - CARD_WIDTH - 28.0) / 2.0;
+    let radius = (panel_width(app) - CARD_WIDTH - 28.0) / 2.0;
     (std::f32::consts::TAU / (CARD_WIDTH / radius.max(CARD_WIDTH)).asin()).clamp(4.0, 20.0) as usize
 }
 
@@ -580,6 +612,7 @@ fn looks(_app: &App) -> Vec<Choice> {
 
 fn panel(app: &mut App) -> Build<SkiaShape> {
     let scene = app.map.scene.clone();
+    let strip = gallery::strip(app);
     let legend = |kind: Kind, text: &'static str| {
         SkiaRow::new().spacing(5).children((
             SkiaSvg::from_string(kind.icon()).width_request(12).height_request(12).tint_color(hex(kind.color(Skin::Classic))).vertical_options(LayoutOptions::Center),
@@ -595,8 +628,8 @@ fn panel(app: &mut App) -> Build<SkiaShape> {
         // Its parts keep their own: with one for all, every frame would record the whole panel.
         .use_cache(CacheType::None)
         .assign(&mut app.map.panel)
-        .children(SkiaGrid::new().fill().column_definitions("1, *").row_definitions("Auto, 2*, 1, Auto, *").row_spacing(0).column_spacing(0).children((
-            SkiaShape::new().fill().row_span(5).background_color(hex(pal().border)),
+        .children(SkiaGrid::new().fill().column_definitions("1, *").row_definitions("Auto, 2*, 1, Auto, Auto, *").row_spacing(0).column_spacing(0).children((
+            SkiaShape::new().fill().row_span(6).background_color(hex(pal().border)),
             // Header: what it is and how much, the time it covers, close; the colors under it.
             SkiaStack::new().column(1).fill_x().spacing(8).padding((14, 10, 10, 8)).children((
                 SkiaGrid::new().fill_x().column_definitions("*, Auto, Auto, Auto").column_spacing(8).children((
@@ -650,8 +683,9 @@ fn panel(app: &mut App) -> Build<SkiaShape> {
                     .accessibility_role(Aria::TEXT),
             )),
             SkiaShape::new().column(1).row(2).fill_x().height_request(1).background_color(hex(pal().border)),
+            strip.column(1).row(3),
             // Whose messages the list shows; the X shows all again.
-            SkiaRow::new().column(1).row(3).height_request(34).spacing(4).padding((14, 7, 10, 5)).children((
+            SkiaRow::new().column(1).row(4).height_request(34).spacing(4).padding((14, 7, 10, 5)).children((
                 label("", 13).text_color(hex(pal().text)).vertical_options(LayoutOptions::Center).accessibility_role(Aria::HEADING).observe(|me, app: &App| {
                     me.set_text(app.map.selected.as_ref().map_or(tr("All messages").to_string(), |s| trf("Messages of {name}", &[("name", &s.1)])));
                 }),
@@ -659,7 +693,7 @@ fn panel(app: &mut App) -> Build<SkiaShape> {
             )),
             SkiaScroll::new()
                 .column(1)
-                .row(4)
+                .row(5)
                 .fill()
                 .scroll_bar(SkiaScrollBar::new().is_draggable(true).thickness(6))
                 .scroll_bar_thumb_color(hex(pal().scroll_thumb))
@@ -739,10 +773,15 @@ fn card(key: String, kind: Kind, middle: bool, skin: Skin) -> Build<SkiaShape> {
             }
         }
     };
+    let (clip_key, icon) = (key.clone(), gallery::agent_icon(key.clone(), space));
     let (shade, hover_key, menu_key, agent, tap_agent, name_of, counts_of, unread_of, live) = (color.clone(), key.clone(), key.clone(), find.clone(), find.clone(), find.clone(), find.clone(), find.clone(), session.clone());
     let name = SkiaGrid::new().column_definitions("Auto, Auto").column_spacing(5).horizontal_options(if space { LayoutOptions::Center } else { LayoutOptions::Start }).children((
         SkiaSvg::from_string(kind.icon()).width_request(12).height_request(12).tint_color(hex(kind.color(skin))).vertical_options(LayoutOptions::Center),
         label("", if space && !middle { 12 } else { 13 }).column(1).maximum_width_request(if space { 100.0 } else { CARD_WIDTH - 40.0 }).max_lines(1).text_color(hex(ink.text)).vertical_options(LayoutOptions::Center).observe(move |me, app: &App| {
+            if !space {
+                // Beside its paperclip.
+                me.set_maximum_width_request(CARD_WIDTH - if gallery::has(app, &clip_key) { 54.0 } else { 40.0 });
+            }
             if let Some(a) = name_of(app) {
                 me.set_text(a.name);
             }
@@ -763,7 +802,7 @@ fn card(key: String, kind: Kind, middle: bool, skin: Skin) -> Build<SkiaShape> {
     ));
     let body = SkiaStack::new().spacing(1).children((name, counts));
     let shape = SkiaShape::new()
-        .maximum_width_request(CARD_WIDTH)
+        .maximum_width_request(CARD_WIDTH + 12.0)
         .use_cache(CacheType::Image)
         .accessibility_role(Aria::BUTTON)
         .accessibility_hint(tr("Puts it in the middle, with everybody it talks to"))
@@ -815,9 +854,16 @@ fn card(key: String, kind: Kind, middle: bool, skin: Skin) -> Build<SkiaShape> {
             true
         });
     if space {
-        shape.children((SkiaStack::new().spacing(0).padding((0.0, if middle { ORB_MIDDLE } else { ORB }, 0.0, 3.0)).children((body,)),))
+        let orb = if middle { ORB_MIDDLE } else { ORB };
+        // The paperclip stands at the upper right of the planet or the flower.
+        shape.children((SkiaStack::new().spacing(0).padding((0, 0, 0, 3)).children((
+            SkiaLayer::new().width_request(orb + 28.0).height_request(orb).horizontal_options(LayoutOptions::Center).children((
+                icon.horizontal_options(LayoutOptions::Center).vertical_options(LayoutOptions::Start).margin((orb * 0.44, if middle { 2.0 } else { 0.0 }, 0.0, 0.0)),
+            )),
+            body,
+        )),))
     } else {
-        shape.corner_radius(if skin == Skin::Classic { 10.0 } else { 4.0 }).padding((9, 5, 10, 6)).stroke_width(1.55).children((body,))
+        shape.corner_radius(if skin == Skin::Classic { 10.0 } else { 4.0 }).padding((9, 5, 6, 6)).stroke_width(1.55).children((SkiaRow::new().spacing(4).children((body.padding((0, 0, 4, 0)), icon)),))
     }
 }
 
@@ -1025,6 +1071,35 @@ mod tests {
         rest(&mut host);
         assert_eq!(host.ui.state.map.lines.len(), 15);
         if let Some(f) = &folder { host.save_png(&format!("{f}/selected.png")); }
+        // Its attachments stand under the map; opened, they lead back to the map as it was.
+        pictures::hold(&id(4));
+        let shot = |n: u64, origin, source| Rc::new(pictures::Shot { at_ms: now - n * 1000, origin, title: format!("Shot {n}"), source });
+        let pages = [shot(9, pictures::Origin::Page, pictures::Source::Page("https://claude.ai/artifact/x".into(), 1, None))];
+        host.ui.state.gallery.all = (1..9).map(|n| shot(n, pictures::Origin::Seen, pictures::Source::File(format!("assets/map/{}.jpg", if n % 2 == 0 { "pond" } else { "meadow" }).into()))).chain(pages).collect();
+        gallery::sift(&mut host.ui.state, &mut host.ui.tree.cx());
+        host.ui.state_changed();
+        rest(&mut host);
+        if let Some(f) = &folder { host.save_png(&format!("{f}/strip.png")); }
+        let find = |host: &drawnui::testing::Headless<App>, label: &str| host.ui.accessibility_nodes().iter().find(|n| n.label.starts_with(label)).map(|n| n.id);
+        assert!(find(&host, "Attachments of web").is_none(), "none on an agent without any");
+        for (what, back) in [("Shot 9", "← Agent map"), ("Shot 1,", "Escape"), ("Attachments of release", "Agent map")] {
+            let at = find(&host, what).unwrap_or_else(|| panic!("{what} under the map"));
+            host.ui.accessibility_activate(at);
+            rest(&mut host);
+            assert_eq!((host.ui.state.map.side, host.ui.state.gallery.all.len()), (Side::Pictures, 9), "{what}");
+            if let Some(f) = &folder { host.save_png(&format!("{f}/opened.png")); }
+            if back == "Escape" {
+                assert!(escape(&mut host.ui.state, &mut host.ui.tree.cx()));
+            } else {
+                gallery::leave(&mut host.ui.state, &mut host.ui.tree.cx());
+            }
+            host.ui.state_changed();
+            for _ in 0..4 {
+                host.frame_after(300.0);
+            }
+            rest(&mut host);
+            assert_eq!((host.ui.state.map.side, host.ui.state.map.cards[0].0.as_str(), host.ui.state.gallery.all.len()), (Side::Map, "release", 9), "back by {back}");
+        }
         // "release" in the middle: the agents it talks to, and no other.
         assert_eq!(host.ui.state.map.cards.iter().map(|c| c.0.as_str()).collect::<Vec<_>>()[0], "release");
         assert!(has(&host, "tests: ") && !has(&host, "Grok: "));

@@ -279,6 +279,11 @@ static HOLDERS: LazyLock<Mutex<HashMap<String, (u64, bool)>>> = LazyLock::new(De
 /// How much of a long conversation's end is looked through for that.
 const END: u64 = 12_000_000;
 
+#[cfg(test)]
+pub fn hold(id: &str) {
+    HOLDERS.lock().unwrap().insert(id.into(), (0, true));
+}
+
 pub fn holds(id: &str) -> bool {
     crate::state::DEMO.load(std::sync::atomic::Ordering::Relaxed) && id.bytes().last().is_some_and(|b| b % 3 != 0) || HOLDERS.lock().unwrap().get(id).is_some_and(|h| h.1)
 }
