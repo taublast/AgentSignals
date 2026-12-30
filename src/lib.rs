@@ -6,6 +6,8 @@ mod hooks;
 mod setup;
 mod tasks;
 mod codex;
+mod demo;
+mod gallery;
 mod http;
 mod hub;
 mod graph;
@@ -14,6 +16,7 @@ mod mcp;
 mod i18n;
 mod icons;
 mod restore;
+mod pictures;
 mod platform;
 mod state;
 mod theme;
@@ -46,8 +49,8 @@ pub(crate) const TITLE: &str = "Agent Signals";
 /// The window's title: a development build (not from a release) says which build it is.
 pub(crate) fn window_title() -> &'static str {
     static T: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| match option_env!("AGENTSIGNALS_DEV") {
-        Some(n) => format!("{TITLE} · dev build {n}"),
-        None => TITLE.to_string(),
+        Some(n) if !state::DEMO.load(std::sync::atomic::Ordering::Relaxed) => format!("{TITLE} · dev build {n}"),
+        _ => TITLE.to_string(),
     });
     &T
 }
@@ -140,6 +143,7 @@ struct App {
     size: Size,
     /// The Agent map beside the list.
     map: map::MapState,
+    gallery: gallery::Gallery,
 }
 
 /// The Answers screen: whose answers, the list once read, the search, the one open.
@@ -926,8 +930,12 @@ fn help_page() -> Build<SkiaScroll> {
             text(tr("Every question you asked in a session with Claude's answer, newest first. Search them, open one to read or copy it, pin the ones that matter so they stay on top. Right-click an answer to open, pin or copy it.")),
             )),
             SkiaStack::new().spacing(6).children((
+            heading(tr("Pictures")),
+            text(tr("Every picture of a session, newest first: what the agent looked at, what you pasted, what it sent or made, and the pages it published. The picture icon in a row opens them; click one to see it large, the arrow keys go to the next.")),
+            )),
+            SkiaStack::new().spacing(6).children((
             heading(tr("Agent map")),
-            text(tr("Shows live who sends messages to whom. Click an agent, or its row in the list, to put it in the middle with everybody it talks to; click it once more to see everybody again.")),
+            text(tr("Shows live who sends messages to whom. Click an agent to put it in the middle with everybody it talks to; click it once more to see everybody again. A click on a row of the list does the same and brings its terminal to the front. The frame has the color of what the session does.")),
             )),
             SkiaStack::new().spacing(6).children((
             heading(tr("Keys")),
@@ -1143,6 +1151,18 @@ fn connect_banner() -> Build<SkiaShape> {
 
 /// Opens the Answers screen for the menu's session and reads its conversation on a thread of
 /// its own (a long one is hundreds of MB); the list fills when it is read.
+/// The session's pictures, in place of what stands at the right of the list.
+fn open_pictures(app: &mut App, cx: &mut Cx) {
+    let Some(m) = app.menu.take() else { return };
+    let found = match &m.closed {
+        Some(id) => app.inactive(id).map(|s| (id.clone(), s.codex)),
+        None => app.sessions.iter().find(|s| s.name == m.name).map(|s| (s.transcript_id().to_string(), s.codex)),
+    };
+    if let Some((id, codex)) = found {
+        gallery::show(app, cx, id, m.name, codex);
+    }
+}
+
 fn open_answers(app: &mut App, cx: &mut Cx) {
     let Some(m) = app.menu.take() else { return };
     let (id, live) = match &m.closed {
@@ -1751,7 +1771,11 @@ fn menu_panel() -> Build<SkiaShape> {
                             cx.set_clipboard(m.name);
                         }
                     }),
-                    menu_item("💬", tr("Answers"), open_answers).observe(|me, app: &App| me.set_is_visible(!menu_is_codex(app))),
+                    // One slot again.
+                    SkiaStack::new().children((
+                        menu_item("💬", tr("Answers"), open_answers).observe(|me, app: &App| me.set_is_visible(!menu_is_codex(app))),
+                        menu_item("🖼", tr("Pictures"), open_pictures),
+                    )),
                     signal_item(Signal::Say),
                     signal_item(Signal::Sound),
                     signal_item(Signal::Toast),
@@ -1791,6 +1815,7 @@ fn menu_panel() -> Build<SkiaShape> {
                         }
                     }),
                     menu_item("💬", tr("Answers"), open_answers).observe(|me, app: &App| me.set_is_visible(!menu_is_codex(app))),
+                    menu_item("🖼", tr("Pictures"), open_pictures),
                     menu_item("🔄", tr("Reopen"), |app, _cx| {
                         if let Some(id) = app.menu.take().and_then(|m| m.closed) {
                             let _ = app.tx.send(Cmd::ReopenOne(id));
@@ -1982,6 +2007,19 @@ fn status_color(status: &str) -> Color {
     }
 }
 
+/// What a session does, for screen readers.
+fn status_words(s: &state::Session, unseen: bool) -> String {
+    match s.status.as_str() {
+        "waiting" if s.waiting_for.is_empty() => tr("waiting for you").to_string(),
+        "waiting" => trf("waiting for you: {what}", &[("what", &s.waiting_for)]),
+        "question" => trf("asks you: {what}", &[("what", &s.waiting_for)]),
+        "busy" => tr("working").into(),
+        "background" => tr("working in background").into(),
+        _ if unseen => tr("finished").into(),
+        _ => tr("idle").into(),
+    }
+}
+
 /// One session: status dot, name, note / what it waits for / folder, status and for how long.
 /// Left click: select its terminal tab. Right click / Menu key: copy its name, close it.
 fn session_row(pid: u32, name: String) -> Build<SkiaShape> {
@@ -2001,15 +2039,7 @@ fn session_row(pid: u32, name: String) -> Build<SkiaShape> {
             // Read out: the name, what it does now, where it runs.
             let Some(s) = app.session(pid) else { return };
             me.set_is_visible(shows(app, s));
-            let status = match s.status.as_str() {
-                "waiting" if s.waiting_for.is_empty() => tr("waiting for you").to_string(),
-                "waiting" => trf("waiting for you: {what}", &[("what", &s.waiting_for)]),
-                "question" => trf("asks you: {what}", &[("what", &s.waiting_for)]),
-                "busy" => tr("working").into(),
-                "background" => tr("working in background").into(),
-                _ if app.unseen.contains(&s.id) => tr("finished").into(),
-                _ => tr("idle").into(),
-            };
+            let status = status_words(s, app.unseen.contains(&s.id));
             let place = if s.vscode {
                 format!(", {}", tr("in VS Code"))
             } else if s.claude_app {
@@ -2023,9 +2053,7 @@ fn session_row(pid: u32, name: String) -> Build<SkiaShape> {
             };
             let agent = if s.codex { ", Codex" } else { "" };
             me.set_accessibility_label(format!("{}{agent}, {status}{place}", s.name));
-            let hint = if app.map.offers(&s.name) {
-                tr("Shows it in the middle of the Agent map")
-            } else if s.vscode {
+            let hint = if s.vscode {
                 tr("Brings its VS Code window to the front")
             } else if s.background {
                 tr("Runs in the background; a click opens it in a terminal tab")
@@ -2049,8 +2077,9 @@ fn session_row(pid: u32, name: String) -> Build<SkiaShape> {
             false
         })
         .on_tapped(move |_me, app: &mut App, cx| {
-            // While the Agent map is open the first click puts the agent in its middle.
-            if app.button == MouseButton::Left && !map::center(app, cx, &focus) {
+            if app.button == MouseButton::Left {
+                // An open Agent map puts it in its middle too.
+                map::center(app, cx, &focus);
                 let _ = app.tx.send(Cmd::Focus(focus.clone()));
             }
         })
@@ -2114,6 +2143,8 @@ fn session_row(pid: u32, name: String) -> Build<SkiaShape> {
                     me.set_text(text);
                 }),
             )),
+            // Left of the status, at the same place in every row.
+            gallery::row_icon(pid).horizontal_options(LayoutOptions::End).margin((0, 0, 54, 0)),
             SkiaRow::new().spacing(4).horizontal_options(LayoutOptions::End).vertical_options(LayoutOptions::Center).children((
                 // A question: a speech bubble with a question mark, in the question's blue.
                 SkiaSvg::from_string(icons::MESSAGE_CIRCLE_QUESTION)
@@ -2176,8 +2207,9 @@ fn closed_row(id: String, name: String) -> Build<SkiaShape> {
             false
         })
         .on_tapped(move |_me, app: &mut App, cx| {
-            let label = app.inactive(&reopen).map_or(String::new(), |s| s.label.clone());
-            if app.button == MouseButton::Left && !map::center(app, cx, &label) {
+            if app.button == MouseButton::Left {
+                let label = app.inactive(&reopen).map_or(String::new(), |s| s.label.clone());
+                map::center(app, cx, &label);
                 let _ = app.tx.send(Cmd::ReopenOne(reopen.clone()));
             }
         })
@@ -2247,6 +2279,7 @@ fn tick(app: &mut App, cx: &mut Cx) {
     app.now = state::now_ms();
     sync(app, cx);
     map::refresh(app, cx);
+    gallery::refresh(app, cx);
     let root = app.root;
     cx.after(root, TICK_MS, tick);
 }
@@ -2457,6 +2490,7 @@ pub fn run() {
     usage_in_title(shared.clone());
     http::start(listener, shared.clone(), tx.clone());
     update::start(shared.clone());
+    look_for_pictures(shared.clone());
     // The Agent map's past week.
     std::thread::spawn(|| {
         hub::mailbox::report_all();
@@ -2469,6 +2503,42 @@ pub fn run() {
         }
     });
     let _ = STARTED.set((shared, tx));
+    open_window();
+}
+
+/// `agentsignals demo`: the window with invented agents, for a look at the Agent map or a film of it.
+pub fn run_demo() {
+    state::DEMO.store(true, std::sync::atomic::Ordering::SeqCst);
+    let shared: Shared = Arc::new(Mutex::new(State::load()));
+    let (tx, commands) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for command in commands {
+            match command {
+                Cmd::Grow(width, height) => platform::grow_window(width, height),
+                Cmd::TitleBar(dark) => platform::set_title_bar(dark),
+                _ => {}
+            }
+        }
+    });
+    demo::start(&shared);
+    let _ = STARTED.set((shared, tx));
+    open_window();
+}
+
+/// Finds out which sessions have pictures, for the icon in their rows.
+fn look_for_pictures(shared: Shared) {
+    std::thread::spawn(move || {
+        loop {
+            let sessions: Vec<(String, bool)> = shared.lock().unwrap().sessions.iter().map(|s| (s.transcript_id().to_string(), s.codex)).collect();
+            if pictures::look(&sessions) {
+                shared.lock().unwrap().version += 1;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(5));
+        }
+    });
+}
+
+fn open_window() {
     drawnui::run_sized(window_title(), 380.0, 640.0, || {
         let (shared, tx) = STARTED.get().unwrap().clone();
         { let st = shared.lock().unwrap(); theme::set(&st.theme); i18n::set(&st.language); }
@@ -2529,6 +2599,7 @@ pub fn run() {
             popup: None,
             button: MouseButton::Left,
             size: Size::default(),
+            gallery: Default::default(),
             map: Default::default(),
         };
         Box::new(
@@ -2539,6 +2610,8 @@ pub fn run() {
                     match &*event.key {
                         "Escape" if !app.route.is_empty() => go_back(app, cx),
                         "Escape" => return map::escape(app, cx),
+                        "ArrowLeft" => return gallery::step(app, cx, -1),
+                        "ArrowRight" => return gallery::step(app, cx, 1),
                         "Comma" if event.keyboard.is_control_pressed() => open_settings(app, cx),
                         "F1" => open_help(app, cx),
                         _ => return false,
@@ -2627,6 +2700,7 @@ mod menu_keys {
             popup: None,
             button: MouseButton::Left,
             size: Size::default(),
+            gallery: Default::default(),
             map: Default::default(),
         };
         let mut host = Headless::new(ui(app), 600, 600, 1.0);

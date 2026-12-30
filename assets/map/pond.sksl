@@ -1,0 +1,87 @@
+// Calm pond water seen from straight above. Opaque output.
+uniform shader iImage1;     // floor, weeds and fish, drawn 1:1 in the same coordinates as this shader
+uniform float  iTime;       // seconds
+uniform float2 iResolution; // size of the view, pixels
+uniform float2 iOffset;     // top left corner of the view, pixels
+uniform float  iScale;      // display scale, 1.25 at 125 %
+uniform float4 iRing0;      // rings: xy = centre in pixels, z = age 0..1, w = strength, 0 = unused
+uniform float4 iRing1;      // six single uniforms: skia-safe's RuntimeShaderBuilder cannot set an array
+uniform float4 iRing2;
+uniform float4 iRing3;
+uniform float4 iRing4;
+uniform float4 iRing5;
+
+const float REFRACT  = 15.0;  // how far waves push the picture under them, points
+const float CAUSTIC  = 0.85;  // strength of the moving light on the floor
+const float RING_MAX = 130.0; // radius of a ring at age 1, points
+const float3 SHALLOW = float3(0.60, 0.68, 0.60);  // light that comes back through shallow water
+const float3 DEEP    = float3(0.004, 0.050, 0.060);
+
+// slope of one ring: a short train of ripples that widens and calms down
+float2 ripple(float4 r, float2 fragCoord) {
+    if (r.w <= 0.0 || r.z >= 1.0) {
+        return float2(0.0);
+    }
+    float2 d = (fragCoord - r.xy) / iScale;
+    float dist = max(length(d), 0.001);
+    float x = dist - RING_MAX * r.z;
+    float width = 9.0 + 16.0 * r.z;
+    float fade = (1.0 - r.z) * r.w * smoothstep(0.0, 10.0, dist);
+    return d / dist * sin(x * 0.42) * exp(-x * x / (width * width)) * fade;
+}
+
+half4 main(float2 fragCoord) {
+    float2 local = fragCoord - iOffset;
+    float2 p = local / iScale;             // pattern space, points
+
+    // open water: a few long waves from all sides, each one bent by those before it
+    float2 slope = float2(0.0);
+    float3 bend = float3(0.0);             // second derivatives: xx, yy, xy
+    float2 dir = float2(0.83, 0.56);
+    float2 q = p;
+    float f = 0.021;
+    float a = 0.30;
+    for (int i = 0; i < 7; i++) {
+        float w = dot(dir, q) * f + iTime * 3.4 * sqrt(f) + float(i) * 1.7;
+        float c = cos(w) * a;
+        float s = sin(w) * a * f;
+        slope += dir * c;
+        bend  -= float3(dir.x * dir.x, dir.y * dir.y, dir.x * dir.y) * s;
+        q += dir * c * 14.0;
+        dir = float2(dir.x * -0.737 - dir.y * 0.676, dir.x * 0.676 - dir.y * 0.737);
+        f *= 1.29;
+        a *= 0.86;
+    }
+
+    float2 ring = ripple(iRing0, fragCoord) + ripple(iRing1, fragCoord) + ripple(iRing2, fragCoord)
+                + ripple(iRing3, fragCoord) + ripple(iRing4, fragCoord) + ripple(iRing5, fragCoord);
+    float2 surface = slope + ring * 0.9;
+
+    // the picture under water, bent by the surface; mirrored at the borders so no edge smears
+    float2 at = local + surface * REFRACT * iScale;
+    at = iResolution - abs(iResolution - abs(at));
+    float3 floorColor = float3(iImage1.eval(clamp(at, float2(0.5), iResolution - 0.5) + iOffset).rgb);
+
+    // caustics: light gathers where the curved surface focuses it
+    float3 h = bend * 62.0;
+    float focus = abs((1.0 + h.x) * (1.0 + h.y) - h.z * h.z);
+    float light = 0.36 / (focus + 0.30);
+
+    // depth: slow, wide patches of deeper water
+    float depth = 0.5 + 0.25 * sin(p.x * 0.0071 + 1.3 + slope.y * 0.4) + 0.25 * sin(p.y * 0.0093 + p.x * 0.0034);
+    float3 water = mix(SHALLOW, SHALLOW * float3(0.50, 0.72, 0.76), depth);
+    float3 col = floorColor * water * (0.62 + CAUSTIC * light * (1.0 - 0.35 * depth)) + DEEP * (0.7 + 0.6 * depth);
+
+    // sky on the surface: soft, follows the slope
+    float2 tilt = slope + ring * 1.4;
+    float sky = smoothstep(-0.9, 1.5, dot(tilt, float2(-0.62, -0.78)) + 0.5 * sin(p.x * 0.006 - p.y * 0.008 + iTime * 0.05));
+    col += float3(0.10, 0.16, 0.19) * sky * sky;
+
+    // sun glints: only where the surface tilts exactly to the sun, drawn out along the waves
+    float2 fine = float2(sin(q.x * 0.13 + q.y * 0.05 + iTime * 1.3), sin(q.y * 0.24 - q.x * 0.05 - iTime * 1.1)) * float2(0.16, 0.24);
+    float2 off = tilt + fine - float2(-0.70, -0.62);
+    float glint = exp(-dot(off, off) * 60.0);
+    col += float3(1.0, 0.96, 0.86) * (0.55 * glint * glint + 0.12 * glint);
+
+    return half4(half3(saturate(col)), 1.0);
+}

@@ -112,7 +112,7 @@ pub fn loading() -> bool {
 /// Starts (the map opened) or stops reading Claude Code's own messages between sessions.
 pub fn follow(on: bool) {
     // Tests never read the conversations of whoever runs them.
-    if cfg!(test) || FOLLOW.swap(on, SeqCst) || !on {
+    if cfg!(test) || crate::state::DEMO.load(SeqCst) || FOLLOW.swap(on, SeqCst) || !on {
         return;
     }
     std::thread::spawn(|| {

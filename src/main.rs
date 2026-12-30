@@ -16,5 +16,9 @@ fn main() {
         agentsignals::watch_inbox(&std::env::args().skip(2).collect::<Vec<_>>());
         return;
     }
+    if std::env::args().nth(1).as_deref() == Some("demo") {
+        agentsignals::run_demo();
+        return;
+    }
     agentsignals::run();
 }

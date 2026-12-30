@@ -1,0 +1,76 @@
+// Wind over a photo of a meadow: gusts run through the grass, clouds drift. Opaque output.
+uniform shader iImage1;     // the photo, drawn 1:1 in the same coordinates as this shader
+uniform float  iTime;       // seconds
+uniform float2 iResolution; // size of the view, pixels
+uniform float2 iOffset;     // top left corner of the view, pixels
+uniform float  iScale;      // display scale, 1.25 at 125 %
+uniform float  iHorizon;    // 0..1 from the top: where the grass starts
+
+const float SWAY  = 2.2;    // how far the nearest grass bends, points
+const float LIGHT = 0.20;   // light running over the grass with the wind
+const float DRIFT = 32.0;   // how far clouds travel in one cycle, points
+const float CYCLE = 38.0;   // seconds of one cloud cycle
+
+float hash(float2 p) {
+    float3 q = fract(float3(p.x, p.y, p.x) * float3(0.1031, 0.1030, 0.0973));
+    q += dot(q, float3(q.y, q.x, q.z) + 33.33);
+    return fract((q.x + q.y) * q.z);
+}
+
+float noise(float2 p) {
+    float2 i = floor(p);
+    float2 f = p - i;
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash(i), hash(i + float2(1.0, 0.0)), f.x),
+               mix(hash(i + float2(0.0, 1.0)), hash(i + float2(1.0, 1.0)), f.x), f.y);
+}
+
+// the photo at a place given from the view's corner; mirrored at the borders so no edge smears
+float3 photo(float2 at) {
+    at = iResolution - abs(iResolution - abs(at));
+    return float3(iImage1.eval(clamp(at, float2(0.5), iResolution - 0.5) + iOffset).rgb);
+}
+
+half4 main(float2 fragCoord) {
+    float2 local = fragCoord - iOffset;
+    float2 uv = local / iResolution;
+    float3 col;
+
+    if (uv.y < iHorizon) {
+        // sky: two copies of the clouds drift and take turns, so the drift never ends.
+        // Each place is at another moment of the cycle: clouds change shape and nothing pulses.
+        float up = 1.0 - uv.y / max(iHorizon, 0.001);        // 0 at the horizon, 1 at the top
+        float move = DRIFT * iScale * smoothstep(0.10, 0.75, up);
+        float place = noise(local / iScale * float2(0.0042, 0.0075) + 7.0);
+        float a = fract(iTime / CYCLE + place * 0.8);
+        float b = fract(a + 0.5);
+        float2 wind = float2(1.0, -0.10) * move;
+        float wb = abs(2.0 * a - 1.0);
+        wb = wb * wb * (3.0 - 2.0 * wb);
+        col = mix(photo(local - wind * (a - 0.5)), photo(local - wind * (b - 0.5)), wb);
+    } else {
+        // grass: t = 0 at the horizon, 1 at the bottom; ground = the same place seen on flat land
+        float t = (uv.y - iHorizon) / max(1.0 - iHorizon, 0.001);
+        float z = 1.0 / (t + 0.24);
+        float2 ground = float2((local.x - 0.5 * iResolution.x) / iResolution.y * z, z * 1.3);
+        // gusts are long fronts across the wind, each one a little crooked
+        float2 blown = float2(ground.x * 2.6 + ground.y * 0.55 - iTime * 0.78, ground.y * 1.05 - ground.x * 0.25 + iTime * 0.05);
+        float gust = noise(blown) * 0.64 + noise(blown * float2(2.3, 2.9) + 5.0) * 0.36;
+        gust = smoothstep(0.32, 0.76, gust);
+
+        // tufts tremble on their own, faster inside a gust
+        float2 tuft = local / iScale / (10.0 + 34.0 * t);
+        float n = noise(tuft * float2(1.0, 0.55));
+        float tremble = sin(iTime * 4.6 + n * 6.0 - ground.x * 5.0);
+        float bend = 0.15 + 0.85 * gust + (0.07 + 0.17 * gust) * tremble;
+        float reach = SWAY * iScale * t * (0.45 + 0.55 * t);
+        float2 push = float2(bend, -0.28 * bend * bend) * reach;
+        col = photo(local - push);
+
+        // bent blades show their bright side
+        float shine = (gust - 0.42) * LIGHT + tremble * 0.05 * gust;
+        col *= 1.0 + shine * smoothstep(0.0, 0.18, t);
+        col += float3(0.10, 0.11, 0.02) * gust * gust * col.g * smoothstep(0.0, 0.25, t);
+    }
+    return half4(half3(saturate(col)), 1.0);
+}

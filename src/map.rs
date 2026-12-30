@@ -33,6 +33,7 @@ pub enum Side {
     #[default]
     None,
     Map,
+    Pictures,
     Help,
 }
 
@@ -41,7 +42,7 @@ impl Side {
     fn width(self) -> f32 {
         match self {
             Side::None => 0.0,
-            Side::Map => 780.0,
+            Side::Map | Side::Pictures => 780.0,
             Side::Help => 460.0,
         }
     }
@@ -75,9 +76,9 @@ pub struct MapState {
     /// Session ids and what they were called, kept when a session leaves the list.
     names: HashMap<String, (String, Kind)>,
     scene: Rc<RefCell<Scene>>,
-    grid: Handle<SkiaLayout>,
+    pub grid: Handle<SkiaLayout>,
     shell: Handle<SkiaShell>,
-    panel: Handle<SkiaShape>,
+    pub panel: Handle<SkiaShape>,
     /// The picture's three layers; the cards are in the last.
     back: Handle<Graph>,
     web: Handle<Graph>,
@@ -157,7 +158,7 @@ pub fn toggle(app: &mut App, cx: &mut Cx) {
     show(app, cx, Side::Map);
 }
 
-/// Shows the map or the help at the right of the list, in place of the other; the one that is
+/// Shows the map, a session's pictures or the help at the right of the list, in place of another; the one that is
 /// already there closes, and the window gets its old size back.
 pub fn show(app: &mut App, cx: &mut Cx, side: Side) {
     let side = if app.map.side == side { Side::None } else { side };
@@ -180,10 +181,13 @@ pub fn show(app: &mut App, cx: &mut Cx, side: Side) {
         app.map.wear(skin);
         traffic::follow(false);
     }
+    if was == Side::Pictures {
+        gallery::left(app);
+    }
     if side == Side::None {
         let _ = app.tx.send(Cmd::Grow(app.map.before - app.size.width, -app.map.grew));
     } else {
-        let higher = if side == Side::Map { (HEIGHT - app.size.height).max(0.0) } else { 0.0 };
+        let higher = if matches!(side, Side::Map | Side::Pictures) { (HEIGHT - app.size.height).max(0.0) } else { 0.0 };
         app.map.grew += higher;
         app.map.opened_at = state::now_ms();
         traffic::follow(side == Side::Map);
@@ -202,6 +206,7 @@ pub fn show(app: &mut App, cx: &mut Cx, side: Side) {
 pub fn escape(app: &mut App, cx: &mut Cx) -> bool {
     match app.map.side {
         Side::Map if app.map.selected.is_some() => select(app, cx, None),
+        Side::Pictures => gallery::escape(app, cx),
         Side::Help => show(app, cx, Side::Help),
         _ => return false,
     }
@@ -209,7 +214,11 @@ pub fn escape(app: &mut App, cx: &mut Cx) -> bool {
 }
 
 fn side_panel(app: &mut App) -> Build<SkiaShape> {
-    if app.map.side == Side::Map { panel(app) } else { help(app) }
+    match app.map.side {
+        Side::Map => panel(app),
+        Side::Pictures => gallery::panel(app),
+        _ => help(app),
+    }
 }
 
 /// The help: its title and Close, then the page.
@@ -333,7 +342,7 @@ pub fn refresh(app: &mut App, cx: &mut Cx) {
     if let Some((key, name, kind)) = &selected {
         match agents.iter().position(|a| a.key == *key) {
             Some(at) => agents[..=at].rotate_right(1),
-            None => agents.insert(0, Agent { key: key.clone(), name: name.clone(), kind: *kind, sent: 0, received: 0, unread: 0 }),
+            None => agents.insert(0, Agent { key: key.clone(), name: name.clone(), kind: *kind, state: None, works: false, sent: 0, received: 0, unread: 0 }),
         }
     }
     lines.retain(own);
@@ -341,7 +350,12 @@ pub fn refresh(app: &mut App, cx: &mut Cx) {
     app.map.total = lines.len();
     app.map.ours = lines.iter().filter(|l| !l.talk.direct).count();
     let old: Vec<String> = if anew { Vec::new() } else { app.map.cards.iter().map(|c| c.0.clone()).collect() };
-    let (agents, arrows) = ring(agents, arrows, &old, room);
+    let (mut agents, arrows) = ring(agents, arrows, &old, room);
+    for a in &mut agents {
+        let session = app.sessions.iter().find(|s| s.name.to_lowercase() == a.key);
+        a.state = session.map(|s| status_color(&s.status));
+        a.works = session.is_some_and(|s| s.status == "busy");
+    }
     let skin = app.map.skin();
     let middle = selected.is_some() || hub(agents.len(), &arrows);
     let cards: Vec<_> = agents.iter().enumerate().map(|(i, a)| (a.key.clone(), a.kind, i == 0 && middle)).collect();
@@ -381,7 +395,7 @@ pub fn refresh(app: &mut App, cx: &mut Cx) {
 fn animate(app: &mut App, cx: &mut Cx) {
     let moves = {
         let scene = app.map.scene.borrow();
-        !scene.flights.is_empty() || scene.glide < 1.0 || scene.skin != Skin::Classic
+        !scene.flights.is_empty() || scene.glide < 1.0 || scene.moves()
     };
     if moves {
         cx.stop_frame_loop(app.map.graph);
@@ -407,7 +421,7 @@ fn tally(lines: &[Line], own: impl Fn(&Line) -> bool) -> (Vec<Agent>, Vec<(Strin
     let mut arrows: HashMap<(&str, &str), (usize, u64)> = HashMap::new();
     for l in lines {
         for (side, sends) in [(&l.from, true), (&l.to, false)] {
-            let a = agents.entry(&side.0).or_insert_with(|| Agent { key: side.0.clone(), name: side.1.clone(), kind: side.2, sent: 0, received: 0, unread: 0 });
+            let a = agents.entry(&side.0).or_insert_with(|| Agent { key: side.0.clone(), name: side.1.clone(), kind: side.2, state: None, works: false, sent: 0, received: 0, unread: 0 });
             if !own(l) {
                 // Counted for the one in the middle only.
             } else if sends {
@@ -478,6 +492,7 @@ fn light(app: &mut App, cx: &mut Cx) {
         scene.lit_pair = pair;
         scene.lit = agent;
     }
+    animate(app, cx);
     redraw(app, cx, Dirty::DRAW);
 }
 
@@ -486,7 +501,7 @@ fn fly(_id: ControlId, time: f64, state: &mut dyn std::any::Any, cx: &mut Cx<'_>
     let app = downcast_state::<App>(state);
     let mut scene = app.map.scene.borrow_mut();
     let glides = scene.glide < 1.0;
-    let (busy, alive) = (glides || !scene.flights.is_empty(), scene.skin != Skin::Classic);
+    let (busy, alive) = (glides || !scene.flights.is_empty(), scene.moves());
     let since = time - scene.time;
     if busy || since > 30.0 {
         scene.time = time;
@@ -499,7 +514,11 @@ fn fly(_id: ControlId, time: f64, state: &mut dyn std::any::Any, cx: &mut Cx<'_>
             f.start = time + i as f64 * 350.0;
         }
         scene.flights.retain(|f| time - f.start < WORDS_MS);
-        let layers = [(app.map.back, alive, Dirty::DRAW), (app.map.web, glides, Dirty::DRAW), (app.map.graph, true, if glides { Dirty::MEASURE } else { Dirty::DRAW })];
+        let layers = [(app.map.back, scene.skin.floats(), Dirty::DRAW), (app.map.web, glides, Dirty::DRAW), (app.map.graph, true, if glides { Dirty::MEASURE } else { Dirty::DRAW })];
+        // An image made anew on every frame of a glide costs more than the arrows themselves.
+        if let Some(mut web) = cx.get_mut(app.map.web) {
+            web.set_use_cache(if glides { CacheType::None } else { CacheType::Image });
+        }
         for (layer, _, dirty) in layers.into_iter().filter(|l| l.1) {
             if let Some(mut layer) = cx.get_mut(layer) {
                 layer.mark(dirty);
@@ -533,6 +552,7 @@ fn look(skin: Skin) -> &'static str {
     match skin {
         Skin::Classic => tr("Classic"),
         Skin::Space => tr("Space"),
+        Skin::Pond => tr("Pond"),
         Skin::Nature => tr("Nature"),
         Skin::Circuit => tr("Circuit"),
     }
@@ -696,24 +716,17 @@ fn card(key: String, kind: Kind, middle: bool, skin: Skin) -> Build<SkiaShape> {
             let ink = skin.ink();
             match skin {
                 Skin::Classic => row_color(app.tint(&key), false, over),
-                Skin::Space | Skin::Nature => Color::TRANSPARENT,
+                Skin::Space | Skin::Pond | Skin::Nature => Color::TRANSPARENT,
                 Skin::Circuit => hex(if over { mix(ink.card, 0xFFFFFF, 0.10) } else { ink.card }),
             }
         }
     };
     let (shade, hover_key, agent, tap_agent, name_of, counts_of, unread_of, live) = (color.clone(), key.clone(), find.clone(), find.clone(), find.clone(), find.clone(), find.clone(), session.clone());
-    let name = SkiaGrid::new().column_definitions("Auto, Auto, Auto").column_spacing(5).horizontal_options(if space { LayoutOptions::Center } else { LayoutOptions::Start }).children((
+    let name = SkiaGrid::new().column_definitions("Auto, Auto").column_spacing(5).horizontal_options(if space { LayoutOptions::Center } else { LayoutOptions::Start }).children((
         SkiaSvg::from_string(kind.icon()).width_request(12).height_request(12).tint_color(hex(kind.color(skin))).vertical_options(LayoutOptions::Center),
-        label("", if space && !middle { 12 } else { 13 }).column(1).maximum_width_request(if space { 100.0 } else { CARD_WIDTH - 52.0 }).max_lines(1).text_color(hex(ink.text)).vertical_options(LayoutOptions::Center).observe(move |me, app: &App| {
+        label("", if space && !middle { 12 } else { 13 }).column(1).maximum_width_request(if space { 100.0 } else { CARD_WIDTH - 40.0 }).max_lines(1).text_color(hex(ink.text)).vertical_options(LayoutOptions::Center).observe(move |me, app: &App| {
             if let Some(a) = name_of(app) {
                 me.set_text(a.name);
-            }
-        }),
-        SkiaShape::new().column(2).corner_radius(3.5).width_request(7).height_request(7).vertical_options(LayoutOptions::Center).observe(move |me, app: &App| {
-            let s = live(app);
-            me.set_is_visible(s.is_some());
-            if let Some(s) = s {
-                me.set_background_color(status_color(&s.status));
             }
         }),
     ));
@@ -738,17 +751,23 @@ fn card(key: String, kind: Kind, middle: bool, skin: Skin) -> Build<SkiaShape> {
         .accessibility_hint(tr("Puts it in the middle, with everybody it talks to"))
         .observe(move |me, app: &App| {
             let chosen = app.map.selected.as_ref().is_some_and(|s| s.0 == key);
+            let session = live(app);
+            let state = session.as_ref().map(|s| status_color(&s.status));
             me.set_background_color(color(app));
             me.set_stroke_color(match skin {
-                Skin::Classic => hex(if chosen { pal().accent } else { mix(pal().border, kind.color(skin), 0.45) }),
-                Skin::Space | Skin::Nature => Color::TRANSPARENT,
-                Skin::Circuit => hex(if chosen { kind.color(skin) } else { 0x3A3F42 }),
+                Skin::Classic => state.unwrap_or(hex(pal().border)),
+                Skin::Space | Skin::Pond | Skin::Nature => Color::TRANSPARENT,
+                Skin::Circuit => state.unwrap_or(hex(0x3A3F42)),
             });
+            // The frame says what the session does; the one in the middle has a wider one.
+            me.set_stroke_width(if chosen { 3.0 } else { 1.8 });
             me.set_accessibility_is_pressed(Some(chosen));
             if let Some(a) = agent(app) {
                 let values = [("name", a.name.clone()), ("sent", a.sent.to_string()), ("received", a.received.to_string()), ("unread", a.unread.to_string())];
                 let values: Vec<(&str, &str)> = values.iter().map(|(k, v)| (*k, v.as_str())).collect();
-                me.set_accessibility_label(trf("{name}: sent {sent}, received {received}, unread {unread}", &values));
+                let label = trf("{name}: sent {sent}, received {received}, unread {unread}", &values);
+                let status = session.as_ref().map_or(tr("closed").to_string(), |s| status_words(s, false));
+                me.set_accessibility_label(format!("{label}, {status}"));
             }
         })
         .on_hovered(move |me, app: &mut App, cx, on| {
@@ -871,6 +890,13 @@ mod tests {
 
     /// The map opens beside the list, a message flies in, a click on an agent lists only its
     /// messages. With AGENT_MAP_PNG set to a folder it leaves pictures there.
+    /// Six seconds: an open map never settles, the arrows in use move.
+    fn rest(host: &mut drawnui::testing::Headless<App>) {
+        for _ in 0..400 {
+            host.frame_after(16.0);
+        }
+    }
+
     #[test]
     fn opens_and_follows_messages() {
         let mut host = menu_keys::host(Vec::new());
@@ -905,14 +931,14 @@ mod tests {
         }
         host.resize(1160, 820);
         host.ui.state.size = Size::new(1160.0, 820.0);
-        host.settle();
+        rest(&mut host);
         toggle(&mut host.ui.state, &mut host.ui.tree.cx());
         host.ui.state.map.list_width = 380.0;
         host.ui.state_changed();
         for _ in 0..4 {
             host.frame_after(300.0);
         }
-        host.settle();
+        rest(&mut host);
         let has = |host: &drawnui::testing::Headless<App>, label: &str| host.ui.accessibility_nodes().iter().any(|n| n.label.starts_with(label));
         assert_eq!((host.ui.state.map.agents_total, host.ui.state.map.total), (7, 121), "the app's own reports are left out");
         assert!(has(&host, "Grok: sent 4, received 6, unread 6"));
@@ -927,12 +953,13 @@ mod tests {
         }
         assert_eq!(host.ui.state.map.scene.borrow().flights.len(), 1);
         if let Some(f) = &folder { host.save_png(&format!("{f}/flight.png")); }
-        host.settle();
+        rest(&mut host);
         assert!(host.ui.state.map.scene.borrow().flights.is_empty(), "the frames stop with the last message");
 
-        let at = host.ui.accessibility_nodes().iter().find(|n| n.label.starts_with("release: ")).map(|n| n.rect.center()).unwrap();
-        host.tap(at.x, at.y);
-        host.settle();
+        // What a tap on its card does; the host's own tap waits until nothing moves.
+        select(&mut host.ui.state, &mut host.ui.tree.cx(), Some(("release".into(), "release".into(), Kind::Claude)));
+        host.ui.state_changed();
+        rest(&mut host);
         assert_eq!(host.ui.state.map.lines.len(), 15);
         if let Some(f) = &folder { host.save_png(&format!("{f}/selected.png")); }
         // "release" in the middle: the agents it talks to, and no other.
@@ -942,7 +969,7 @@ mod tests {
         assert!(center(&mut host.ui.state, &mut host.ui.tree.cx(), "api"));
         assert!(!center(&mut host.ui.state, &mut host.ui.tree.cx(), "api"), "the second click is the list's own");
         host.ui.state_changed();
-        host.settle();
+        rest(&mut host);
         assert_eq!(host.ui.state.map.cards[0].0, "api");
 
         for skin in Skin::ALL {
@@ -960,14 +987,14 @@ mod tests {
         // The help takes the map's place, and Escape closes it.
         show(&mut host.ui.state, &mut host.ui.tree.cx(), Side::Help);
         host.ui.state_changed();
-        host.settle();
+        rest(&mut host);
         assert!(!has(&host, "docs: ") && has(&host, "Close the help"));
         if let Some(f) = &folder { host.save_png(&format!("{f}/help.png")); }
         assert!(escape(&mut host.ui.state, &mut host.ui.tree.cx()) && host.ui.state.map.side == Side::None);
         show(&mut host.ui.state, &mut host.ui.tree.cx(), Side::Map);
         toggle(&mut host.ui.state, &mut host.ui.tree.cx());
         host.ui.state_changed();
-        host.settle();
+        rest(&mut host);
         assert!(!has(&host, "release: "), "closed: nothing of it is left");
     }
 }

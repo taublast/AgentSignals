@@ -22,7 +22,7 @@ impl Session {
 }
 
 /// One live Claude Code session, read from `~/.claude/sessions/<pid>.json`.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Session {
     pub pid: u32,
     /// Claude Code's session (conversation) id: `claude --resume <id>` reopens it.
@@ -454,7 +454,13 @@ impl State {
 }
 
 /// The app's own folder: AgentSignals in the per-user app data folder (%APPDATA% on Windows).
+/// `agentsignals demo` keeps its settings away from the app's own.
+pub static DEMO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub fn data_dir() -> PathBuf {
+    if DEMO.load(std::sync::atomic::Ordering::Relaxed) {
+        return std::env::temp_dir().join("AgentSignals-demo");
+    }
     crate::platform::data_dir().join("AgentSignals")
 }
 
