@@ -45,7 +45,7 @@ pub fn follow(app: &mut App, cx: &mut Cx) {
         read(to.as_ref());
         let draft = to.as_ref().and_then(|t| app.chat.drafts.get(&t.0)).cloned().unwrap_or_default();
         if let Some(mut field) = cx.get_mut(app.chat.field) {
-            field.set_text(draft);
+            put(&mut field, draft);
         }
         app.chat = Chat { to, wanted: app.chat.wanted.take(), drafts: std::mem::take(&mut app.chat.drafts), field: app.chat.field, ..Default::default() };
     }
@@ -64,7 +64,7 @@ pub fn follow(app: &mut App, cx: &mut Cx) {
                 // Not lost: it stands in the field again, unless something new was typed.
                 let draft = app.chat.drafts.entry(id).or_insert(text).clone();
                 if here && let Some(mut field) = cx.get_mut(app.chat.field) {
-                    field.set_text(draft);
+                    put(&mut field, draft);
                 }
                 Sent { id: String::new(), words: trf("Not sent: {why}", &[("why", &why)]) }
             }
@@ -73,6 +73,13 @@ pub fn follow(app: &mut App, cx: &mut Cx) {
             app.chat.sent = Some(sent);
         }
     }
+}
+
+/// A draft back in the field, the caret after it.
+fn put(field: &mut Mut<'_, SkiaEditor>, draft: String) {
+    let end = draft.chars().count();
+    field.set_text(draft);
+    field.set_cursor_position(end);
 }
 
 /// The map is gone; what was typed stays.

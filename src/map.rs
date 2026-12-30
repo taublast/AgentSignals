@@ -68,6 +68,10 @@ pub struct MapState {
     hovered: Option<String>,
     hovered_line: Option<String>,
     expanded: Option<String>,
+    /// How high an open message can be: as the list has room for, under its names.
+    room: std::cell::Cell<f32>,
+    /// The scroll around the messages.
+    list: Handle<SkiaScroll>,
     /// The messages that came since the map opened, all of which flew once.
     flown: HashSet<Arc<str>>,
     /// What the scene was made from.
@@ -136,6 +140,8 @@ impl Default for MapState {
             hovered: None,
             hovered_line: None,
             expanded: None,
+            room: Default::default(),
+            list: Handle::default(),
             flown: HashSet::new(),
             seen: Default::default(),
             total: 0,
@@ -425,8 +431,8 @@ pub fn refresh(app: &mut App, cx: &mut Cx) {
     }
     lines.reverse();
     lines.truncate(MAX_ROWS);
-    app.map.lines = lines;
-    cx.items_reset(app.map.feed);
+    let old = std::mem::replace(&mut app.map.lines, lines);
+    news(app, cx, &old);
     if moved {
         cx.clear_children(app.map.graph);
         for (key, kind, middle) in &cards {
@@ -438,6 +444,30 @@ pub fn refresh(app: &mut App, cx: &mut Cx) {
     animate(app, cx);
     // New arrows have their ways from the layout.
     redraw(app, cx, Dirty::MEASURE);
+}
+
+/// Shows the new lines. While a message is open they come above it, and nothing moves under the reader.
+fn news(app: &mut App, cx: &mut Cx, old: &[Line]) {
+    let (feed, lines) = (app.map.feed, &app.map.lines);
+    let first = old.first().filter(|_| app.map.expanded.is_some()).and_then(|o| lines.iter().position(|l| l.talk.id == o.talk.id));
+    let Some(first) = first.filter(|n| lines[*n..].iter().zip(old).all(|(l, o)| l.talk.id == o.talk.id)) else {
+        return cx.items_reset(feed);
+    };
+    let kept = lines.len() - first;
+    if kept > old.len() {
+        return cx.items_reset(feed);
+    }
+    if kept < old.len() {
+        cx.items_removed(feed, kept, old.len() - kept);
+    }
+    if first > 0 {
+        cx.items_inserted(feed, 0, first);
+    }
+    for (i, (line, before)) in lines[first..].iter().zip(old).enumerate() {
+        if line.talk.read != before.talk.read {
+            cx.items_changed(feed, first + i);
+        }
+    }
 }
 
 /// Runs the frames while something moves: agents, messages, or a look that is never still.
@@ -544,6 +574,7 @@ fn light(app: &mut App, cx: &mut Cx) {
         let agent = app.map.hovered.as_deref().or(app.map.selected.as_ref().map(|s| s.0.as_str())).and_then(place);
         scene.lit_pair = pair;
         scene.lit = agent;
+        scene.rests = pair.is_none() && app.map.hovered.is_none();
     }
     redraw(app, cx, Dirty::DRAW);
 }
@@ -706,6 +737,8 @@ fn panel(app: &mut App) -> Build<SkiaShape> {
                 .column(1)
                 .row(6)
                 .fill()
+                .assign(&mut app.map.list)
+                .observe(|me, app: &App| app.map.room.set((me.base().rect.height() / me.base().scale.max(0.1) - 50.0).max(90.0)))
                 .scroll_bar(SkiaScrollBar::new().is_draggable(true).thickness(6))
                 .scroll_bar_thumb_color(hex(pal().scroll_thumb))
                 .scroll_bar_track_color(Color::new(pal().scroll_track))
@@ -739,6 +772,7 @@ fn dress(app: &mut App, cx: &mut Cx, skin: Skin) {
 fn select(app: &mut App, cx: &mut Cx, agent: Option<(String, String, Kind)>) {
     app.map.selected = agent;
     app.map.expanded = None;
+    cx.set_viewport_offset_y(app.map.list, 0.0);
     refresh(app, cx);
     light(app, cx);
 }
@@ -887,6 +921,11 @@ struct MessageCell {
     to: Handle<SkiaLabel>,
     when: Handle<SkiaLabel>,
     text: Handle<SkiaLabel>,
+    /// The whole message, in a box of its own that scrolls.
+    room: Handle<SkiaScroll>,
+    whole: Handle<SkiaLabel>,
+    /// Which message is open in it.
+    open: std::cell::Cell<Option<std::sync::Arc<str>>>,
 }
 
 /// One message: who to whom and when, then its first lines; a click shows it whole.
@@ -921,10 +960,18 @@ fn message_cell() -> (Build<SkiaShape>, MessageCell) {
             if old.as_ref() != Some(&id) {
                 app.map.expanded = Some(id.clone());
             }
+            let mut opened = None;
             for (i, line) in app.map.lines.iter().enumerate() {
+                if app.map.expanded.as_deref() == Some(&*line.talk.id) {
+                    opened = Some(i);
+                }
                 if *line.talk.id == *id || old.as_deref() == Some(&*line.talk.id) {
                     cx.items_changed(app.map.feed, i);
                 }
+            }
+            if let Some(row) = opened {
+                // Once it has its height.
+                cx.after(app.root, 40.0, move |app: &mut App, cx| cx.scroll_to_index(app.map.list, row, RelativePositionType::Start, 200.0));
             }
         })
         .assign(&mut handles.cell)
@@ -937,7 +984,16 @@ fn message_cell() -> (Build<SkiaShape>, MessageCell) {
                 )),
                 label("", 12).column(1).text_color(hex(pal().muted)).assign(&mut handles.when),
             )),
-            label("", 13).fill_x().text_color(hex(pal().answer)).assign(&mut handles.text),
+            label("", 13).fill_x().max_lines(2).text_color(hex(pal().answer)).assign(&mut handles.text),
+            SkiaScroll::new()
+                .fill_x()
+                .margin((0, 2, 0, 1))
+                .is_visible(false)
+                .scroll_bar(SkiaScrollBar::new().is_draggable(true).thickness(6))
+                .scroll_bar_thumb_color(hex(pal().scroll_thumb))
+                .scroll_bar_track_color(Color::new(pal().scroll_track))
+                .assign(&mut handles.room)
+                .content(label("", 13).fill_x().padding((0, 0, 14, 0)).text_color(hex(pal().answer)).assign(&mut handles.whole)),
         )));
     (cell, handles)
 }
@@ -962,8 +1018,19 @@ fn bind_message(cell: &MessageCell, app: &App, row: usize, cx: &mut Cx) {
         me.set_text(if line.talk.read { when } else { format!("{} · {when}", tr("unread")) });
     }
     if let Some(mut me) = cx.get_mut(cell.text) {
-        me.set_max_lines(if whole { -1 } else { 2 });
-        me.set_text(if whole { line.talk.text.to_string() } else { flat });
+        me.set_is_visible(!whole);
+        me.set_text(flat);
+    }
+    if let Some(mut me) = cx.get_mut(cell.room) {
+        me.set_is_visible(whole);
+        me.set_maximum_height_request(app.map.room.get());
+    }
+    if let Some(mut me) = cx.get_mut(cell.whole) {
+        me.set_text(if whole { line.talk.text.to_string() } else { String::new() });
+    }
+    let open = whole.then(|| line.talk.id.clone());
+    if cell.open.replace(open.clone()) != open {
+        cx.set_viewport_offset_y(cell.room, 0.0);
     }
 }
 
@@ -994,8 +1061,8 @@ mod tests {
     /// messages. With AGENT_MAP_PNG set to a folder it leaves pictures there.
     /// Six seconds: an open map never settles, the arrows in use move.
     fn rest(host: &mut drawnui::testing::Headless<App>) {
-        for _ in 0..400 {
-            host.frame_after(16.0);
+        for _ in 0..150 {
+            host.frame_after(40.0);
         }
     }
 
@@ -1155,7 +1222,37 @@ mod tests {
             assert!(host.ui.tree.cx().get_mut(host.ui.state.chat.field).unwrap().is_focused());
         }
         host.type_text("!");
-        assert_eq!(typed(&host).len(), 6, "the draft stands in the field again");
+        assert_eq!(typed(&host), "Later!", "the draft stands in the field again");
+        // A long message opens in a box that scrolls, and stays where it is read when others come.
+        let long: String = (0..400).map(|n| format!("Line {n} of a long report.\n")).collect();
+        traffic::sent(&id(4), "long", "tests", &long, state::now_ms() + 5, true);
+        refresh(&mut host.ui.state, &mut host.ui.tree.cx());
+        host.ui.state_changed();
+        rest(&mut host);
+        let (_, at) = place(&host, "From tests to release, <1m ago: Line 0");
+        click(&mut host, MouseButton::Left, at);
+        rest(&mut host);
+        assert_eq!(host.ui.state.map.expanded.as_deref(), Some("long"));
+        if let Some(f) = &folder { host.save_png(&format!("{f}/message.png")); }
+        let (_, at) = place(&host, "From tests to release, <1m ago: Line 0");
+        let before = host.ui.accessibility_nodes().len();
+        assert!(before > 0);
+        for _ in 0..10 {
+            host.wheel(at.x, at.y, -3.0);
+        }
+        rest(&mut host);
+        assert_eq!(host.ui.tree.cx().get_mut(host.ui.state.map.list).unwrap().viewport_offset_y(), 0.0, "the box scrolls, not the list");
+        if let Some(f) = &folder { host.save_png(&format!("{f}/message-read.png")); }
+        traffic::sent(&id(4), "after", "tests", "One more", state::now_ms() + 9, true);
+        refresh(&mut host.ui.state, &mut host.ui.tree.cx());
+        host.ui.state_changed();
+        rest(&mut host);
+        if let Some(f) = &folder { host.save_png(&format!("{f}/message-news.png")); }
+        let (_, now_at) = place(&host, "From tests to release, <1m ago: Line 0");
+        assert!((now_at.y - at.y).abs() < 2.0, "{} {}", now_at.y, at.y);
+        click(&mut host, MouseButton::Left, now_at);
+        rest(&mut host);
+        assert_eq!(host.ui.state.map.expanded, None);
         // "release" in the middle: the agents it talks to, and no other.
         assert_eq!(host.ui.state.map.cards.iter().map(|c| c.0.as_str()).collect::<Vec<_>>()[0], "release");
         assert!(has(&host, "tests: ") && !has(&host, "Grok: "));

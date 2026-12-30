@@ -11,8 +11,6 @@ use std::sync::{Arc, Mutex};
 
 /// How far back the map can look.
 pub const KEEP_MS: u64 = 7 * 24 * 3_600_000;
-/// Longer texts are cut in the map's copy; the mailbox keeps them whole.
-const TEXT: usize = 6000;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Talk {
@@ -43,13 +41,6 @@ fn own_report(from: &str) -> bool {
     from.to_lowercase().replace(' ', "-") == "agent-signals"
 }
 
-fn cut(text: &str) -> Arc<str> {
-    match text.char_indices().nth(TEXT) {
-        Some((at, _)) => format!("{}…", &text[..at]).into(),
-        None => text.into(),
-    }
-}
-
 fn add(mut talks: Vec<Talk>) {
     let old = crate::state::now_ms().saturating_sub(KEEP_MS);
     talks.retain(|t| t.at_ms >= old && !own_report(&t.from));
@@ -65,7 +56,7 @@ fn add(mut talks: Vec<Talk>) {
 
 /// A message was put in a mailbox.
 pub fn sent(to: &str, id: &str, from: &str, text: &str, at_ms: u64, read: bool) {
-    add(vec![Talk { id: id.into(), from: from.into(), to: to.into(), text: cut(text), at_ms, read, direct: false }]);
+    add(vec![Talk { id: id.into(), from: from.into(), to: to.into(), text: text.into(), at_ms, read, direct: false }]);
 }
 
 /// A mailbox was read: its messages count as read.
@@ -228,7 +219,7 @@ fn message(line: &[u8], to: &Arc<str>) -> Option<Talk> {
     let text = text.split_once("</cross-session-message>").map_or(text, |t| t.0);
     let text = text.split_once("<artifact-content-authored-by-others/>").map_or(text, |t| t.0).trim();
     let at = v["timestamp"].as_str()?;
-    Some(Talk { id: format!("{to}{at}").into(), from: from.into(), to: to.clone(), text: cut(text), at_ms: iso_ms(at.as_bytes())?, read: true, direct: true })
+    Some(Talk { id: format!("{to}{at}").into(), from: from.into(), to: to.clone(), text: text.into(), at_ms: iso_ms(at.as_bytes())?, read: true, direct: true })
 }
 
 fn find(all: &[u8], part: &[u8]) -> Option<usize> {

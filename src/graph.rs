@@ -190,6 +190,8 @@ pub struct Scene {
     pub hub: bool,
     /// Only this agent's arrows are lit, or only this one arrow.
     pub lit: Option<usize>,
+    /// It is the one in the middle, with nothing under the mouse: its arrows rest.
+    pub rests: bool,
     pub lit_pair: Option<(usize, usize)>,
     /// Where each agent stands, and where it stood before the last change, as parts of the room.
     placed: HashMap<String, Point>,
@@ -913,6 +915,20 @@ impl Pen<'_> {
         }
     }
 
+    /// How much of an arrow shows: they rest behind the agents until one is picked out.
+    fn strength(&self, a: &Arrow) -> f32 {
+        // The meadow is bright and full of blades: less than this is lost in it.
+        let more = if self.scene.skin == Skin::Nature { 0.12 } else { 0.0 };
+        match self.lit(a) {
+            Some(true) if !self.scene.rests => 1.0,
+            Some(false) => 0.10,
+            _ if self.scene.fresh(a) => 0.60 + more,
+            // Those of the one in the middle are few.
+            Some(true) => 0.42 + more,
+            None => 0.28 + more,
+        }
+    }
+
     /// What lies behind everything.
     fn sky(&mut self, art: &mut Art, ready: bool) {
         let (canvas, rect, skin, scale) = (self.canvas, self.rect, self.scene.skin, self.scale);
@@ -1198,12 +1214,7 @@ impl Pen<'_> {
         for i in order {
             let (a, Some(route)) = (&scene.arrows[i], &scene.routes[i]) else { continue };
             let color = scene.agents[a.from].kind.color(skin);
-            let alpha = match self.lit(a) {
-                Some(true) => 1.0,
-                Some(false) => 0.10,
-                None if scene.fresh(a) => 0.95,
-                None => 0.45,
-            };
+            let alpha = self.strength(a);
             let width = arrow_width(a, skin) * scale;
             let head = 6.0 * scale + width * 1.6;
             // The line ends inside the head.
@@ -1274,7 +1285,7 @@ impl Pen<'_> {
         for (arrow, route) in scene.arrows.iter().zip(&scene.routes).filter(|(a, _)| self.marches(a)) {
             let Some(route) = route else { continue };
             let color = scene.agents[arrow.from].kind.color(skin);
-            let color = hex(if skin == Skin::Classic { color } else { mix(color, 0xFFFFFF, 0.25) });
+            let color = hex(if skin == Skin::Classic { color } else { mix(color, 0xFFFFFF, 0.25) }).with_a((self.strength(arrow) * 255.0) as u8);
             let width = arrow_width(arrow, skin) * scale;
             let end = route.length() - (6.0 * scale + width * 1.6) * 0.8;
             let number = if self.numbered(arrow) { route.length() * NUMBER_AT } else { f32::MIN };
