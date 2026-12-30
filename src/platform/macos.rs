@@ -764,30 +764,47 @@ pub fn set_topmost(on: bool) {
     });
 }
 
+/// Where `resize_window` put the window, the place it had before, and its size there. Places are the
+/// left and the top edge; AppKit counts up from the bottom.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Placed {
+    at: (f64, f64),
+    home: (f64, f64),
+    size: (f64, f64),
+}
+
+/// The place for a window at `here` that goes from size `was` to `size` on a screen from `left`,
+/// `bottom` to `right`. It stays where it is as far as the screen has room; small again, it goes
+/// back to where it was, unless the user moved it in between.
+fn place(placed: Option<Placed>, here: (f64, f64), was: (f64, f64), size: (f64, f64), (left, bottom, right): (f64, f64, f64)) -> ((f64, f64), Option<Placed>) {
+    let near = |p: &Placed| (p.at.0 - here.0).abs() < 1.0 && (p.at.1 - here.1).abs() < 1.0;
+    let before = placed.filter(near).unwrap_or(Placed { at: here, home: here, size: was });
+    if size.0 <= before.size.0 + 1.0 && size.1 <= before.size.1 + 1.0 {
+        return (before.home, None);
+    }
+    let at = (before.home.0.min((right - size.0).max(left)), before.home.1.max(bottom + size.1));
+    (at, Some(Placed { at, ..before }))
+}
+
 /// Makes the inside of the app's window `width` x `height` points, its top left corner kept where
-/// the screen has room; where it has none the window moves left, and back when it shrinks.
+/// the screen has room; where it has none the window moves left and up, and back when it shrinks.
 pub fn resize_window(width: f32, height: f32) {
-    /// Where the last growth left the window, and how far it moved it.
-    static MOVED: std::sync::Mutex<(f64, f64)> = std::sync::Mutex::new((0.0, 0.0));
+    static PLACED: std::sync::Mutex<Option<Placed>> = std::sync::Mutex::new(None);
     on_main(move |mtm| {
         let Some(window) = own_window(mtm) else { return };
         let Some(screen) = window.screen().map(|s| s.visibleFrame()) else { return };
         let mut frame = window.frame();
-        let left = frame.origin.x;
-        // AppKit counts up from the bottom: the top edge is what stays.
-        let top = frame.origin.y + frame.size.height;
-        let (was, inside) = (frame.size.width, window.contentRectForFrameRect(frame).size);
+        let (was, inside) = (frame.size, window.contentRectForFrameRect(frame).size);
         // The frame around the inside stays as it is.
-        frame.size.width = (was - inside.width + width as f64).clamp(200.0, screen.size.width);
-        frame.size.height = (frame.size.height - inside.height + height as f64).clamp(200.0, screen.size.height);
-        frame.origin.y = (top - frame.size.height).max(screen.origin.y);
-        let mut moved = MOVED.lock().unwrap();
-        if frame.size.width > was {
-            frame.origin.x = left.min((screen.origin.x + screen.size.width - frame.size.width).max(screen.origin.x));
-            *moved = (frame.origin.x, left - frame.origin.x);
-        } else if frame.size.width < was && (left - moved.0).abs() < 1.0 {
-            frame.origin.x = left + moved.1;
-        }
+        frame.size.width = (was.width - inside.width + width as f64).clamp(200.0, screen.size.width);
+        frame.size.height = (was.height - inside.height + height as f64).clamp(200.0, screen.size.height);
+        let here = (frame.origin.x, frame.origin.y + was.height);
+        let room = (screen.origin.x, screen.origin.y, screen.origin.x + screen.size.width);
+        let mut placed = PLACED.lock().unwrap();
+        let (at, now) = place(*placed, here, (was.width, was.height), (frame.size.width, frame.size.height), room);
+        *placed = now;
+        frame.origin.x = at.0;
+        frame.origin.y = at.1 - frame.size.height;
         window.setFrame_display(frame, true);
     });
 }
@@ -1047,6 +1064,24 @@ pub fn pid_alive(pid: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_window_goes_back_to_its_place() {
+        let (screen, small, large) = ((0.0, 0.0, 1440.0), (380.0, 672.0), (1160.0, 869.0));
+        // Room below and at the right: it stays.
+        assert_eq!(place(None, (10.0, 875.0), small, large, screen).0, (10.0, 875.0));
+        // None of either: left and up, and back.
+        for home in [(530.0, 819.0), (1089.0, 700.0), (1300.0, 500.0)] {
+            let (at, placed) = place(None, home, small, large, screen);
+            assert_eq!(at, (280.0, 869.0));
+            // The same size again, or another panel, changes nothing.
+            let (at, placed) = place(placed, at, large, large, screen);
+            assert_eq!(at, (280.0, 869.0));
+            assert_eq!(place(placed, at, large, small, screen), (home, None));
+            // Moved while it was open: it stays there.
+            assert_eq!(place(placed, (100.0, 869.0), large, small, screen), ((100.0, 869.0), None));
+        }
+    }
 
     /// The live tests below drive the one Terminal this machine has: each opens windows and reads
     /// the whole tab list, so two of them at once see each other's tabs and one gives up on a tab
