@@ -871,8 +871,12 @@ fn card(key: String, kind: Kind, middle: bool, skin: Skin) -> Build<SkiaShape> {
                 let values = [("name", a.name.clone()), ("sent", a.sent.to_string()), ("received", a.received.to_string()), ("unread", a.unread.to_string())];
                 let values: Vec<(&str, &str)> = values.iter().map(|(k, v)| (*k, v.as_str())).collect();
                 let label = trf("{name}: sent {sent}, received {received}, unread {unread}", &values);
-                let status = session.as_ref().map_or(tr("closed").to_string(), |s| status_words(s, false));
-                me.set_accessibility_label(if kind == Kind::You { label } else { format!("{label}, {status}") });
+                // Nothing is known about an agent of another program or computer.
+                let closed = || app.inactive.iter().any(|s| s.label.to_lowercase() == key).then(|| tr("closed").to_string());
+                me.set_accessibility_label(match session.as_ref().map(|s| status_words(s, false)).or_else(closed) {
+                    Some(status) => format!("{label}, {status}"),
+                    None => label,
+                });
             }
         })
         .on_hovered(move |me, app: &mut App, cx, on| {

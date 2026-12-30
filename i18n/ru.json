@@ -275,6 +275,7 @@
  "Sent. It waits: waking sessions is off in Settings.": "Отправлено. Сообщение ждёт: пробуждение сессий выключено в настройках.",
  "Right-click a picture or a file to open it in its app, to show it in its folder or to copy it.": "Щёлкните правой кнопкой по картинке или файлу, чтобы открыть в приложении, показать в папке или скопировать.",
  "Write to the agent in the middle in the field under the map: Enter sends, Shift+Enter starts a new line. An idle agent wakes up and reads it, a working one gets it when its turn ends. Its last answer stands under the field. Send a message in a row's menu brings you there.": "Пишите агенту в центре в поле под картой: Enter отправляет, Shift+Enter начинает новую строку. Свободный агент просыпается и читает, занятый получает сообщение, когда закончит ход. Последний ответ агента стоит под полем. «Отправить сообщение» в меню строки ведёт туда.",
+ "When an agent asks for your permission, answer in its own chat: a message from the map can reach it as another agent's, which gives no permission.": "Когда агент просит у вас разрешения, отвечайте в его собственном чате: сообщение с карты может прийти к нему как от другого агента, а оно не даёт разрешения.",
  "Send a message": "Отправить сообщение",
  "You": "Вы"
 }

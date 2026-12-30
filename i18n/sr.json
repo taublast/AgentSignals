@@ -275,6 +275,7 @@
  "Sent. It waits: waking sessions is off in Settings.": "Poslato. Čeka: buđenje sesija je isključeno u Podešavanjima.",
  "Right-click a picture or a file to open it in its app, to show it in its folder or to copy it.": "Desni klik na sliku ili datoteku: otvorite je u njenoj aplikaciji, prikažite u fascikli ili kopirajte.",
  "Write to the agent in the middle in the field under the map: Enter sends, Shift+Enter starts a new line. An idle agent wakes up and reads it, a working one gets it when its turn ends. Its last answer stands under the field. Send a message in a row's menu brings you there.": "Pišite agentu u sredini u polju ispod mape: Enter šalje, Shift+Enter počinje novi red. Agent koji čeka se budi i čita poruku, a onaj koji radi je dobija kad završi svoj red. Njegov poslednji odgovor je ispod polja. „Pošalji poruku“ u meniju reda vodi vas tamo.",
+ "When an agent asks for your permission, answer in its own chat: a message from the map can reach it as another agent's, which gives no permission.": "Kada agent traži tvoju dozvolu, odgovori u njegovom četu: poruka sa mape može da mu stigne kao od drugog agenta, a takva ne daje dozvolu.",
  "Send a message": "Pošalji poruku",
  "You": "Vi"
 }

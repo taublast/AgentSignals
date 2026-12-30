@@ -944,6 +944,7 @@ fn help_page() -> Build<SkiaScroll> {
             heading(tr("Agent map")),
             text(tr("Shows live who sends messages to whom. Click an agent to put it in the middle with everybody it talks to; click beside the agents to see everybody again. Right-click one for its menu, with its attachments. A click on a row of the list does the same and brings its terminal to the front. The frame has the color of what the session does.")),
             text(tr("Write to the agent in the middle in the field under the map: Enter sends, Shift+Enter starts a new line. An idle agent wakes up and reads it, a working one gets it when its turn ends. Its last answer stands under the field. Send a message in a row's menu brings you there.")),
+            text(tr("When an agent asks for your permission, answer in its own chat: a message from the map can reach it as another agent's, which gives no permission.")),
             )),
             SkiaStack::new().spacing(6).children((
             heading(tr("Keys")),

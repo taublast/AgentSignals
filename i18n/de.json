@@ -275,6 +275,7 @@
  "Sent. It waits: waking sessions is off in Settings.": "Gesendet. Sie wartet: Das Wecken von Sitzungen ist in den Einstellungen aus.",
  "Right-click a picture or a file to open it in its app, to show it in its folder or to copy it.": "Rechtsklick auf ein Bild oder eine Datei: in der App öffnen, im Ordner zeigen oder kopieren.",
  "Write to the agent in the middle in the field under the map: Enter sends, Shift+Enter starts a new line. An idle agent wakes up and reads it, a working one gets it when its turn ends. Its last answer stands under the field. Send a message in a row's menu brings you there.": "Schreib dem Agenten in der Mitte über das Feld unter der Karte: Eingabe sendet, Umschalt+Eingabe beginnt eine neue Zeile. Ein wartender Agent wacht auf und liest die Nachricht, ein arbeitender bekommt sie am Ende seines Zugs. Seine letzte Antwort steht unter dem Feld. „Nachricht senden“ im Menü einer Zeile führt dorthin.",
+ "When an agent asks for your permission, answer in its own chat: a message from the map can reach it as another agent's, which gives no permission.": "Wenn ein Agent dich um Erlaubnis bittet, antworte in seinem eigenen Chat: Eine Nachricht von der Karte kann bei ihm als die eines anderen Agenten ankommen, und die gibt keine Erlaubnis.",
  "Send a message": "Nachricht senden",
  "You": "Du"
 }
