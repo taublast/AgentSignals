@@ -12,6 +12,7 @@ use std::sync::{Arc, Condvar, LazyLock, Mutex};
 
 /// Pictures listed at most, and how much of a conversation is looked through for them.
 const MOST: usize = 240;
+const FIRST: usize = 16;
 const DEPTH: u64 = 700_000_000;
 const BLOCK: u64 = 24_000_000;
 /// The longer side of a small picture and of a large one, pixels.
@@ -119,37 +120,53 @@ pub fn scan(path: &Path, from: u64, to: u64, most: usize) -> Vec<Shot> {
         }
         (end, size) = (start + skip as u64, BLOCK);
     }
+    // One without a time of its own came with the one beside it.
+    for i in 1..shots.len() {
+        if shots[i].at_ms == 0 {
+            shots[i].at_ms = shots[i - 1].at_ms;
+        }
+    }
     shots
 }
 
-/// What was found for the session whose pictures are shown; `None` until the first look is done.
-static NEWS: Mutex<(u64, Vec<Vec<Shot>>)> = Mutex::new((0, Vec::new()));
+/// What was found for the session whose pictures are shown: everything so far (`true`), or what came
+/// after it.
+static NEWS: Mutex<(u64, Vec<(bool, Vec<Shot>)>)> = Mutex::new((0, Vec::new()));
 
 /// Follows a session's pictures until another one is followed (or `stop`); `news` hands them out.
 pub fn follow(id: String, codex: bool) -> u64 {
     let turn = stop();
     std::thread::spawn(move || {
-        let publish = |shots: Vec<Shot>| {
+        let publish = |all: bool, shots: Vec<Shot>| {
             let mut news = NEWS.lock().unwrap();
             let ours = news.0 == turn;
             if ours {
-                news.1.push(shots);
+                news.1.push((all, shots));
             }
             ours
         };
         if crate::state::DEMO.load(std::sync::atomic::Ordering::Relaxed) {
-            publish(crate::demo::pictures(&id));
+            publish(true, crate::demo::pictures(&id));
             return;
         }
         let path = conversation(&id, codex);
         let long = || path.as_ref().and_then(|p| std::fs::metadata(p).ok()).map_or(0, |m| m.len());
         let mut read = long();
-        let mut shots = path.as_ref().map(|p| scan(p, 0, read, MOST)).unwrap_or_default();
         let mut mine = if codex { made(&id) } else { Vec::new() };
         let mut drawn = mine.len();
-        shots.append(&mut mine);
-        shots.sort_by_key(|s| std::cmp::Reverse(s.at_ms));
-        let mut goes_on = publish(shots);
+        let look = |most: usize, mine: Vec<Shot>| {
+            let mut shots = path.as_ref().map(|p| scan(p, 0, read, most)).unwrap_or_default();
+            shots.extend(mine);
+            shots.sort_by_key(|s| std::cmp::Reverse(s.at_ms));
+            shots
+        };
+        // The newest ones at once: a long conversation takes seconds to look through.
+        let first = look(FIRST, mine.clone());
+        let more = first.len() >= FIRST;
+        let mut goes_on = publish(true, first);
+        if goes_on && more {
+            goes_on = publish(true, look(MOST, std::mem::take(&mut mine)));
+        }
         while goes_on {
             std::thread::sleep(std::time::Duration::from_secs(2));
             goes_on = NEWS.lock().unwrap().0 == turn;
@@ -165,7 +182,7 @@ pub fn follow(id: String, codex: bool) -> u64 {
                 drawn = all.len();
             }
             if !shots.is_empty() {
-                goes_on = publish(shots);
+                goes_on = publish(false, shots);
             }
         }
     });
@@ -178,8 +195,8 @@ pub fn stop() -> u64 {
     news.0
 }
 
-/// What came since the last call, each part newest first.
-pub fn news() -> Vec<Vec<Shot>> {
+/// What came since the last call, each part newest first; `true`: in place of what was there.
+pub fn news() -> Vec<(bool, Vec<Shot>)> {
     std::mem::take(&mut NEWS.lock().unwrap().1)
 }
 
@@ -225,7 +242,7 @@ fn line(path: &Path, at: u64, text: &[u8], shots: &mut Vec<Shot>, calls: &mut Ha
         return;
     }
     let stamp = |t: &[u8]| find(t, b"\"timestamp\":\"").and_then(|i| std::str::from_utf8(t.get(i + 13..i + 37)?).ok().and_then(crate::answers::epoch_ms));
-    let when = || stamp(&text[..text.len().min(600)]).or_else(|| stamp(&text[text.len().saturating_sub(3000)..])).unwrap_or(0);
+    let when = || stamp(&text[..text.len().min(600)]).or_else(|| stamp(&text[text.len().saturating_sub(3000)..])).or_else(|| stamp(text)).unwrap_or(0);
     // Pictures in the line itself.
     let mut from = 0;
     let first = shots.len();
@@ -235,11 +252,6 @@ fn line(path: &Path, at: u64, text: &[u8], shots: &mut Vec<Shot>, calls: &mut Ha
         let sign = (long, text[mark + long / 2..mark + (long / 2 + 48).min(long)].to_vec());
         if long > 400 && known.insert(sign) {
             shots.push(Shot { at_ms: when(), origin: Origin::Seen, title: String::new(), source: Source::Inside(path.to_path_buf(), at + mark as u64, long) });
-        }
-        // The line's time stands before its pictures, after them, or between two copies.
-        if shots.len() > first && shots[first].at_ms == 0 {
-            let time = stamp(&text[from..text.len().min(from + 3000)]).unwrap_or(0);
-            shots[first..].iter_mut().for_each(|s| s.at_ms = time);
         }
     }
     if shots.len() > first {
@@ -259,7 +271,7 @@ fn line(path: &Path, at: u64, text: &[u8], shots: &mut Vec<Shot>, calls: &mut Ha
     let calls_tool = has(text, b"\"type\":\"tool_use\"");
     let wanted = calls_tool && (has(text, b"SendUserFile") || !calls.is_empty())
         || has(text, b"\"ImageView\"")
-        || has(text, b"/artifact/") && has(text, b"\\\"slug\\\"") && has(text, b"\"tool_result\"");
+        || has(text, b"/artifact/") && has(text, b"\"tool_result\"") && (has(text, b"\\\"slug\\\"") || has(text, b"\"Published "));
     if !wanted {
         return;
     }
@@ -293,19 +305,31 @@ fn line(path: &Path, at: u64, text: &[u8], shots: &mut Vec<Shot>, calls: &mut Ha
                 }
             }
             None if part["type"] == "tool_result" => {
-                for text in part["content"].as_array().into_iter().flatten().filter_map(|c| c["text"].as_str()) {
-                    let Ok(page) = serde_json::from_str::<Value>(text) else { continue };
-                    if let (Some(url), Some(title)) = (page["url"].as_str(), page["title"].as_str())
-                        && url.starts_with("https://claude.ai/")
-                        && pages.insert(url.to_string())
-                    {
-                        shots.push(Shot { at_ms: when(), origin: Origin::Page, title: title.into(), source: Source::Link(url.into()) });
+                let texts = part["content"].as_array().into_iter().flatten().filter_map(|c| c["text"].as_str()).chain(part["content"].as_str());
+                for (title, url) in texts.filter_map(page) {
+                    if pages.insert(url.clone()) {
+                        shots.push(Shot { at_ms: when(), origin: Origin::Page, title, source: Source::Link(url) });
                     }
                 }
             }
             None => {}
         }
     }
+}
+
+/// The title and the address of a published page in a tool's answer: JSON, or Claude Code's own
+/// "Published <file> at <address> (Version …".
+fn page(text: &str) -> Option<(String, String)> {
+    const SITE: &str = "https://claude.ai/";
+    if let Some(rest) = text.strip_prefix("Published ") {
+        let (file, rest) = rest.split_once(&format!(" at {SITE}"))?;
+        let name = file_name(file);
+        let title = name.rsplit_once('.').map_or(name.as_str(), |n| n.0).replace(['_', '-'], " ");
+        return Some((title, format!("{SITE}{}", rest.split_whitespace().next()?)));
+    }
+    let page: Value = serde_json::from_str(text).ok()?;
+    let url = page["url"].as_str().filter(|u| u.starts_with(SITE))?;
+    Some((page["title"].as_str()?.to_string(), url.to_string()))
 }
 
 /// Where the next picture's base64 begins: Claude Code's `"data":"…"`, Codex's `data:image/…;base64,…`.
@@ -503,15 +527,16 @@ mod tests {
             format!(r#"{{"type":"user","message":{{"role":"user","content":[{{"tool_use_id":"t1","type":"tool_result","content":[{{"type":"image","source":{{"type":"base64","data":"{0}"}}}}]}}]}},"pad":"{1}",{time},"toolUseResult":{{"type":"image","file":{{"base64":"{0}"}}}}}}"#, coded(2), "x".repeat(900)),
             format!(r#"{{"type":"assistant",{time},"message":{{"content":[{{"type":"tool_use","id":"t2","name":"SendUserFile","input":{{"files":["a.png","b.txt"],"caption":""}}}}]}}}}"#),
             format!(r#"{{"type":"user",{time},"message":{{"content":[{{"type":"tool_result","tool_use_id":"t3","content":[{{"type":"text","text":"{{\"slug\":\"x\",\"title\":\"Status\",\"url\":\"https://claude.ai/artifact/abc\"}}"}}]}}]}}}}"#),
+            format!(r#"{{"type":"user",{time},"message":{{"content":[{{"type":"tool_result","tool_use_id":"t4","content":"Published C:\\\\work\\\\weekly_plan.html at https://claude.ai/artifact/def (Version 1, version id 1)"}}]}}}}"#),
         ];
         let path = std::env::temp_dir().join(format!("pictures-{}.jsonl", std::process::id()));
         let text = lines.join("\n") + "\n";
         std::fs::write(&path, &text).unwrap();
         let shots = scan(&path, 0, text.len() as u64, MOST);
         let seen: Vec<(Origin, &str)> = shots.iter().map(|s| (s.origin, s.title.as_str())).collect();
-        assert_eq!(seen, [(Origin::Page, "Status"), (Origin::Sent, "a.png"), (Origin::Seen, "chair.png"), (Origin::You, "")]);
+        assert_eq!(seen, [(Origin::Page, "weekly plan"), (Origin::Page, "Status"), (Origin::Sent, "a.png"), (Origin::Seen, "chair.png"), (Origin::You, "")]);
         assert!(shots.iter().all(|s| s.at_ms > 0));
-        let image = load(&shots[3].source, 10).unwrap();
+        let image = load(&shots[4].source, 10).unwrap();
         assert_eq!((image.width(), image.height()), (10, 5));
         std::fs::remove_file(path).unwrap();
     }

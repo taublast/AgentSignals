@@ -159,11 +159,14 @@ pub fn refresh(app: &mut App, cx: &mut Cx) {
     if app.map.side != map::Side::Pictures {
         return;
     }
-    for shots in pictures::news() {
-        let count = shots.len();
+    for (all, shots) in pictures::news() {
         app.gallery.ready = true;
+        if all {
+            app.gallery.shots.clear();
+        } else {
+            app.gallery.open = app.gallery.open.map(|i| i + shots.len());
+        }
         app.gallery.shots.splice(0..0, shots.into_iter().map(Rc::new));
-        app.gallery.open = app.gallery.open.map(|i| i + count);
         cx.items_reset(app.gallery.list);
     }
 }
