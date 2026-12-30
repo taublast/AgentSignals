@@ -54,6 +54,15 @@ fn add(mut talks: Vec<Talk>) {
     log.version += 1;
 }
 
+/// An empty log for a test that counts; the next such test waits until this one is over.
+#[cfg(test)]
+pub fn alone() -> std::sync::MutexGuard<'static, ()> {
+    static TURN: Mutex<()> = Mutex::new(());
+    let turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    LOG.lock().unwrap().talks.clear();
+    turn
+}
+
 /// A message was put in a mailbox.
 pub fn sent(to: &str, id: &str, from: &str, text: &str, at_ms: u64, read: bool) {
     add(vec![Talk { id: id.into(), from: from.into(), to: to.into(), text: text.into(), at_ms, read, direct: false }]);

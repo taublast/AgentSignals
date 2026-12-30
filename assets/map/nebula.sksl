@@ -1,0 +1,54 @@
+// A photo of a nebula comes alive: the gas flows and folds like smoke in slow motion. Opaque output.
+uniform shader iImage1;     // the photo, drawn 1:1 in the same coordinates as this shader
+uniform shader iDepth;      // nebula-depth.png stretched over the same place as the photo, linear: white stays, black travels
+uniform float  iTime;       // seconds
+uniform float2 iResolution; // size of the view, pixels
+uniform float2 iOffset;     // top left corner of the view, pixels
+uniform float  iScale;      // display scale, 1.25 at 125 %
+
+const float VEILS  = 18.0;  // how far the thin veils travel, points
+const float DUST   = 2.5;   // how far the dust cliffs travel, points
+const float SPEED  = 1.0;   // how fast everything travels
+const float SHADE  = 0.55;  // light and shade of the folds moving through the veils
+const float BREATH = 0.20;  // soft light wandering over the bright rims
+
+half4 main(float2 fragCoord) {
+    float2 local = fragCoord - iOffset;
+    float2 p = local / iScale;            // pattern space, points
+    float t = iTime * SPEED;
+
+    // the current: eddies inside eddies, each layer carried by the ones before it.
+    // Every one turns at a pace of its own, so the motion never repeats and never jumps back.
+    float2 q = p * 0.0068;
+    float2 flow = float2(0.0);
+    float a = 1.0;
+    float s = 0.0;
+    float2x2 turn = float2x2(0.80, 0.60, -0.60, 0.80);
+    for (int i = 0; i < 5; i++) {
+        float k = float(i);
+        float2 w = float2(sin(q.y + t * (0.110 + 0.031 * k) + 1.7 * k), sin(q.x * 1.13 - t * (0.093 + 0.037 * k) + 2.9 * k));
+        flow += w * a;
+        s += w.x * w.y * a;               // -1..1 per layer: where the gas folds over itself
+        q = turn * (q + w * 0.85) * 1.62 + float2(t * 0.017, -t * 0.011);
+        a *= 0.50;
+    }
+
+    // at a border the gas slides along it, never across: nothing from outside the photo is ever needed
+    float2 inside = min(local, iResolution - local) / iScale;
+    flow *= smoothstep(float2(0.0), float2(150.0), inside);
+
+    // depth: dust is warm and near and hardly moves, the veils are cool and far and ride the current.
+    // The change between them is wide and gradual, so a cliff keeps its shape and nothing folds.
+    float dust = float(iDepth.eval(fragCoord).r);
+    float3 col = float3(iImage1.eval(fragCoord + flow * mix(VEILS, DUST, dust) * iScale).rgb);
+
+    // only gas that shines takes light and shade; the dark parts keep the photo's own darkness
+    float bright = max(col.r, max(col.g, col.b));
+    float veil = smoothstep(0.13, 0.36, bright) * (1.0 - dust);
+    col *= 1.0 + SHADE * 0.5 * s * veil;
+    float rim = smoothstep(0.35, 0.85, bright);
+    float slow = sin(p.x * 0.0061 + t * 0.21 + flow.y * 0.8) * sin(p.y * 0.0083 - t * 0.17 + flow.x * 0.8);
+    col *= 1.0 + BREATH * slow * rim;
+
+    return half4(half3(saturate(col)), 1.0);
+}

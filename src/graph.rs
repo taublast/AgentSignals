@@ -3,7 +3,7 @@
 //! made by `map.rs`; the agents' cards are its children, in the scene's order.
 
 use super::*;
-use drawnui::skia::{BlendMode, BlurStyle, Font, Image, MaskFilter, Paint, PaintStyle, PathBuilder, RRect, Shader, TileMode, gradient, images, shaders, surfaces};
+use drawnui::skia::{BlendMode, BlurStyle, Font, Image, MaskFilter, Paint, PaintStyle, PathBuilder, RRect, Shader, TileMode, gradient, shaders, surfaces};
 use drawnui::{Container, LayoutCx, PaintCx};
 use std::cell::RefCell;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
@@ -445,7 +445,7 @@ fn trace(from: Rect, to: Rect, lane: f32, scale: f32) -> Option<Route> {
     Route::between(&points, &from.into(), &to.into(), scale)
 }
 
-// ---------------------------------------------------------------- made once: noise, planets, skies
+// ---------------------------------------------------------------- made once
 
 /// A fixed number between 0 and 1 for a place on a grid.
 fn hash(x: i32, y: i32, z: i32) -> f32 {
@@ -455,146 +455,8 @@ fn hash(x: i32, y: i32, z: i32) -> f32 {
     ((h ^ (h >> 16)) & 0xFF_FFFF) as f32 / 16_777_215.0
 }
 
-fn noise(x: f32, y: f32, z: f32) -> f32 {
-    let (ix, iy, iz) = (x.floor(), y.floor(), z.floor());
-    let (fx, fy, fz) = (ease(x - ix), ease(y - iy), ease(z - iz));
-    let (ix, iy, iz) = (ix as i32, iy as i32, iz as i32);
-    let line = |y, z| hash(ix, y, z) * (1.0 - fx) + hash(ix + 1, y, z) * fx;
-    let plane = |z| line(iy, z) * (1.0 - fy) + line(iy + 1, z) * fy;
-    plane(iz) * (1.0 - fz) + plane(iz + 1) * fz
-}
-
-/// Noise with finer and finer detail, 0 to 1.
-fn clouds(x: f32, y: f32, z: f32, octaves: u32) -> f32 {
-    let (mut sum, mut size, mut all, mut step) = (0.0, 0.5, 0.0, 1.0);
-    for i in 0..octaves {
-        sum += size * noise(x * step + i as f32 * 17.3, y * step + i as f32 * 9.1, z * step);
-        all += size;
-        size *= 0.5;
-        step *= 2.03;
-    }
-    sum / all
-}
-
-type Rgb = [f32; 3];
-
-fn rgb(color: u32) -> Rgb {
-    [(color >> 16 & 0xFF) as f32 / 255.0, (color >> 8 & 0xFF) as f32 / 255.0, (color & 0xFF) as f32 / 255.0]
-}
-
-fn blend(a: Rgb, b: Rgb, t: f32) -> Rgb {
-    let t = t.clamp(0.0, 1.0);
-    std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
-}
-
 fn step(from: f32, to: f32, x: f32) -> f32 {
     ease(((x - from) / (to - from)).clamp(0.0, 1.0))
-}
-
-/// A picture from a color (not multiplied by its alpha) per pixel.
-fn picture(width: i32, height: i32, pixel: impl Fn(f32, f32) -> (Rgb, f32)) -> Option<Image> {
-    let mut bytes = Vec::with_capacity((width * height * 4) as usize);
-    for y in 0..height {
-        for x in 0..width {
-            let (color, alpha) = pixel(x as f32 + 0.5, y as f32 + 0.5);
-            let alpha = alpha.clamp(0.0, 1.0);
-            bytes.extend(color.map(|c| (c.clamp(0.0, 1.0) * alpha * 255.0 + 0.5) as u8));
-            bytes.push((alpha * 255.0 + 0.5) as u8);
-        }
-    }
-    use drawnui::skia::{AlphaType, ColorType, ImageInfo};
-    let info = ImageInfo::new((width, height), ColorType::RGBA8888, AlphaType::Premul, None);
-    images::raster_from_data(&info, drawnui::skia::Data::new_copy(&bytes), width as usize * 4)
-}
-
-/// A star (Claude), an ocean planet (Codex) or a ringed giant (others). The ball's radius is a
-/// quarter of the picture's side: the rest holds its air and ring.
-fn planet(kind: Kind, seed: f32, side: i32) -> Option<Image> {
-    let radius = side as f32 / 4.0;
-    let light = [-0.52_f32, -0.58, 0.63];
-    picture(side, side, |px, py| {
-        let (x, y) = (px / radius - 2.0, py / radius - 2.0);
-        let far = x.hypot(y);
-        let edge = 1.0 / radius;
-        let cover = 1.0 - step(1.0 - edge, 1.0 + edge, far);
-        let z = (1.0 - (far * far).min(1.0)).sqrt();
-        let day = (x * light[0] + y * light[1] + z * light[2]).max(0.0);
-        match kind {
-            Kind::Claude => {
-                // Boiling cells, darker toward the edge, and flames around it.
-                let cell = clouds(x * 3.2 + seed, y * 3.2, z * 3.2, 5);
-                let spot = clouds(x * 1.6, y * 1.6 + seed, z * 1.6 + 5.0, 3);
-                let heat = (0.35 + z * 0.55 + (cell - 0.5) * 0.9 - step(0.62, 0.75, spot) * 0.35).clamp(0.0, 1.0);
-                let ball = blend(blend(rgb(0x8E2608), rgb(0xF2762E), heat * 1.7), rgb(0xFFF1C4), (heat - 0.55) * 2.0);
-                let angle = y.atan2(x);
-                let flame = clouds(angle.cos() * 2.4 + seed, angle.sin() * 2.4, far * 1.4, 4);
-                let air = (1.0 - step(1.0, 1.25 + flame * 0.65, far)) * 0.85;
-                (blend(blend(rgb(0xD9480F), rgb(0xFFB36B), air), ball, cover), cover.max(air * air))
-            }
-            Kind::Codex => {
-                let land = clouds(x * 1.9 + seed, y * 1.9, z * 1.9, 6);
-                let high = clouds(x * 5.0 + seed, y * 5.0, z * 5.0, 4);
-                let sea = blend(rgb(0x04343C), rgb(0x0FA3A0), step(0.30, 0.52, land));
-                let ground = blend(rgb(0x2F7D57), rgb(0xC9D7A0), step(0.35, 0.75, high));
-                let mut color = blend(sea, ground, step(0.52, 0.56, land));
-                color = blend(color, [0.95, 0.99, 1.0], step(0.78, 0.90, y.abs() + (high - 0.5) * 0.25));
-                let cloud = clouds(x * 2.6 + seed * 2.0, y * 5.2, z * 2.6 + 3.0, 5);
-                color = blend(color, [0.96, 1.0, 1.0], step(0.54, 0.74, cloud) * 0.85);
-                let shine = if land < 0.52 { day.powi(24) * 0.6 } else { 0.0 };
-                color = color.map(|c| c * (0.05 + 1.15 * day) + shine);
-                let rim = (1.0 - z).powi(3) * (0.25 + day);
-                color = blend(color, rgb(0x7FFFF0), rim);
-                let air = (1.0 - step(1.0, 1.22, far)) * (0.25 + 0.75 * ((-x * 0.52 - y * 0.58) + 0.5).clamp(0.0, 1.0));
-                (blend(rgb(0x3FE8D8), color, cover), cover.max(air * air * 0.8))
-            }
-            Kind::Other | Kind::You => {
-                let wave = clouds(x * 1.5 + seed, y * 7.0, z * 1.5, 5);
-                let band = ((y * 9.0 + (wave - 0.5) * 5.0 + seed).sin() * 0.5 + 0.5) * 0.75 + wave * 0.25;
-                let mut color = blend(blend(rgb(0x3B1F87), rgb(0x9B7BF2), band * 1.4), rgb(0xF2E3FF), (band - 0.72) * 2.6);
-                color = color.map(|c| c * (0.05 + 1.12 * day));
-                color = blend(color, rgb(0xD9C4FF), (1.0 - z).powi(3) * day);
-                // The ring lies in a plane tipped toward us and a little to the side.
-                let (rx, ry) = (x * 0.94 + y * 0.34, (y * 0.94 - x * 0.34) / 0.27);
-                let ring = rx.hypot(ry);
-                let grain = clouds(ring * 14.0 + seed, 0.0, 0.0, 3);
-                let dense = step(1.32, 1.38, ring) * (1.0 - step(1.86, 1.94, ring)) * (0.35 + grain * 0.75) * (1.0 - 0.8 * step(1.60, 1.63, ring) * (1.0 - step(1.66, 1.69, ring)));
-                let front = ry > 0.0;
-                let seen = if front { dense } else { dense * (1.0 - cover) };
-                // The ball's shadow falls on the ring behind it, to the lower right.
-                let shade = if !front && x > 0.0 { 0.45 } else { 1.0 };
-                let glow = (1.0 - step(1.0, 1.15, far)) * 0.35 * (0.4 + day);
-                let under = blend(rgb(0xA98BFF), color, cover);
-                (blend(under, blend(rgb(0x8F78D8), rgb(0xF6EBFF), grain).map(|c| c * shade), seen), (cover.max(glow)).max(seen))
-            }
-        }
-    })
-}
-
-/// Gas between the stars, lit from inside, with dark dust in front of it.
-fn nebula(width: i32, height: i32) -> Option<Image> {
-    let tall = height as f32;
-    picture(width, height, |px, py| {
-        let (x, y) = (px / tall * 1.9 + 3.0, py / tall * 1.9);
-        let (wx, wy) = (clouds(x, y, 1.0, 4) - 0.5, clouds(x, y, 7.0, 4) - 0.5);
-        let gas = clouds(x + wx * 2.2, y + wy * 2.2, 2.0, 6);
-        let fine = clouds(x * 2.1 - wy * 2.4, y * 2.1 + wx * 2.4, 4.0, 5);
-        let place = clouds(x * 0.45, y * 0.45, 9.0, 2);
-        // A band of light from the lower left to the upper right.
-        let (u, v) = (px / width as f32, py / tall);
-        let band = (-((v - 0.86 + u * 0.72) * 2.1).powi(2)).exp();
-        let light = step(0.36, 0.76, gas) * (0.35 + band);
-        let mut color = rgb(0x04060E);
-        color = blend(color, rgb(0x0B2A4F), step(0.25, 0.75, gas) * (0.45 + band * 0.55));
-        color = blend(color, rgb(0x0E7C8C), light * step(0.35, 0.60, place) * 0.75);
-        color = blend(color, rgb(0x7A2E8E), light * (1.0 - step(0.38, 0.58, place)) * 0.80);
-        color = blend(color, rgb(0xF08A4B), (light * step(0.52, 0.80, fine) * band).powf(1.3) * 0.85);
-        color = blend(color, rgb(0xFFE3C2), (light * step(0.62, 0.86, fine) * band).powi(2) * 0.9);
-        // Dust.
-        color = color.map(|c| c * (1.0 - 0.62 * step(0.50, 0.72, clouds(x * 1.3 + wx * 3.0, y * 1.3 - 4.0, 5.0, 5))));
-        // Less than one step of color, so the dark blends stay even.
-        let even = (hash(px as i32, py as i32, 3) - 0.5) / 255.0;
-        (color.map(|c| c + even), 1.0)
-    })
 }
 
 /// A green board: copper under the lacquer, quiet traces, holes and pads.
@@ -677,20 +539,51 @@ fn radial(middle: Point, radius: f32, all: &[Color]) -> Option<Shader> {
     shaders::radial_gradient((middle, radius), &gradient::Gradient::new(gradient::Colors::new_evenly_spaced(&colors, TileMode::Clamp, None), gradient::Interpolation::default()), None)
 }
 
+/// An effect with its values and pictures, to paint with.
+fn shade<const N: usize>(effect: &drawnui::skia::RuntimeEffect, uniforms: &[(&str, &[f32])], children: [Shader; N]) -> Option<Shader> {
+    let mut data = vec![0_u8; effect.uniform_size()];
+    for (name, values) in uniforms {
+        let at = effect.find_uniform(name)?.offset();
+        for (n, value) in values.iter().enumerate() {
+            data[at + n * 4..at + n * 4 + 4].copy_from_slice(&value.to_ne_bytes());
+        }
+    }
+    effect.make_shader(drawnui::skia::Data::new_copy(&data), &children.map(Into::into), None)
+}
+
 /// The pictures made so far.
 #[derive(Default)]
 struct Art {
-    sky: Option<(Skin, Image)>,
-    planets: HashMap<(String, i32), Option<Image>>,
+    /// The board of Circuit.
+    sky: Option<Image>,
     soft: Option<Option<Image>>,
     /// By where their bytes are in the program.
     photos: HashMap<*const u8, Option<Image>>,
+    /// The same ones, made smaller, by their width.
+    small: HashMap<(*const u8, i32), Option<Image>>,
     effects: HashMap<*const u8, Option<drawnui::skia::RuntimeEffect>>,
 }
 
 impl Art {
     fn photo(&mut self, bytes: &'static [u8]) -> Option<&Image> {
         self.photos.entry(bytes.as_ptr()).or_insert_with(|| Image::from_encoded(drawnui::skia::Data::new_copy(bytes))?.make_raster_image(None, None)?.with_default_mipmaps()).as_ref()
+    }
+
+    /// A photo halved until it is at most `width` wide.
+    fn small(&mut self, bytes: &'static [u8], width: i32) -> Option<&Image> {
+        if !self.small.contains_key(&(bytes.as_ptr(), width)) {
+            let mut image = self.photo(bytes).cloned();
+            while let Some(large) = image.take_if(|i| i.width() > width) {
+                let half = (large.width() / 2, large.height() / 2);
+                image = surfaces::raster_n32_premul(half).map(|mut surface| {
+                    let linear = drawnui::skia::SamplingOptions::new(drawnui::skia::FilterMode::Linear, drawnui::skia::MipmapMode::None);
+                    surface.canvas().draw_image_rect_with_sampling_options(&large, None, Rect::from_iwh(half.0, half.1), linear, &Paint::default());
+                    surface.image_snapshot()
+                });
+            }
+            self.small.insert((bytes.as_ptr(), width), image);
+        }
+        self.small.get(&(bytes.as_ptr(), width))?.as_ref()
     }
 
     fn effect(&mut self, code: &'static str) -> Option<drawnui::skia::RuntimeEffect> {
@@ -815,6 +708,9 @@ impl Control for Graph {
             Part::Web => {}
             Part::Front => {
                 if ready {
+                    if scene.skin == Skin::Space {
+                        pen().globes(&mut self.art.borrow_mut());
+                    }
                     pen().march();
                     pen().life(&mut self.art.borrow_mut());
                 }
@@ -934,38 +830,130 @@ impl Pen<'_> {
         let (canvas, rect, skin, scale) = (self.canvas, self.rect, self.scene.skin, self.scale);
         match skin {
             Skin::Classic => return,
+            Skin::Space => return self.space(art),
             Skin::Pond => return self.pond(art),
             Skin::Nature => return self.meadow(art, ready),
             _ => {}
         }
-        // Space is made at a third of its size: it has no sharp edges.
-        let fine = if skin.floats() { 3.0 } else { 1.0 };
-        let made = art.sky.as_ref().is_some_and(|(of, image)| *of == skin && image.width() as f32 * fine >= rect.width() * 0.8 && image.height() as f32 * fine >= rect.height() * 0.8);
+        let made = art.sky.as_ref().is_some_and(|image| image.width() as f32 >= rect.width() * 0.8 && image.height() as f32 >= rect.height() * 0.8);
         if !made {
             // A little larger, so a window that grows does not make it again at every step.
-            let (w, h) = ((rect.width() * 1.15 / fine) as i32 + 1, (rect.height() * 1.15 / fine) as i32 + 1);
-            art.sky = match skin {
-                Skin::Space => nebula(w, h),
-                _ => board(w, h, scale),
-            }
-            .map(|image| (skin, image));
+            art.sky = board((rect.width() * 1.15) as i32 + 1, (rect.height() * 1.15) as i32 + 1, scale);
         }
-        if let Some((_, image)) = &art.sky {
+        if let Some(image) = &art.sky {
             let (w, h) = (image.width() as f32, image.height() as f32);
-            let time = self.seconds();
-            // Gas drifts by a few points.
-            let (zoom, dx, dy) = match skin {
-                Skin::Space => (1.05, (time * 0.03).sin() * 0.02, (time * 0.023).cos() * 0.02),
-                _ => (1.0, 0.0, 0.0),
-            };
-            let zoom = (rect.width() / w).max(rect.height() / h).max(if skin == Skin::Circuit { 1.0 } else { 0.0 }) * zoom;
+            let zoom = (rect.width() / w).max(rect.height() / h).max(1.0);
             let (sw, sh) = (rect.width() / zoom, rect.height() / zoom);
-            let source = Rect::from_xywh((w - sw) / 2.0 + dx * w, (h - sh) / 2.0 + dy * h, sw, sh);
+            let source = Rect::from_xywh((w - sw) / 2.0, (h - sh) / 2.0, sw, sh);
             let smooth = drawnui::skia::SamplingOptions::new(drawnui::skia::FilterMode::Linear, drawnui::skia::MipmapMode::None);
             canvas.draw_image_rect_with_sampling_options(image, Some((&source, drawnui::skia::canvas::SrcRectConstraint::Fast)), rect, smooth, &self.fill);
         }
-        if skin == Skin::Space {
-            self.stars(300);
+    }
+
+    /// Gas on the move in front of far stars, and what drifts by: rocks, a probe, an astronaut.
+    fn space(&mut self, art: &mut Art) {
+        let (rect, scale, time) = (self.rect, self.scale, self.seconds());
+        let photo = include_bytes!("../assets/map/nebula.jpg");
+        let gas = art.effect(include_str!("../assets/map/nebula.sksl")).and_then(|effect| {
+            let children = [self.spread(art.photo(photo)?)?, self.spread(art.photo(include_bytes!("../assets/map/nebula-depth.png"))?)?];
+            shade(&effect, &[("iTime", &[time]), ("iResolution", &[rect.width(), rect.height()]), ("iOffset", &[rect.left, rect.top]), ("iScale", &[scale])], children)
+        });
+        match gas {
+            Some(gas) => {
+                let mut paint = Paint::default();
+                paint.set_shader(gas);
+                self.canvas.draw_rect(rect, &paint);
+            }
+            None => self.cover(art.photo(photo)),
+        }
+        self.stars(300);
+        self.falling_star();
+        let rock = include_bytes!("../assets/map/asteroid.png").as_slice();
+        // What, its size, how far down it goes by, its speed (points a second; from the right when
+        // negative), where it starts, how much light it gets.
+        for (i, (photo, size, down, speed, start, light)) in [
+            (rock, 13.0, 0.17, 1.6, 0.35, 0.45), (rock, 18.0, 0.62, -2.2, 0.70, 0.5), (rock, 11.0, 0.43, 1.9, 0.92, 0.4), (rock, 27.0, 0.86, 3.4, 0.12, 0.65), (rock, 44.0, 0.08, -4.6, 0.55, 0.8),
+            (include_bytes!("../assets/map/satellite.png"), 62.0, 0.26, 5.2, 0.16, 0.9),
+            (include_bytes!("../assets/map/astronaut.png"), 60.0, 0.70, -4.0, 0.30, 0.95),
+        ].into_iter().enumerate() {
+            let (n, size) = (i as f32, size * scale);
+            let way = rect.width() + size * 2.0;
+            let at = Point::new(
+                rect.left - size + (start * way + time * speed * scale).rem_euclid(way),
+                rect.top + rect.height() * down + (time * 0.11 + n * 2.0).sin() * 16.0 * scale,
+            );
+            let mut paint = Paint::default();
+            paint.set_color_filter(drawnui::skia::color_filters::lighting(hex(mix(0x000000, 0xF4F8FF, light)), Color::BLACK));
+            // It rocks and does not turn over: the sun stays on its side.
+            let at = self.around(at, size / scale * 0.5);
+            self.put(art.photo(photo), at, size, (time * 0.13 + n * 1.3).sin() * 22.0, 1.0, &paint);
+        }
+    }
+
+    /// The way past the agents and their names, not over them, with `room` points between.
+    fn around(&self, mut p: Point, room: f32) -> Point {
+        for spot in &self.scene.spots {
+            let middle = Point::new(spot.body.center_x(), (spot.body.top + spot.name.bottom) / 2.0);
+            let (dx, dy) = (p.x - middle.x, p.y - middle.y);
+            let (far, clear) = (dx.hypot(dy).max(0.1), (spot.name.bottom - spot.body.top) * 0.5 + room * self.scale);
+            if far < clear * 2.0 {
+                let out = (clear + far / 2.0) / far;
+                p = Point::new(middle.x + dx * out, middle.y + dy * out);
+            }
+        }
+        p
+    }
+
+    /// Now and then a falling star.
+    fn falling_star(&mut self) {
+        let beat = self.seconds() / 11.0;
+        let (round, age) = (beat.floor() as i32, beat.fract() * 11.0);
+        if age > 1.1 {
+            return;
+        }
+        let (rect, scale) = (self.rect, self.scale);
+        let go = ease(age / 1.1);
+        let way = Point::new(0.87, 0.36 + hash(round, 3, 17) * 0.25);
+        let from = Point::new(rect.left + rect.width() * (0.05 + 0.55 * hash(round, 1, 17)), rect.top + rect.height() * 0.32 * hash(round, 2, 17));
+        let far = go * 260.0 * scale;
+        let tip = Point::new(from.x + way.x * far, from.y + way.y * far);
+        let long = 90.0 * scale * (go * PI).sin();
+        let end = Point::new(tip.x - way.x * long, tip.y - way.y * long);
+        let colors = colors(&[Color::from_argb(0, 190, 225, 255), Color::from_argb(((go * PI).sin() * 230.0) as u8, 235, 246, 255)]);
+        self.stroke.set_color(Color::WHITE).set_stroke_width(1.6 * scale);
+        self.stroke.set_shader(shaders::linear_gradient((end, tip), &gradient::Gradient::new(gradient::Colors::new_evenly_spaced(&colors, TileMode::Clamp, None), gradient::Interpolation::default()), None));
+        self.canvas.draw_line(end, tip, &self.stroke);
+        self.stroke.set_shader(None);
+    }
+
+    /// The agents of Space: suns (Claude), ocean worlds (Codex), giants with a ring (others).
+    fn globes(&mut self, art: &mut Art) {
+        let Some(effect) = art.effect(include_str!("../assets/map/planet.sksl")) else { return };
+        let (scene, time) = (self.scene, self.seconds());
+        for (agent, spot) in scene.agents.iter().zip(&scene.spots) {
+            let seed = agent.key.bytes().fold(7_i32, |h, b| h.wrapping_mul(31).wrapping_add(b as i32));
+            let kind = match agent.kind {
+                Kind::Claude => 0.0,
+                Kind::Codex => 1.0,
+                Kind::Other | Kind::You => 2.0,
+            };
+            // The ball leaves room for its air or its ring.
+            let (middle, radius) = (spot.body.center(), spot.body.width() * 0.42);
+            // The shader takes a map about as fine as the globe; mipmaps would show a seam.
+            let width = if radius > 48.0 { 512 } else if radius > 24.0 { 256 } else { 128 };
+            let Some(map) = art.small(if kind == 1.0 { include_bytes!("../assets/map/ocean.jpg").as_slice() } else { include_bytes!("../assets/map/giant.jpg") }, width) else { continue };
+            let size = [map.width() as f32, map.height() as f32];
+            let linear = drawnui::skia::SamplingOptions::new(drawnui::skia::FilterMode::Linear, drawnui::skia::MipmapMode::None);
+            let Some(map) = map.to_shader((TileMode::Repeat, TileMode::Clamp), linear, None) else { continue };
+            let turn = hash(seed, 1, 1) + time * (0.010 + 0.006 * hash(seed, 2, 1));
+            let uniforms: [(&str, &[f32]); 8] = [
+                ("iTime", &[time]), ("iCenter", &[middle.x, middle.y]), ("iRadius", &[radius]), ("iMapSize", &size),
+                ("iTurn", &[turn.fract()]), ("iTilt", &[0.5 * hash(seed, 3, 1) - 0.1]), ("iKind", &[kind]), ("iSeed", &[1.0 + hash(seed, 4, 1) * 48.0]),
+            ];
+            let Some(globe) = shade(&effect, &uniforms, [map]) else { continue };
+            let mut paint = Paint::default();
+            paint.set_shader(globe);
+            self.canvas.draw_rect(Rect::from_xywh(middle.x - radius * 2.0, middle.y - radius * 2.0, radius * 4.0, radius * 4.0), &paint);
         }
     }
 
@@ -994,8 +982,15 @@ impl Pen<'_> {
         let (canvas, rect, scale, time, scene) = (self.canvas, self.rect, self.scale, self.seconds(), self.scene);
         let wind = art.effect(include_str!("../assets/map/meadow.sksl"));
         // The photo covers the view: the horizon moves with what is cut off above it.
-        let seen = rect.height() / (rect.width() / 1440.0).max(rect.height() / 960.0) / 960.0;
-        self.through(wind, &[("iHorizon", &[0.5 + (HORIZON - 0.5) / seen])], |pen| pen.cover(art.photo(include_bytes!("../assets/map/meadow.jpg"))));
+        let zoom = (rect.width() / 1440.0).max(rect.height() / 960.0);
+        let horizon = 0.5 + (HORIZON - 0.5) / (rect.height() / zoom / 960.0);
+        // The sky stands still behind its clouds; the wind is in the grass.
+        self.cover(art.photo(include_bytes!("../assets/map/meadow.jpg")));
+        self.clouds(art, rect.top + rect.height() * horizon, zoom);
+        canvas.save();
+        canvas.clip_rect(Rect::new(rect.left, rect.top + (rect.height() * horizon).round(), rect.right, rect.bottom), None, false);
+        self.through(wind, &[("iHorizon", &[horizon])], |pen| pen.cover(art.photo(include_bytes!("../assets/map/meadow.jpg"))));
+        canvas.restore();
         if !ready {
             return;
         }
@@ -1011,6 +1006,37 @@ impl Pen<'_> {
             ribbon(canvas, &points, &line(4.6 * scale), hex(0x2F6A22), BlendMode::SrcOver);
             let lit: Vec<Point> = points.iter().map(|p| Point::new(p.x - 0.9 * scale, p.y)).collect();
             ribbon(canvas, &lit, &line(1.5 * scale), hex(0x9AD25A).with_a(190), BlendMode::SrcOver);
+        }
+    }
+
+    /// Clouds on their way with the wind: high ones are near, large and fast, those over the hills
+    /// small and slow. Each comes back from the left once it is out on the right.
+    fn clouds(&self, art: &mut Art, horizon: f32, zoom: f32) {
+        let photos = [
+            include_bytes!("../assets/map/cloud-a.png").as_slice(),
+            include_bytes!("../assets/map/cloud-b.png"),
+            include_bytes!("../assets/map/cloud-c.png"),
+            include_bytes!("../assets/map/cloud-d.png"),
+            include_bytes!("../assets/map/cloud-e.png"),
+        ];
+        let (rect, scale, time) = (self.rect, self.scale, self.seconds());
+        // Which one, where it starts, how high its middle stands over the hills (points of the
+        // photo), its size, and whether it is seen from the other side.
+        for (which, start, high, size, turned) in [
+            (3, 0.72, 34.0, 0.5, false), (1, 0.30, 38.0, 0.45, true), (2, 0.05, 52.0, 0.55, false),
+            (4, 0.55, 82.0, 0.8, true), (3, 0.86, 104.0, 1.0, false), (2, 0.18, 128.0, 1.0, true), (1, 0.42, 186.0, 1.25, false),
+            (4, 0.94, 236.0, 1.35, false), (0, 0.10, 262.0, 0.92, false), (0, 0.66, 330.0, 1.2, true),
+        ] {
+            let Some(photo) = art.photo(photos[which]) else { continue };
+            let (w, h) = (photo.width() as f32 * size * zoom, photo.height() as f32 * size * zoom);
+            let way = rect.width() + w;
+            let x = rect.left - w + (start * way + time * (2.0 + high * 0.055) * scale).rem_euclid(way);
+            // Breathes a little, so no two passes are the same.
+            let swell = 1.0 + 0.05 * (time * 0.09 + start * 20.0).sin();
+            self.canvas.save();
+            self.canvas.translate((x + w / 2.0, horizon - (high + 14.0) * zoom)).scale((if turned { -swell } else { swell }, 2.0 - swell));
+            self.canvas.draw_image_rect_with_sampling_options(photo, None, Rect::from_xywh(-w / 2.0, -h / 2.0, w, h), smooth(), &Paint::default());
+            self.canvas.restore();
         }
     }
 
@@ -1032,7 +1058,16 @@ impl Pen<'_> {
         self.canvas.restore();
     }
 
-    /// A photo over the whole view.
+    /// A photo over the whole view, for an effect.
+    fn spread(&self, photo: &Image) -> Option<Shader> {
+        let (w, h, rect) = (photo.width() as f32, photo.height() as f32, self.rect);
+        let zoom = (rect.width() / w).max(rect.height() / h);
+        let mut matrix = drawnui::skia::Matrix::scale((zoom, zoom));
+        matrix.post_translate((rect.center_x() - w * zoom / 2.0, rect.center_y() - h * zoom / 2.0));
+        photo.to_shader((TileMode::Clamp, TileMode::Clamp), smooth(), &matrix)
+    }
+
+    /// The same, drawn.
     fn cover(&mut self, photo: Option<&Image>) {
         let Some(photo) = photo else { return };
         let (w, h, rect) = (photo.width() as f32, photo.height() as f32, self.rect);
@@ -1174,11 +1209,21 @@ impl Pen<'_> {
     /// Stars at three distances: the near ones are larger and drift faster. Some twinkle.
     fn stars(&mut self, count: i32) {
         let (canvas, rect, scale, time) = (self.canvas, self.rect, self.scale, self.seconds());
+        // The top of the dust in the picture, and how much of the picture the view shows.
+        const DUST: [(f32, f32); 9] = [(0.0, 0.97), (0.2, 0.89), (0.43, 0.82), (0.56, 0.75), (0.70, 0.72), (0.76, 0.55), (0.87, 0.45), (0.96, 0.33), (1.0, 0.33)];
+        let zoom = (rect.width() / 1440.0).max(rect.height() / 960.0);
+        let seen = (rect.width() / zoom / 1440.0, rect.height() / zoom / 960.0);
         let mut layers: [Vec<Point>; 3] = Default::default();
         for i in 0..count {
             let depth = if i % 9 == 0 { 2 } else { (i % 3 != 0) as usize ^ 1 };
-            let x = (hash(i, 1, 5) + time * [0.0006, 0.0012, 0.0022][depth]).fract();
-            let p = Point::new(rect.left + x * rect.width(), rect.top + hash(i, 2, 5) * rect.height());
+            let (x, y) = (hash(i, 1, 5), hash(i, 2, 5));
+            let p = Point::new(rect.left + x * rect.width(), rect.top + y * rect.height());
+            // None in front of the dust.
+            let (u, v) = (0.5 + (x - 0.5) * seen.0, 0.5 + (y - 0.5) * seen.1);
+            let over = DUST.windows(2).find(|w| u <= w[1].0).map_or(0.3, |w| w[0].1 + (w[1].1 - w[0].1) * (u - w[0].0) / (w[1].0 - w[0].0));
+            if v > over - 0.03 {
+                continue;
+            }
             if i % 11 != 0 {
                 layers[depth].push(p);
                 continue;
@@ -1303,11 +1348,7 @@ impl Pen<'_> {
 
     /// What lives over the arrows while nothing is sent.
     fn life(&mut self, art: &mut Art) {
-        let (scene, skin) = (self.scene, self.scene.skin);
-        if skin == Skin::Space && scene.hub {
-            self.orbits();
-        }
-        if skin == Skin::Nature {
+        if self.scene.skin == Skin::Nature {
             self.butterflies(art);
         }
     }
@@ -1319,32 +1360,17 @@ impl Pen<'_> {
             Skin::Classic => {}
             Skin::Space => {
                 for (i, agent) in scene.agents.iter().enumerate() {
-                    let Spot { body: spot, name } = scene.spots[i];
-                    let (middle, color) = (spot.center(), agent.kind.color(Skin::Space));
-                    // The ball leaves room for its air or its ring.
-                    let radius = spot.width() * 0.36;
-                    let (glow, strong) = if agent.kind == Kind::Claude { (radius * 3.4, 95) } else { (radius * 2.4, 50) };
+                    let Spot { body, name } = scene.spots[i];
+                    // Its light in the gas around it; the globe itself turns, see `globes`.
+                    let glow = body.width() * if agent.kind == Kind::Claude { 1.25 } else { 0.85 };
                     let c = hex(agent.kind.glow());
+                    let strong = if agent.kind == Kind::Claude { 95 } else { 45 };
                     self.fill.set_blend_mode(BlendMode::Plus).set_alpha_f(1.0);
-                    self.fill.set_shader(radial(middle, glow, &[Color::from_argb(strong, c.r(), c.g(), c.b()), Color::from_argb(strong / 4, c.r(), c.g(), c.b()), Color::from_argb(0, c.r(), c.g(), c.b())]));
-                    canvas.draw_circle(middle, glow, &self.fill);
+                    self.fill.set_shader(radial(body.center(), glow, &[Color::from_argb(strong, c.r(), c.g(), c.b()), Color::from_argb(strong / 4, c.r(), c.g(), c.b()), Color::from_argb(0, c.r(), c.g(), c.b())]));
+                    canvas.draw_circle(body.center(), glow, &self.fill);
                     self.fill.set_shader(None).set_blend_mode(BlendMode::SrcOver);
-                    self.shade(art, name, Color::from_argb(150, 3, 5, 12));
-                    self.fill.set_color(Color::WHITE);
-                    let side = (radius * 4.0).ceil() as i32;
-                    let seed = agent.key.bytes().fold(7_i32, |h, b| h.wrapping_mul(31).wrapping_add(b as i32));
-                    let image = art.planets.entry((agent.key.clone(), side)).or_insert_with(|| planet(agent.kind, hash(seed, 1, 1) * 40.0, side));
-                    if let Some(image) = image {
-                        canvas.draw_image_rect(image, None, Rect::from_xywh(middle.x - radius * 2.0, middle.y - radius * 2.0, radius * 4.0, radius * 4.0), &self.fill);
-                    }
-                    self.state(agent, middle, ring(Skin::Space, spot.width()), false);
-                    if scene.lit == Some(i) {
-                        self.brackets(grown(spot, 4.0 * scale), color);
-                    }
-                }
-                // Windows of many sizes leave pictures nobody shows.
-                if art.planets.len() > 120 {
-                    art.planets.clear();
+                    self.shade(art, name, Color::from_argb(165, 3, 7, 16));
+                    self.state(agent, body.center(), ring(Skin::Space, body.width()), scene.lit == Some(i));
                 }
             }
             Skin::Pond | Skin::Nature => {
@@ -1353,7 +1379,13 @@ impl Pen<'_> {
                     let Spot { body, name } = scene.spots[i];
                     let (middle, radius) = (body.center(), body.width() / 2.0);
                     let seed = agent.key.bytes().fold(7_i32, |h, b| h.wrapping_mul(31).wrapping_add(b as i32));
-                    self.shade(art, name, if pond { Color::from_argb(165, 2, 22, 21) } else { Color::from_argb(150, 8, 40, 10) });
+                    self.shade(art, name, if pond {
+                        Color::from_argb(165, 2, 22, 21)
+                    } else if name.center_y() < self.rect.top + self.rect.height() * 0.44 {
+                        Color::from_argb(150, 8, 44, 104)
+                    } else {
+                        Color::from_argb(150, 8, 40, 10)
+                    });
                     let photo = art.photo(match (pond, agent.kind) {
                         (true, Kind::Claude) => include_bytes!("../assets/map/lily-coral.png").as_slice(),
                         (true, Kind::Codex) => include_bytes!("../assets/map/lily-white.png"),
@@ -1450,46 +1482,6 @@ impl Pen<'_> {
         }
     }
 
-    /// The orbit the others stand on, and a turning scale around the middle.
-    fn orbits(&mut self) {
-        let (canvas, scale, time, scene) = (self.canvas, self.scale, self.seconds(), self.scene);
-        let middle = scene.spots[0].body.center();
-        let (mut rx, mut ry) = (0.0_f32, 0.0_f32);
-        for spot in &scene.spots {
-            rx = rx.max((spot.body.center_x() - middle.x).abs());
-            ry = ry.max((spot.body.center_y() - middle.y).abs());
-        }
-        for (part, alpha) in [(1.0, 0.22), (0.66, 0.10)] {
-            self.stroke.set_color(hex(0x8FC7FF)).set_alpha_f(alpha).set_stroke_width(1.0 * scale);
-            canvas.draw_oval(Rect::new(middle.x - rx * part, middle.y - ry * part, middle.x + rx * part, middle.y + ry * part), &self.stroke);
-        }
-        let radius = scene.spots[0].body.width() * 0.72;
-        let around = |r: f32| Rect::new(middle.x - r, middle.y - r, middle.x + r, middle.y + r);
-        self.stroke.set_alpha_f(0.55).set_stroke_width(1.2 * scale);
-        for i in 0..3 {
-            canvas.draw_arc(around(radius), time * 14.0 + i as f32 * 120.0, 74.0, false, &self.stroke);
-        }
-        self.stroke.set_alpha_f(0.35);
-        for i in 0..36 {
-            let angle = (i as f32 * 10.0 - time * 6.0).to_radians();
-            let long = if i % 9 == 0 { 7.0 } else { 3.0 } * scale;
-            let (c, s) = (angle.cos(), angle.sin());
-            let r = radius + 5.0 * scale;
-            canvas.draw_line((middle.x + c * r, middle.y + s * r), (middle.x + c * (r + long), middle.y + s * (r + long)), &self.stroke);
-        }
-    }
-
-    /// The four corners of a target sight.
-    fn brackets(&mut self, r: Rect, color: u32) {
-        let long = 9.0 * self.scale;
-        self.stroke.set_color(hex(mix(color, 0xFFFFFF, 0.4))).set_alpha_f(0.95).set_stroke_width(1.5 * self.scale);
-        for (x, y, dx, dy) in [(r.left, r.top, 1.0, 1.0), (r.right, r.top, -1.0, 1.0), (r.right, r.bottom, -1.0, -1.0), (r.left, r.bottom, 1.0, -1.0)] {
-            let mut path = path();
-            path.move_to((x + dx * long, y)).line_to((x, y)).line_to((x, y + dy * long));
-            self.canvas.draw_path(&path.detach(), &self.stroke);
-        }
-    }
-
     /// The messages under way, over everything: what flies, a ring where it arrives, its words.
     fn flights(&mut self, art: &mut Art) {
         let (canvas, scale, scene, skin) = (self.canvas, self.scale, self.scene, self.scene.skin);
@@ -1528,7 +1520,7 @@ impl Pen<'_> {
             if go < 1.0 {
                 let (p, way) = route.at(ease(go) * length);
                 if skin == Skin::Nature {
-                    self.butterfly(art, p, way, 40.0 * scale, scene.agents[from].kind, 0.0);
+                    self.butterfly(art, p, way, 46.0 * scale, scene.agents[from].kind, 0.0);
                 }
             } else if age < FLIGHT_MS + RING_MS {
                 let k = ((age - FLIGHT_MS) / RING_MS) as f32;
@@ -1557,11 +1549,18 @@ impl Pen<'_> {
             Kind::Codex => include_bytes!("../assets/map/butterfly-blue.png"),
             Kind::Other | Kind::You => include_bytes!("../assets/map/butterfly-violet.png"),
         });
-        let flap = 0.22 + 0.78 * (self.seconds() * 11.0 + beat).sin().abs();
+        // Some beats, then it sails with open wings.
+        let time = self.seconds() + beat;
+        let sails = step(0.35, 0.8, (time * 0.9).sin());
+        let flap = 1.0 - (0.5 - 0.5 * (time * 15.0).cos()) * 0.62 * (1.0 - sails);
         let turn = way.y.atan2(way.x).to_degrees() + 90.0;
-        let mut shadow = Paint::default();
-        shadow.set_color_filter(drawnui::skia::color_filters::blend(Color::from_argb(70, 0, 16, 4), BlendMode::SrcIn));
-        self.put(photo, Point::new(at.x + size * 0.22, at.y + size * 0.42), size, turn, flap, &shadow);
+        // Its shadow is on the grass, and there is none in the sky.
+        let grass = step(0.44, 0.60, (at.y - self.rect.top) / self.rect.height());
+        if grass > 0.0 {
+            let mut shadow = Paint::default();
+            shadow.set_color_filter(drawnui::skia::color_filters::blend(Color::from_argb((70.0 * grass) as u8, 0, 16, 4), BlendMode::SrcIn));
+            self.put(photo, Point::new(at.x + size * 0.22, at.y + size * 0.42), size, turn, flap, &shadow);
+        }
         self.put(photo, at, size, turn, flap, &Paint::default());
     }
 
@@ -1572,14 +1571,15 @@ impl Pen<'_> {
             let pick = |n: i32| hash(i as i32, n, 91);
             let place = |t: f32| {
                 let t = t * (0.10 + pick(0) * 0.07) + pick(1) * 40.0;
-                Point::new(
+                let p = Point::new(
                     rect.left + rect.width() * (0.5 + 0.40 * (t * 1.3).sin() + 0.12 * (t * 3.7 + 1.0).sin()),
                     rect.top + rect.height() * (0.52 + 0.33 * (t * 1.7 + pick(2) * 6.0).sin() + 0.08 * (t * 5.3).sin()),
-                )
+                );
+                self.around(p, 30.0)
             };
             let (at, next) = (place(time), place(time + 0.12));
             let long = (next.x - at.x).hypot(next.y - at.y).max(0.001);
-            self.butterfly(art, at, Point::new((next.x - at.x) / long, (next.y - at.y) / long), (20.0 + pick(3) * 12.0) * scale, kind, i as f32 * 1.7);
+            self.butterfly(art, at, Point::new((next.x - at.x) / long, (next.y - at.y) / long), (30.0 + pick(3) * 16.0) * scale, kind, i as f32 * 1.7);
         }
     }
 }

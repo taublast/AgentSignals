@@ -1201,7 +1201,72 @@ mod tests {
     }
 
     #[test]
+    fn look_classic() {
+        look(Skin::Classic);
+    }
+
+    #[test]
+    fn look_space() {
+        look(Skin::Space);
+    }
+
+    #[test]
+    fn look_pond() {
+        look(Skin::Pond);
+    }
+
+    #[test]
+    fn look_nature() {
+        look(Skin::Nature);
+    }
+
+    #[test]
+    fn look_circuit() {
+        look(Skin::Circuit);
+    }
+
+    /// One look with a message on its way; AGENT_MAP_PNG (a folder) keeps pictures of some seconds of it.
+    fn look(skin: Skin) {
+        let _alone = traffic::alone();
+        let folder = std::env::var("AGENT_MAP_PNG").ok();
+        let mut host = menu_keys::host(Vec::new());
+        let session = |pid: u32, name: &str, codex: bool, status: &str| Session {
+            pid, id: format!("{pid:08}-0000-4000-8000-00000000100c"), name: name.into(), named: true, interactive: true, vscode: false, background: false, codex, claude_app: false,
+            conversation: String::new(), title: String::new(), remote: String::new(), status: status.into(), waiting_for: String::new(), cwd: "C:\\Work".into(), since_ms: state::now_ms(),
+        };
+        host.ui.state.sessions = vec![session(1, "api", false, "busy"), session(2, "web", false, "idle"), session(3, "docs", true, "busy"), session(4, "release", false, "waiting"), session(5, "tests", true, "idle"), session(6, "design", false, "idle"), session(7, "store", true, "waiting")];
+        let id = |pid: u32| session(pid, "", false, "").id;
+        for (n, (from, to)) in [("api", id(2)), ("web", id(1)), ("docs", id(1)), ("api", id(3)), ("release", id(5)), ("tests", id(4)), ("Grok", id(1)), ("api", "agent-grok".into()), ("design", id(2)), ("release", id(1)), ("store", id(4)), ("docs", id(7))].into_iter().enumerate() {
+            traffic::sent(&to, &format!("look{n}"), from, "The build is green", state::now_ms() - 9_000 * n as u64, true);
+        }
+        if std::env::var("AGENT_MAP_LIGHT").is_ok() {
+            theme::set_dark(false);
+            rebuild(&mut host.ui.state, &mut host.ui.tree.cx());
+        }
+        host.resize(1440, 900);
+        host.ui.state.size = Size::new(1440.0, 900.0);
+        rest(&mut host);
+        toggle(&mut host.ui.state, &mut host.ui.tree.cx());
+        dress(&mut host.ui.state, &mut host.ui.tree.cx(), skin);
+        for shot in 0..if folder.is_some() { 4 } else { 1 } {
+            for _ in 0..if shot == 0 { 3 } else { 16 } {
+                host.frame_after(200.0);
+            }
+            traffic::sent(&id(3), &format!("look-new{shot}"), "api", "Docs page is live, please review the second part", state::now_ms() + 9 + shot, false);
+            refresh(&mut host.ui.state, &mut host.ui.tree.cx());
+            host.ui.state_changed();
+            for _ in 0..8 {
+                host.frame_after(100.0);
+            }
+            assert!(!host.ui.state.map.scene.borrow().flights.is_empty());
+            assert!(host.ui.accessibility_nodes().iter().any(|n| n.label.starts_with("docs: ")));
+            if let Some(f) = &folder { host.save_png(&format!("{f}/look-{}-{shot}.png", skin.name())); }
+        }
+    }
+
+    #[test]
     fn opens_and_follows_messages() {
+        let _alone = traffic::alone();
         let mut host = menu_keys::host(Vec::new());
         let folder = std::env::var("AGENT_MAP_PNG").ok();
         let light_theme = std::env::var("AGENT_MAP_LIGHT").is_ok();
@@ -1421,18 +1486,6 @@ mod tests {
         rest(&mut host);
         assert_eq!(host.ui.state.map.cards[0].0, "api");
 
-        for skin in Skin::ALL {
-            dress(&mut host.ui.state, &mut host.ui.tree.cx(), skin);
-            traffic::sent(&id(3), skin.name(), "api", "Docs page is live, please review the second part", state::now_ms() + 9, false);
-            refresh(&mut host.ui.state, &mut host.ui.tree.cx());
-            host.ui.state_changed();
-            for _ in 0..30 {
-                host.frame_after(40.0);
-            }
-            assert!(has(&host, "docs: "));
-            if let Some(f) = &folder { host.save_png(&format!("{f}/{}.png", skin.name())); }
-        }
-        dress(&mut host.ui.state, &mut host.ui.tree.cx(), Skin::Classic);
         // The help takes the map's place, and Escape closes it.
         show(&mut host.ui.state, &mut host.ui.tree.cx(), Side::Help);
         host.ui.state_changed();

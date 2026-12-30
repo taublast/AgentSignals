@@ -1,0 +1,189 @@
+// A turning globe: a sun, an ocean world or a gas giant with a ring. Premultiplied output, transparent outside.
+// Everything stays within 2 x iRadius of the centre.
+uniform shader iImage1;     // surface map, longitude across (repeat), latitude down (clamp); any picture for a sun
+uniform float2 iMapSize;    // size of that map, pixels
+uniform float  iTime;       // seconds
+uniform float2 iCenter;     // middle of the globe, pixels
+uniform float  iRadius;     // radius of the globe, pixels
+uniform float  iTurn;       // longitude, 0..1 is one turn
+uniform float  iTilt;       // lean of the axis on screen, radians, clockwise
+uniform float  iKind;       // 0 sun, 1 ocean world, 2 gas giant with a ring
+uniform float  iSeed;       // any number: globes with different ones look different
+
+const float3 LIGHT = float3(-0.519, -0.579, 0.629); // from the upper left, towards the viewer; y runs down
+const float RING_IN  = 1.28;
+const float RING_OUT = 1.94;
+
+// whole numbers below 289 in, the same kind out, well mixed: exact on every GPU, no sine
+float4 mix289(float4 x) {
+    return mod((x * 34.0 + 1.0) * x, 289.0);
+}
+
+// smooth noise 0..1, the eight corners of a cell worked out four at a time
+float noise(float3 p) {
+    float3 i = floor(p);
+    float3 f = p - i;
+    f = f * f * (3.0 - 2.0 * f);
+    i = mod(i, 289.0);
+    float4 c = mix289(mix289(mod(i.x + float4(0.0, 1.0, 0.0, 1.0), 289.0)) + i.y + float4(0.0, 0.0, 1.0, 1.0)) + i.z;
+    float4 v = mix(mix289(c), mix289(c + 1.0), f.z);
+    float2 e = mix(v.xz, v.yw, f.x);
+    return mix(e.x, e.y, f.y) / 288.0;
+}
+
+// turns a place on the globe around its axis
+float3 spin(float3 q, float turns) {
+    float a = turns * 6.2831853;
+    float c = cos(a);
+    float s = sin(a);
+    return float3(q.x * c + q.z * s, q.y, q.z * c - q.x * s);
+}
+
+// the map at a place on the globe; three reads side by side, spread out towards the poles where the map is squeezed
+float3 surfaceMap(float3 q, float shift) {
+    float2 at = float2((atan(q.x, q.z) / 6.2831853 + 0.5 + shift) * iMapSize.x,
+                       clamp(acos(clamp(q.y, -1.0, 1.0)) / 3.1415927 * iMapSize.y, 0.5, iMapSize.y - 0.5));
+    float ring = max(sqrt(max(1.0 - q.y * q.y, 0.0)), 0.04);
+    float wide = 0.055 * iMapSize.x / iRadius * (1.0 / ring - 1.0);
+    return float3(iImage1.eval(at).rgb + iImage1.eval(at + float2(wide, 0.0)).rgb + iImage1.eval(at - float2(wide, 0.0)).rgb) / 3.0;
+}
+
+// how much stands in the ring at this distance: broad bands, two gaps, soft ends
+float ringDensity(float r, float soft) {
+    float x = (r - RING_IN) / (RING_OUT - RING_IN);
+    float w = max(soft / (RING_OUT - RING_IN), 0.012);
+    float d = smoothstep(-w, w, x - 0.03) * (1.0 - smoothstep(-w, w, x - 0.96));
+    d *= 0.74 + 0.16 * sin(x * 21.0 + iSeed) + 0.10 * sin(x * 47.0 + iSeed * 2.0) * (1.0 - smoothstep(0.02, 0.09, w));
+    d *= 1.0 - 0.92 * smoothstep(0.035 + w, 0.035, abs(x - 0.63));
+    d *= 1.0 - 0.55 * smoothstep(0.018 + w, 0.018, abs(x - 0.25));
+    return d * mix(0.62, 1.0, smoothstep(0.0, 0.4, x));
+}
+
+half4 sun(float2 d, float r, float px, float3 q0) {
+    float cover = 1.0 - smoothstep(1.0 - px, 1.0 + px, r);
+    float3 col = float3(0.0);
+    float t = iTime;
+    if (cover > 0.0) {
+        float z = sqrt(max(1.0 - r * r, 0.0));
+        float3 q = spin(q0, iTurn) + iSeed * 3.7;
+        // granules: a drifting field folds the next one, so they well up and dissolve; none finer than the screen shows
+        float f = min(iRadius * 0.16, 8.5);
+        float big = noise(q * 2.3 + float3(0.0, t * 0.035, 0.0));
+        float3 g = q * f + (big - 0.5) * 2.2 + float3(t * 0.11, -t * 0.09, t * 0.13);
+        float cell = noise(g);
+        float fine = noise(g * 2.05 + cell * 1.7 - t * 0.12);
+        float boil = 1.0 - abs(2.0 * mix(cell, fine, 0.42) - 1.0);   // bright cells, thin dark lanes between them
+        // spots: a few dark cores with a soft edge, only near the equator
+        float spot = smoothstep(0.70, 0.96, noise(q * 3.4 + (cell - 0.5) * 0.35 + big * 0.9 + t * 0.006)) * (1.0 - smoothstep(0.35, 0.65, abs(q0.y)));
+        float heat = 0.40 + 0.34 * boil + 0.26 * big;
+        heat *= (0.42 + 0.58 * z) * (1.0 - 0.74 * spot);
+        col = float3(1.0, 0.30, 0.045) * smoothstep(0.0, 0.42, heat) + float3(0.10, 0.50, 0.10) * smoothstep(0.22, 0.80, heat)
+            + float3(0.0, 0.16, 0.50) * smoothstep(0.52, 0.98, heat);
+        col += float3(0.45, 0.14, 0.02) * pow(1.0 - z, 3.0);         // the thin hot layer seen along the edge
+        if (cover >= 1.0) {
+            return half4(half3(saturate(col)), 1.0);
+        }
+    }
+    // corona: streamers that flow outwards, seen as a noise in direction and distance, so it has no seam
+    float2 dir = d / max(r, 0.001);
+    float out1 = max(r - 1.0, 0.0);
+    float stream = noise(float3(dir * 2.6, out1 * 1.7 - t * 0.10 + iSeed * 5.1));
+    float hair = noise(float3(dir * 7.5, out1 * 2.2 - t * 0.16 + iSeed * 9.3));
+    float reach = 0.16 + 0.26 * stream * stream + 0.10 * hair;
+    float glow = exp(-out1 / reach) * (0.42 + 0.40 * stream) * (1.0 - smoothstep(1.35, 1.98, r));
+    // prominences: tongues of gas that lick up from the edge here and there, torn by the same streamers
+    float tongue = noise(float3(d * 3.4 + (hair - 0.5) * 0.9, iSeed * 2.3 + t * 0.05));
+    float high = 0.02 + 0.20 * smoothstep(0.40, 0.95, tongue);
+    float flame = exp(-out1 / (high * 0.62)) * (0.35 + 0.65 * smoothstep(0.35, 0.80, tongue));
+    float3 halo = float3(1.0, 0.46, 0.13) * glow + float3(1.0, 0.36, 0.09) * flame * 0.80;
+    float3 all = saturate(mix(halo, col, cover));
+    return half4(half3(all), half(max(cover, max(all.r, max(all.g, all.b)))));
+}
+
+half4 main(float2 fragCoord) {
+    float2 d = (fragCoord - iCenter) / iRadius;
+    float r = length(d);
+    if (r >= 2.0) {
+        return half4(0.0);
+    }
+    if (iKind > 0.5 && iKind < 1.5 && r > 1.5) {
+        return half4(0.0);
+    }
+    float px = 0.75 / iRadius;                                // half the width of a soft edge
+    float z = sqrt(max(1.0 - r * r, 0.0));
+    float3 n = r < 1.0 ? float3(d, z) : float3(d / r, 0.0);
+
+    // the axis: leans on screen, and the gas giant also nods towards the viewer so its ring opens
+    float nod = iKind > 1.5 ? 0.36 : 0.0;
+    float3 axis = float3(sin(iTilt) * cos(nod), -cos(iTilt) * cos(nod), sin(nod));
+    float3 side = float3(cos(iTilt), sin(iTilt), 0.0);
+    float3 q = float3(dot(n, side), dot(n, axis), dot(n, cross(side, axis)));
+
+    if (iKind < 0.5) {
+        return sun(d, r, px, q);
+    }
+
+    float cover = 1.0 - smoothstep(1.0 - px, 1.0 + px, r);
+    float lit = dot(n, LIGHT);
+    float day = smoothstep(-0.16, 0.62, lit);
+    float3 col = float3(0.0);
+    float4 result = float4(0.0);
+
+    if (iKind < 1.5) {
+        if (cover > 0.0) {
+            col = surfaceMap(q, iTurn);
+            float sea = smoothstep(0.02, 0.14, col.b - col.r);
+            // clouds: a layer of its own, a little faster than the ground and slowly changing
+            float3 c = spin(q, iTurn + iTime * 0.0022) * float3(1.0, 1.7, 1.0) * 2.1 + iSeed * 4.3;
+            float w1 = noise(c + iTime * 0.012);
+            float w2 = noise(c * 2.3 + w1 * 2.4);
+            float w3 = noise(c * 6.3 + w2 * 1.8 - iTime * 0.02);
+            float cloud = smoothstep(0.52, 0.80, w1 * 0.42 + w2 * 0.34 + w3 * 0.24);
+            float3 h = normalize(LIGHT + float3(0.0, 0.0, 1.0));
+            float glint = pow(max(dot(n, h), 0.0), 42.0) * sea * (1.0 - cloud);
+            col = mix(col, float3(0.95, 0.97, 1.0), cloud * 0.92);
+            col = col * (0.035 + 1.12 * day) + float3(1.0, 0.93, 0.80) * glint * 0.55;
+            // air seen edge-on: blue on the day side
+            float rim = pow(1.0 - z, 2.6);
+            col = mix(col, float3(0.36, 0.64, 1.0) * (0.04 + day), rim * 0.72);
+        }
+        float air = exp(-max(r - 1.0, 0.0) * 15.0) * (1.0 - smoothstep(1.25, 1.5, r)) * smoothstep(-0.35, 0.65, lit) * 0.62;
+        float3 halo = float3(0.30, 0.58, 1.0) * air;
+        result = float4(mix(halo, saturate(col), cover), mix(air, 1.0, cover));
+        return half4(result);
+    }
+
+    // gas giant
+    if (cover > 0.0) {
+        // bands slip past each other, back and forth by a few degrees, and curl where they meet
+        float slip = 0.013 * sin(q.y * 13.0 + iSeed) * sin(iTime * 0.050 + q.y * 4.0) + 0.004 * sin(q.y * 31.0 + iTime * 0.09);
+        col = surfaceMap(q, iTurn + slip);
+        col *= (0.030 + 1.10 * day) * (0.55 + 0.45 * z);
+        // the ring's shadow on the ball
+        float s = -dot(n, axis) / dot(LIGHT, axis);
+        if (s > 0.0) {
+            col *= 1.0 - 0.62 * ringDensity(length(n + LIGHT * s), 0.03);
+        }
+        float rim = pow(1.0 - z, 3.0);
+        col += float3(0.95, 0.78, 0.55) * rim * day * 0.16;
+    }
+    result = float4(saturate(col) * cover, cover);
+
+    // the ring: a flat disc around the axis
+    float3 place = float3(d, -dot(d, axis.xy) / axis.z);
+    float rr = length(place);
+    if (rr > RING_IN - 0.1 && rr < RING_OUT + 0.1) {
+        float soft = px * mix(1.0, 1.0 / axis.z, abs(place.z) / rr);
+        float dens = ringDensity(rr, soft);
+        float x = (rr - RING_IN) / (RING_OUT - RING_IN);
+        float3 ice = mix(float3(0.72, 0.60, 0.47), float3(0.97, 0.89, 0.76), 0.5 + 0.5 * sin(x * 13.0 + iSeed));
+        // the ball's shadow falls on the far side
+        float along = dot(place, LIGHT);
+        float off = length(place - LIGHT * along);
+        float shade = along < 0.0 ? smoothstep(0.94, 1.05, off) : 1.0;
+        float4 ring = float4(ice * (0.05 + 0.95 * shade), 1.0) * dens * 0.92;
+        // in front of the ball or behind it
+        result = place.z > 0.0 ? ring + result * (1.0 - ring.a) : result + ring * (1.0 - result.a);
+    }
+    return half4(result);
+}
