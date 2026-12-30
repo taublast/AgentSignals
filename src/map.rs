@@ -58,9 +58,14 @@ pub struct MapState {
     opened_at: u64,
     hours: u64,
     /// The agent in the middle (its key, its name, its program), with its own messages only.
+    /// The same one is marked in the list and has its attachments shown; it stays while all is closed.
     selected: Option<(String, String, Kind)>,
-    /// The attachments stand in the map's place: who was in its middle, for the way back.
-    kept: Option<Option<(String, String, Kind)>>,
+    /// The session that was chosen, of several with one name: the name in lower case and its id.
+    pub wanted: Option<(String, String)>,
+    /// Its messages were not read yet: a longer time is tried when they are.
+    seek: bool,
+    /// The attachments stand in the map's place, and lead back to it.
+    kept: bool,
     /// The pictures under the map.
     pub thumbs: Vec<gallery::Thumb>,
     /// The agent and the message under the mouse, and the message shown in full.
@@ -115,7 +120,7 @@ impl MapState {
 
     /// Whether the attachments were opened from the map, which comes back after them.
     pub fn waits(&self) -> bool {
-        self.kept.is_some()
+        self.kept
     }
 
     /// Whether a click on this session in the list puts it in the middle.
@@ -133,7 +138,9 @@ impl Default for MapState {
             opened_at: 0,
             hours: 24,
             selected: None,
-            kept: None,
+            wanted: None,
+            seek: false,
+            kept: false,
             thumbs: Vec::new(),
             hovered: None,
             hovered_line: None,
@@ -202,8 +209,7 @@ pub fn show(app: &mut App, cx: &mut Cx, side: Side) {
         app.map.seen = Default::default();
         app.map.lines.clear();
         app.map.flown.clear();
-        let middle = app.map.selected.take();
-        app.map.kept = (side == Side::Pictures).then_some(middle);
+        app.map.kept = side == Side::Pictures;
         app.map.hovered = None;
         app.map.hovered_line = None;
         app.map.thumbs.clear();
@@ -216,9 +222,8 @@ pub fn show(app: &mut App, cx: &mut Cx, side: Side) {
         }
     }
     if was == Side::Pictures {
-        let middle = app.map.kept.take();
+        app.map.kept = false;
         if side == Side::Map {
-            app.map.selected = middle.flatten();
             gallery::shrink(app);
         } else {
             gallery::left(app);
@@ -236,7 +241,7 @@ pub fn show(app: &mut App, cx: &mut Cx, side: Side) {
         cx.add_child(app.map.grid, panel);
         // The cards and the list are filled once the panel is in the window; a window that could
         // not grow gives the panel all its room.
-        cx.after(app.root, 30.0, |app: &mut App, cx| refresh(app, cx));
+        cx.after(app.root, 30.0, |app: &mut App, cx| widen(app, cx));
         cx.after(app.root, 900.0, |app: &mut App, cx| fit(app, cx));
     }
     fit(app, cx);
@@ -327,6 +332,9 @@ fn who(app: &App, talk_name: &str, direct: bool, pretty: &HashMap<String, String
 pub fn refresh(app: &mut App, cx: &mut Cx) {
     if app.map.side != Side::Map || cx.find::<Graph>(app.map.graph).is_none() {
         return;
+    }
+    if app.map.seek && !traffic::loading() {
+        return widen(app, cx);
     }
     gallery::follow_map(app, cx);
     chat::follow(app, cx);
@@ -778,28 +786,63 @@ fn select(app: &mut App, cx: &mut Cx, agent: Option<(String, String, Kind)>) {
     light(app, cx);
 }
 
-/// A click on a session in the list: while the map is open it goes to its middle, with a longer time
-/// when it sent nothing in the chosen one. False: it stands there already, or there is no map.
+/// Puts a session in the middle of the open map, with a longer time when it sent nothing in the
+/// chosen one. False: it stands there already, or there is no map.
 pub fn center(app: &mut App, cx: &mut Cx, name: &str) -> bool {
     if !app.map.offers(name) {
         return false;
     }
     let key = name.to_lowercase();
-    let codex = app.sessions.iter().find(|s| s.name == name).map(|s| s.codex).or_else(|| app.inactive.iter().find(|s| s.label == name).map(|s| s.codex));
+    let codex = gallery::talk(app, &key).is_some_and(|t| t.2);
+    select(app, cx, Some((key, name.to_string(), if codex { Kind::Codex } else { Kind::Claude })));
+    widen(app, cx);
+    true
+}
+
+/// Fills the map, over a longer time when the one in the middle sent and got nothing in the chosen one.
+fn widen(app: &mut App, cx: &mut Cx) {
+    app.map.seek = false;
     let hours = app.map.hours;
     for longer in [1, 24, 168] {
-        if longer >= hours {
+        if longer >= hours && (app.map.selected.is_some() || longer == hours) {
             app.map.hours = longer;
-            select(app, cx, Some((key.clone(), name.to_string(), if codex == Some(true) { Kind::Codex } else { Kind::Claude })));
+            refresh(app, cx);
             if app.map.total > 0 {
-                return true;
+                return light(app, cx);
             }
         }
     }
     app.map.hours = hours;
     refresh(app, cx);
     light(app, cx);
-    true
+    app.map.seek = app.map.selected.is_some() && traffic::loading();
+}
+
+/// This session is the chosen one from now on: in the list, on the map and for the attachments.
+pub fn choose(app: &mut App, (id, name, codex): gallery::Talk) {
+    let key = name.to_lowercase();
+    app.map.wanted = Some((key.clone(), id));
+    app.map.selected = Some((key, name, if codex { Kind::Codex } else { Kind::Claude }));
+}
+
+/// The chosen session; none when it is an agent of another program or computer.
+pub fn chosen(app: &App) -> Option<gallery::Talk> {
+    let key = app.map.selected_key()?;
+    let id = app.map.wanted.iter().find(|w| w.0 == key).map(|w| w.1.as_str());
+    let open = app.sessions.iter().find(|s| Some(s.transcript_id()) == id).map(|s| (s.transcript_id().to_string(), s.name.clone(), s.codex));
+    open.or_else(|| app.inactive.iter().find(|s| Some(s.id.as_str()) == id).map(|s| (s.id.clone(), s.label.clone(), s.codex))).or_else(|| gallery::talk(app, &key))
+}
+
+/// A click on a session in the list: the open panel shows it, and the next one opened does.
+pub fn pick(app: &mut App, cx: &mut Cx, talk: gallery::Talk) {
+    match app.map.side {
+        Side::Map => {
+            app.map.wanted = Some((talk.1.to_lowercase(), talk.0));
+            center(app, cx, &talk.1);
+        }
+        Side::Pictures => gallery::turn_to(app, cx, talk),
+        _ => choose(app, talk),
+    }
 }
 
 /// An agent on the map: its program's mark, its name, its state's dot, what it sent and got. A click
@@ -815,7 +858,7 @@ fn card(key: String, kind: Kind, middle: bool, skin: Skin) -> Build<SkiaShape> {
             let over = app.map.hovered.as_deref() == Some(key.as_str());
             let ink = skin.ink();
             match skin {
-                Skin::Classic => row_color(app.tint(&key), false, over),
+                Skin::Classic => row_color(app.tint(&key), false, over, false),
                 Skin::Space | Skin::Pond | Skin::Nature => Color::TRANSPARENT,
                 Skin::Circuit => hex(if over { mix(ink.card, 0xFFFFFF, 0.10) } else { ink.card }),
             }
@@ -948,7 +991,7 @@ fn message_cell() -> (Build<SkiaShape>, MessageCell) {
         .accessibility_hint(tr("Shows the whole message"))
         .on_hovered(move |me, app: &mut App, cx, on| {
             app.map.hovered_line = if on { row(me, app) } else { None };
-            me.set_background_color(row_color(None, false, on));
+            me.set_background_color(row_color(None, false, on, false));
             light(app, cx);
         })
         // Every button taps: remember which one pressed.
@@ -1009,7 +1052,7 @@ fn bind_message(cell: &MessageCell, app: &App, row: usize, cx: &mut Cx) {
     let when = trf("{age} ago", &[("age", &state::age(app.now.saturating_sub(line.talk.at_ms)))]);
     let flat = md::gist(&line.talk.text, 60);
     if let Some(mut me) = cx.get_mut(cell.cell) {
-        me.set_background_color(row_color(None, false, false));
+        me.set_background_color(row_color(None, false, false, false));
         me.set_accessibility_label(trf("From {from} to {to}, {when}: {text}", &[("from", &line.from.1), ("to", &line.to.1), ("when", &when), ("text", &flat)]));
     }
     for (handle, side) in [(cell.from, &line.from), (cell.to, &line.to)] {
@@ -1098,6 +1141,63 @@ mod tests {
         // The window answers late or not at all: its size in the app is still the old one.
         let (open, closed) = ((380.0 + Side::Map.width(), HEIGHT), (380.0, 640.0));
         assert_eq!([press(), press(), press(), press()], [open, closed, open, closed]);
+    }
+
+    /// The session clicked in the list is the one the map and the attachments open with, and a click
+    /// on another one turns the open panel to it.
+    #[test]
+    fn opens_with_the_chosen_session() {
+        let mut host = menu_keys::host(Vec::new());
+        let session = |pid: u32, name: &str| Session {
+            pid, id: format!("{pid:08}-0000-4000-8000-00000000c405"), name: name.into(), named: true, interactive: true, vscode: false, background: false, codex: false, claude_app: false,
+            conversation: String::new(), title: String::new(), remote: String::new(), status: "idle".into(), waiting_for: String::new(), cwd: "C:\\Work".into(), since_ms: state::now_ms(),
+        };
+        // Two of one name: the clicked one counts.
+        host.ui.state.sessions = vec![session(1, "one"), session(2, "two"), session(3, "two")];
+        host.resize(1160, 820);
+        host.ui.state.size = Size::new(1160.0, 820.0);
+        theme::set_dark(std::env::var("AGENT_MAP_LIGHT").is_err());
+        rebuild(&mut host.ui.state, &mut host.ui.tree.cx());
+        host.ui.state_changed();
+        rest(&mut host);
+        for (pid, name) in [(1, "one"), (2, "two"), (3, "two")] {
+            host.ui.tree.cx().add_child(host.ui.state.session_stack, session_row(pid, name.into()));
+        }
+        host.ui.state_changed();
+        rest(&mut host);
+        let talk = |n: u32, name: &str| (session(n, name).id, name.to_string(), false);
+        let step = |host: &mut drawnui::testing::Headless<App>, run: &dyn Fn(&mut App, &mut Cx)| {
+            run(&mut host.ui.state, &mut host.ui.tree.cx());
+            host.ui.state_changed();
+            for _ in 0..4 {
+                host.frame_after(300.0);
+            }
+            rest(host);
+        };
+        let middle = |host: &drawnui::testing::Headless<App>| (host.ui.state.map.side, chosen(&host.ui.state).map(|t| t.0));
+        let (_, at) = host.ui.accessibility_nodes().iter().filter(|n| n.label.starts_with("two, ")).map(|n| (n.id, n.rect.center())).last().expect("its row");
+        click(&mut host, MouseButton::Left, at);
+        rest(&mut host);
+        assert_eq!(middle(&host), (Side::None, Some(talk(3, "two").0)));
+        assert!(!is_chosen(&host.ui.state, &talk(2, "two").0, "two"));
+        if let Ok(f) = std::env::var("AGENT_MAP_PNG") { host.save_png(&format!("{f}/chosen.png")); }
+        step(&mut host, &|app, cx| toggle(app, cx));
+        assert_eq!(host.ui.state.map.cards.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(), ["two"], "in the middle at once");
+        step(&mut host, &|app, cx| toggle(app, cx));
+        assert_eq!(middle(&host), (Side::None, Some(talk(3, "two").0)), "still chosen with the map closed");
+        // The attachments: opened for one, turned to the other, and from there to the map.
+        step(&mut host, &|app, cx| gallery::show(app, cx, talk(3, "two").0, "two".into(), false));
+        step(&mut host, &|app, cx| pick(app, cx, talk(1, "one")));
+        assert_eq!(middle(&host), (Side::Pictures, Some(talk(1, "one").0)));
+        assert!(gallery::shows(&host.ui.state, &talk(1, "one").0), "the panel turned to it");
+        if let Ok(f) = std::env::var("AGENT_MAP_PNG") { host.save_png(&format!("{f}/turned.png")); }
+        step(&mut host, &|app, cx| pick(app, cx, talk(1, "one")));
+        assert_eq!(host.ui.state.map.side, Side::Pictures, "a second click leaves them open");
+        step(&mut host, &|app, cx| toggle(app, cx));
+        assert_eq!((host.ui.state.map.side, host.ui.state.map.cards[0].0.as_str()), (Side::Map, "one"));
+        // Beside the agents: everybody, and nobody chosen in the list.
+        step(&mut host, &|app, cx| select(app, cx, None));
+        assert_eq!(middle(&host).1, None);
     }
 
     #[test]

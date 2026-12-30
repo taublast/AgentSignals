@@ -33,6 +33,7 @@
  "Claude agents set up signals through the app's local API at http://127.0.0.1:47801; open it in a browser for the list of calls.": "Claude agenti podešavaju signale preko lokalnog API-ja aplikacije na http://127.0.0.1:47801; otvori ga u pregledaču za spisak poziva.",
  "Clear": "Obriši",
  "Click a row to bring its terminal tab, or its VS Code window, to the front. Click a closed row to reopen it.": "Klikni na red da dovedeš njegovu karticu terminala ili VS Code prozor u prvi plan. Klikni na zatvoren red da ga ponovo otvoriš.",
+ "The session you clicked last stays chosen, with a bar at its left edge in the list: the map and the attachments open with it.": "Poslednja sesija na koju si kliknuo ostaje izabrana, sa trakom na levoj ivici u listi: mapa i prilozi se otvaraju sa njom.",
  "Clicks": "Klikovi",
  "Close session": "Zatvori sesiju",
  "Close tab": "Zatvori karticu",

@@ -219,7 +219,7 @@ fn read(app: &mut App, (id, name, codex): Talk) {
 /// The map shows under it what the agent in its middle has.
 pub fn follow_map(app: &mut App, cx: &mut Cx) {
     let id = app.gallery.id.clone();
-    match app.map.selected_key().and_then(|key| talk(app, &key)) {
+    match map::chosen(app) {
         Some(talk) => read(app, talk),
         None if !id.is_empty() => left(app),
         None => {}
@@ -236,6 +236,7 @@ pub fn show(app: &mut App, cx: &mut Cx, id: String, name: String, codex: bool) {
         leave(app, cx);
         return;
     }
+    map::choose(app, (id.clone(), name.clone(), codex));
     read(app, (id, name, codex));
     if there {
         // Another session's were shown: the panel keeps its place.
@@ -245,6 +246,19 @@ pub fn show(app: &mut App, cx: &mut Cx, id: String, name: String, codex: bool) {
     } else {
         map::show(app, cx, map::Side::Pictures);
     }
+}
+
+#[cfg(test)]
+pub fn shows(app: &App, id: &str) -> bool {
+    app.gallery.id == id
+}
+
+/// The open panel shows this session's.
+pub fn turn_to(app: &mut App, cx: &mut Cx, talk: Talk) {
+    if app.gallery.id == talk.0 {
+        return map::choose(app, talk);
+    }
+    show(app, cx, talk.0, talk.1, talk.2);
 }
 
 fn close(app: &mut App, cx: &mut Cx) {
@@ -633,7 +647,8 @@ pub fn panel(app: &mut App) -> Build<SkiaShape> {
                     .accessibility_hint(tr("Back to the map as it was"))
                     .is_visible(app.map.waits())
                     .on_tapped(|_me, app: &mut App, cx| leave(app, cx)),
-                SkiaStack::new().column(1).spacing(1).children((
+                // Without that way back the title starts where the rest does.
+                SkiaStack::new().column(1).margin((if app.map.waits() { 0.0 } else { -8.0 }, 0.0, 0.0, 0.0)).spacing(1).children((
                     label(tr("Attachments"), 16).text_color(hex(pal().text)).accessibility_role(Aria::HEADING),
                     label("", 12).text_color(hex(pal().text_soft)).max_lines(1).observe(|me, app: &App| {
                         let g = &app.gallery;

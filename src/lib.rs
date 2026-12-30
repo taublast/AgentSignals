@@ -928,6 +928,7 @@ fn help_page() -> Build<SkiaScroll> {
             SkiaStack::new().spacing(6).children((
             heading(tr("Clicks")),
             text(tr("Click a row to bring its terminal tab, or its VS Code window, to the front. Click a closed row to reopen it.")),
+            text(tr("The session you clicked last stays chosen, with a bar at its left edge in the list: the map and the attachments open with it.")),
             text(tr("Right-click a row (or the Menu key) for its menu: copy its name, its Answers, signals for when it finishes, a tint, closing it.")),
             )),
             SkiaStack::new().spacing(6).children((
@@ -1219,7 +1220,7 @@ fn pinned(app: &App, entry: &answers::Answer) -> bool {
 
 /// A list cell's background: pinned ones carry a hint of the accent; lighter under the mouse.
 fn cell_color(pinned: bool, hovered: bool) -> Color {
-    row_color(pinned.then_some(pal().accent), false, hovered)
+    row_color(pinned.then_some(pal().accent), false, hovered, false)
 }
 
 /// The entry a recycled cell shows now.
@@ -1633,11 +1634,30 @@ const PALETTE_WIDTH: f32 = 9.0 * SWATCH + 8.0 * 6.0 + 2.0 * 12.0 + 8.0;
 
 /// A session row's background: the active or the resting row, with its tint mixed in, 30 % while
 /// active and 10 % at rest, so text stays readable either way.
-/// Under the mouse it is a little lighter.
-fn row_color(tint: Option<u32>, active: bool, hovered: bool) -> Color {
+/// The chosen one has some accent in it. Under the mouse it is a little lighter.
+fn row_color(tint: Option<u32>, active: bool, hovered: bool, chosen: bool) -> Color {
     let (base, amount) = if active { (pal().row_active, 0.3) } else { (pal().row, 0.1) };
     let row = tint.map_or(base, |t| mix(base, t, amount));
+    let row = if chosen { mix(row, pal().accent, 0.18) } else { row };
     hex(if hovered { mix(row, pal().hover_toward, pal().hover_row) } else { row })
+}
+
+/// Whether this session is the one the map and the attachments show, or will when they open.
+fn is_chosen(app: &App, id: &str, name: &str) -> bool {
+    map::chosen(app).is_some_and(|t| t.0 == id && t.1 == name)
+}
+
+/// The bar at the left edge of the chosen row.
+fn chosen_bar(chosen: impl Fn(&App) -> bool + 'static) -> Build<SkiaShape> {
+    SkiaShape::new()
+        .corner_radius(1.5)
+        .width_request(3)
+        .height_request(20)
+        .translation_x(-8)
+        .vertical_options(LayoutOptions::Center)
+        .background_color(hex(pal().accent))
+        .is_visible(false)
+        .observe(move |me, app: &App| me.set_is_visible(chosen(app)))
 }
 
 /// `amount` of `to` mixed into `from`, per channel.
@@ -2049,7 +2069,7 @@ fn session_row(pid: u32, name: String) -> Build<SkiaShape> {
     let color = move |app: &App| {
         // Brighter while it needs a look: not idle, or just finished.
         let active = app.session(pid).is_some_and(|s| s.status != "idle" || app.unseen.contains(&s.id));
-        row_color(app.tint(&tint), active, app.hovered.as_deref() == Some(key.as_str()))
+        row_color(app.tint(&tint), active, app.hovered.as_deref() == Some(key.as_str()), app.session(pid).is_some_and(|s| is_chosen(app, s.transcript_id(), &s.name)))
     };
     let shade = color.clone();
     SkiaShape::new()
@@ -2060,6 +2080,7 @@ fn session_row(pid: u32, name: String) -> Build<SkiaShape> {
             // Read out: the name, what it does now, where it runs.
             let Some(s) = app.session(pid) else { return };
             me.set_is_visible(shows(app, s));
+            me.set_accessibility_is_pressed(Some(is_chosen(app, s.transcript_id(), &s.name)));
             let status = status_words(s, app.unseen.contains(&s.id));
             let place = if s.vscode {
                 format!(", {}", tr("in VS Code"))
@@ -2099,8 +2120,11 @@ fn session_row(pid: u32, name: String) -> Build<SkiaShape> {
         })
         .on_tapped(move |_me, app: &mut App, cx| {
             if app.button == MouseButton::Left {
-                // An open Agent map puts it in its middle too.
-                map::center(app, cx, &focus);
+                // The Agent map and the attachments show it too.
+                if let Some(s) = app.session(pid) {
+                    let talk = (s.transcript_id().to_string(), s.name.clone(), s.codex);
+                    map::pick(app, cx, talk);
+                }
                 let _ = app.tx.send(Cmd::Focus(focus.clone()));
             }
         })
@@ -2109,6 +2133,7 @@ fn session_row(pid: u32, name: String) -> Build<SkiaShape> {
             true
         })
         .children((
+            chosen_bar(move |app| app.session(pid).is_some_and(|s| is_chosen(app, s.transcript_id(), &s.name))),
             SkiaShape::new()
                 .corner_radius(5)
                 .width_request(10)
@@ -2202,9 +2227,10 @@ const AGENT_MARK: f32 = 12.33;
 /// A terminal session that is not running: gray, a click reopens it in a terminal tab.
 fn closed_row(id: String, name: String) -> Build<SkiaShape> {
     let (reopen, menu, folder, tint, filter_id) = (id.clone(), id.clone(), id.clone(), name.clone(), id.clone());
-    let (agent_id, codex_id) = (id.clone(), id.clone());
+    let (agent_id, codex_id, bar_id) = (id.clone(), id.clone(), id.clone());
     let key = format!("c{id}");
-    let color = move |app: &App| row_color(app.tint(&tint), false, app.hovered.as_deref() == Some(key.as_str()));
+    let chosen_id = id.clone();
+    let color = move |app: &App| row_color(app.tint(&tint), false, app.hovered.as_deref() == Some(key.as_str()), app.inactive(&chosen_id).is_some_and(|s| is_chosen(app, &s.id, &s.label)));
     let (shade, hover_key) = (color.clone(), format!("c{id}"));
     SkiaShape::new()
         .corner_radius(10)
@@ -2212,6 +2238,7 @@ fn closed_row(id: String, name: String) -> Build<SkiaShape> {
         .observe(move |me, app: &App| {
             me.set_background_color(color(app));
             me.set_is_visible(app.inactive(&filter_id).is_some_and(|s| shows_closed(app, s)));
+            me.set_accessibility_is_pressed(Some(app.inactive(&filter_id).is_some_and(|s| is_chosen(app, &s.id, &s.label))));
         })
         .on_hovered(move |me, app: &mut App, _cx, on| {
             app.hovered = on.then(|| hover_key.clone());
@@ -2229,8 +2256,10 @@ fn closed_row(id: String, name: String) -> Build<SkiaShape> {
         })
         .on_tapped(move |_me, app: &mut App, cx| {
             if app.button == MouseButton::Left {
-                let label = app.inactive(&reopen).map_or(String::new(), |s| s.label.clone());
-                map::center(app, cx, &label);
+                if let Some(s) = app.inactive(&reopen) {
+                    let talk = (s.id.clone(), s.label.clone(), s.codex);
+                    map::pick(app, cx, talk);
+                }
                 let _ = app.tx.send(Cmd::ReopenOne(reopen.clone()));
             }
         })
@@ -2240,6 +2269,7 @@ fn closed_row(id: String, name: String) -> Build<SkiaShape> {
             true
         })
         .children((
+            chosen_bar(move |app| app.inactive(&bar_id).is_some_and(|s| is_chosen(app, &s.id, &s.label))),
             SkiaShape::new().corner_radius(5).width_request(10).height_request(10).vertical_options(LayoutOptions::Center).background_color(hex(pal().muted)),
             SkiaStack::new().margin((22, 0, 84, 0)).spacing(2).children((
                 SkiaRow::new().spacing(6).children((

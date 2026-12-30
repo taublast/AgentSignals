@@ -8,8 +8,6 @@ use crate::gallery::Talk;
 pub struct Chat {
     /// Whom the field writes to.
     to: Option<Talk>,
-    /// The one chosen in the list's menu, among sessions of one name: the name in lower case, the id.
-    wanted: Option<(String, String)>,
     /// What was typed and not sent yet, by session id: it never goes to another agent.
     drafts: HashMap<String, String>,
     pub field: Handle<SkiaEditor>,
@@ -34,22 +32,14 @@ static NEWS: Mutex<(u64, Option<(String, u64)>, Vec<Handed>)> = Mutex::new((0, N
 
 /// The field follows the agent in the middle of the map.
 pub fn follow(app: &mut App, cx: &mut Cx) {
-    let to = app.map.selected_key().and_then(|key| {
-        let mut to = gallery::talk(app, &key)?;
-        if let Some((_, id)) = app.chat.wanted.iter().find(|w| w.0 == key)
-            && let Some(s) = app.sessions.iter().find(|s| s.transcript_id() == id)
-        {
-            (to.0, to.2) = (id.clone(), s.codex);
-        }
-        Some(to)
-    });
+    let to = map::chosen(app);
     if to.as_ref().map(|t| &t.0) != app.chat.to.as_ref().map(|t| &t.0) {
         read(to.as_ref());
         let draft = to.as_ref().and_then(|t| app.chat.drafts.get(&t.0)).cloned().unwrap_or_default();
         if let Some(mut field) = cx.get_mut(app.chat.field) {
             put(&mut field, draft);
         }
-        app.chat = Chat { to, wanted: app.chat.wanted.take(), drafts: std::mem::take(&mut app.chat.drafts), field: app.chat.field, room: app.chat.room, ..Default::default() };
+        app.chat = Chat { to, drafts: std::mem::take(&mut app.chat.drafts), field: app.chat.field, room: app.chat.room, ..Default::default() };
     }
     let (answer, handed) = {
         let mut news = NEWS.lock().unwrap();
@@ -128,10 +118,10 @@ pub fn open(app: &mut App, cx: &mut Cx) {
     let Some(m) = app.menu.take() else { return };
     let id = m.closed.clone().or_else(|| app.session(m.pid).map(|s| s.transcript_id().to_string()));
     let there = app.map.side == map::Side::Map;
+    app.map.wanted = id.map(|id| (m.name.to_lowercase(), id));
     if !there {
         map::show(app, cx, map::Side::Map);
     }
-    app.chat.wanted = id.map(|id| (m.name.to_lowercase(), id));
     let name = m.name;
     // A map that just opened is filled a moment later.
     cx.after(app.root, if there { 1.0 } else { 60.0 }, move |app: &mut App, cx| {
@@ -233,7 +223,7 @@ pub fn composer(app: &mut App) -> Build<SkiaLayout> {
         .padding((8, 5, 8, 6))
         .accessibility_role(Aria::BUTTON)
         .accessibility_hint(tr("Shows the whole message"))
-        .on_hovered(|me, _app: &mut App, _cx, on| me.set_background_color(if on { row_color(None, false, true) } else { Color::TRANSPARENT }))
+        .on_hovered(|me, _app: &mut App, _cx, on| me.set_background_color(if on { row_color(None, false, true, false) } else { Color::TRANSPARENT }))
         .on_tapped(|_me, app: &mut App, cx| {
             app.chat.whole = !app.chat.whole;
             cx.set_viewport_offset_y(app.chat.room, 0.0);

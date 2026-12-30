@@ -33,6 +33,7 @@
  "Claude agents set up signals through the app's local API at http://127.0.0.1:47801; open it in a browser for the list of calls.": "Os agentes Claude configuram sinais pela API local do app em http://127.0.0.1:47801; abra-a no navegador para ver a lista de chamadas.",
  "Clear": "Limpar",
  "Click a row to bring its terminal tab, or its VS Code window, to the front. Click a closed row to reopen it.": "Clique em uma linha para trazer a sua aba do terminal, ou a sua janela do VS Code, para a frente. Clique em uma linha fechada para reabri-la.",
+ "The session you clicked last stays chosen, with a bar at its left edge in the list: the map and the attachments open with it.": "A última sessão em que clicou fica escolhida, com uma barra à esquerda na lista: o mapa e os anexos abrem com ela.",
  "Clicks": "Cliques",
  "Close session": "Fechar sessão",
  "Close tab": "Fechar aba",
