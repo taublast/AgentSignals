@@ -24,6 +24,8 @@ through tabs to find out.
   Claude Code and Codex. Sessions then see each other and leave each other messages, files included;
   an idle session wakes up when a message arrives, also a Codex app chat or a minimized window. A
   supervisor agent can follow a session and hears each time it finishes or waits for you.
+- **Agent map**: a live picture of who sends messages to whom. Click an agent to see its messages, its
+  last answer and its attachments, and write to it from there.
 - **Pin to top**: pinned sessions stay at the top of the list, whatever their status.
 - **Full accessibility**: use it with the keyboard (Tab and the arrow keys) and with screen
   readers. Every session reads its name, its status and what a click does; menus read which
@@ -43,10 +45,22 @@ Windows and macOS, written in Rust, its UI drawn with [DrawnUi.Rust](https://git
 ## The window
 
 **Top bar**: a field that filters the sessions by name, title, remote id or note, and the
-**Settings** and **Help** buttons.
+**Agent map**, **Settings** and **Help** buttons.
 
 **Status bar**: how many sessions are waiting for you, are working, asked you something, idle and
 closed. While signals are muted it shows **Muted**; a click turns them back on.
+
+**Agent map** opens at the right of the list; the window grows for it and gets its size back when it
+closes. Agents are cards, arrows show who wrote to whom and how often, dashes move along an arrow for
+two minutes after a message. A card's frame has the color of the agent's status.
+
+- **Click an agent**: it moves to the middle with everybody it talks to. Below: its attachments, a field to
+  write to it, its last answer and its messages. A click on a message opens it whole.
+- **Right-click an agent** for the same menu its row in the list has.
+- **Attachments**: images, videos, sounds and files of the session, and artifacts it published, shown
+  inside the app. Filter them by kind, order them by type or newest first; right-click one to open it in its
+  app, show it in its folder or copy it.
+- **Period**: last hour, 24 hours or 7 days. **Visual**: Classic, Space, Pond, Nature or Circuit.
 
 **Settings**
 
@@ -372,8 +386,9 @@ Localhost only, no authentication: any local process can make it beep.
 
 - Reads `~/.claude/sessions/*.json` (Claude Code's list of live sessions) and, from
   each session's transcript, its first lines (start folder), its last lines (permission mode) and,
-  for a session without a name of its own, its title.
-- Writes `rules.json`, `settings.json` (row tints, theme, language, the Settings switches, the version you chose Later for), `pins.json` (pinned answers, with their text), `sessions.json` (the terminal sessions; closed ones stay until you remove
+  for a session without a name of its own, its title. The Agent map also reads the messages
+  sessions sent each other there, and the attachments of the agent you click.
+- Writes `rules.json`, `settings.json` (row tints, theme, language, the look of the map, the Settings switches, the version you chose Later for), `pins.json` (pinned answers, with their text), `sessions.json` (the terminal sessions; closed ones stay until you remove
   them) and, after a crash, `crash.log` in its folder (`%APPDATA%\AgentSignals` on Windows,
   `~/Library/Application Support/AgentSignals` on macOS). On Windows it registers the notification
   AUMID under `HKCU\Software\Classes\AppUserModelId\AgentSignals`.
@@ -389,5 +404,5 @@ Localhost only, no authentication: any local process can make it beep.
 
 ## License
 
-MIT, see [LICENSE](LICENSE). Open Sans (`assets/OpenSans-Regular.ttf`) is under the Apache License 2.0,
+MIT, see [LICENSE](LICENSE). Open Sans (`assets/OpenSans-Regular.ttf`, `assets/OpenSans-Semibold.ttf`) is under the Apache License 2.0,
 see [assets/OpenSans-LICENSE.txt](assets/OpenSans-LICENSE.txt).
