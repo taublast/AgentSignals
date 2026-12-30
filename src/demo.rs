@@ -127,7 +127,9 @@ pub fn pictures(id: &str) -> Vec<Shot> {
         ("cosmos.png", include_bytes!("../assets/map/cosmos.png"), Origin::Seen),
         ("leaf.png", include_bytes!("../assets/map/pad.png"), Origin::Seen),
     ];
-    let mut shots = vec![Shot { at_ms: now_ms() - 40_000, origin: Origin::Page, title: "Release 2.4 status".into(), source: Source::Link("https://claude.ai/".into()) }];
+    let page = folder.join("release.html");
+    let _ = std::fs::write(&page, include_str!("../assets/map/release.html"));
+    let mut shots = vec![Shot { at_ms: now_ms() - 40_000, origin: Origin::Page, title: "Release 2.4 status".into(), source: Source::Page("https://claude.ai/demo".into(), 1, Some(page)) }];
     for n in 0..26 {
         let (name, bytes, origin) = all[(n + seed) % all.len()];
         let path = folder.join(name);

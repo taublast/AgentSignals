@@ -47,6 +47,12 @@ pub fn data_dir() -> PathBuf {
     std::env::var("APPDATA").map_or_else(|_| PathBuf::from("."), PathBuf::from)
 }
 
+/// Browsers that can draw a page into a picture; Edge comes with Windows.
+pub fn browsers() -> Vec<PathBuf> {
+    let programs = ["Microsoft\\Edge\\Application\\msedge.exe", "Google\\Chrome\\Application\\chrome.exe"];
+    programs.iter().flat_map(|p| ["ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"].map(|dir| env_dir(dir).join(p))).collect()
+}
+
 pub fn sound_dirs() -> Vec<PathBuf> {
     vec![PathBuf::from(std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into())).join("Media")]
 }

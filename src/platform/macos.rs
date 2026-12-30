@@ -141,6 +141,11 @@ pub fn home_dir() -> PathBuf {
     PathBuf::from(std::env::var("HOME").unwrap_or_default())
 }
 
+/// Browsers that can draw a page into a picture.
+pub fn browsers() -> Vec<PathBuf> {
+    ["Google Chrome", "Microsoft Edge", "Brave Browser", "Chromium"].map(|name| PathBuf::from(format!("/Applications/{name}.app/Contents/MacOS/{name}"))).to_vec()
+}
+
 pub fn data_dir() -> PathBuf {
     let home = home_dir();
     if home.as_os_str().is_empty() { PathBuf::from(".") } else { home.join("Library").join("Application Support") }

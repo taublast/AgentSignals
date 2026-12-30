@@ -1,5 +1,5 @@
-//! The pictures of a session: those the agent read, those the user pasted, those it sent or made,
-//! and the pages it published. They come from the session's conversation file, newest first; the
+//! The attachments of a session: the pictures the agent read, those the user pasted, those it sent or
+//! made, and the pages (artifacts) it published. They come from the session's conversation file, newest first; the
 //! pictures inside it stay there and are decoded when they are shown.
 
 use drawnui::skia::{Data, FilterMode, Image, MipmapMode, SamplingOptions, surfaces};
@@ -30,7 +30,7 @@ pub enum Origin {
     Sent,
     /// The agent made it (Codex).
     Made,
-    /// A page the agent published: no picture, a link.
+    /// A page the agent published (an artifact).
     Page,
 }
 
@@ -39,7 +39,8 @@ pub enum Source {
     File(PathBuf),
     /// Base64 in the conversation file.
     Inside(PathBuf, u64, usize),
-    Link(String),
+    /// A published page: its address, when it was published, and the file it was made from.
+    Page(String, u64, Option<PathBuf>),
 }
 
 #[derive(Clone, Debug)]
@@ -97,6 +98,7 @@ pub fn scan(path: &Path, from: u64, to: u64, most: usize) -> Vec<Shot> {
     let (mut end, mut size) = (to, BLOCK);
     let floor = from.max(to.saturating_sub(DEPTH));
     let mut block = Vec::new();
+    let mut done = to;
     while end > floor && shots.len() < most {
         let start = end.saturating_sub(size).max(floor);
         block.resize((end - start) as usize, 0);
@@ -117,8 +119,26 @@ pub fn scan(path: &Path, from: u64, to: u64, most: usize) -> Vec<Shot> {
             let begin = block[skip..stop - 1].iter().rposition(|&b| b == b'\n').map_or(skip, |i| skip + i + 1);
             line(path, start + begin as u64, &block[begin..stop], &mut shots, &mut calls, &mut known, &mut pages);
             stop = begin;
+            done = start + begin as u64;
         }
         (end, size) = (start + skip as u64, BLOCK);
+    }
+    // Calls of the last ones found can stand a little before the part that was read.
+    if !calls.is_empty() {
+        let start = done.saturating_sub(4_000_000);
+        block.resize((done - start) as usize, 0);
+        if file.seek(SeekFrom::Start(start)).and_then(|_| file.read_exact(&mut block)).is_ok() {
+            for text in block.split(|&b| b == b'\n').rev() {
+                if calls.is_empty() {
+                    break;
+                }
+                if has(text, b"\"type\":\"tool_use\"") && calls.keys().any(|id| has(text, id.as_bytes())) {
+                    let count = shots.len();
+                    line(path, start, text, &mut shots, &mut calls, &mut known, &mut pages);
+                    shots.truncate(count);
+                }
+            }
+        }
     }
     // One without a time of its own came with the one beside it.
     for i in 1..shots.len() {
@@ -301,20 +321,38 @@ fn line(path: &Path, at: u64, text: &[u8], shots: &mut Vec<Shot>, calls: &mut Ha
             }
             Some(tool) => {
                 for i in part["id"].as_str().and_then(|id| calls.remove(id)).into_iter().flatten() {
-                    shots[i].title = input["file_path"].as_str().map_or_else(|| tool.rsplit("__").next().unwrap_or(tool).replace('_', " "), file_name);
+                    if let Source::Page(_, at, html) = &mut shots[i].source {
+                        *html = page_file(input, *at);
+                    } else {
+                        shots[i].title = input["file_path"].as_str().map_or_else(|| tool.rsplit("__").next().unwrap_or(tool).replace('_', " "), file_name);
+                    }
                 }
             }
             None if part["type"] == "tool_result" => {
                 let texts = part["content"].as_array().into_iter().flatten().filter_map(|c| c["text"].as_str()).chain(part["content"].as_str());
                 for (title, url) in texts.filter_map(page) {
                     if pages.insert(url.clone()) {
-                        shots.push(Shot { at_ms: when(), origin: Origin::Page, title, source: Source::Link(url) });
+                        // The file it was made from stands in the call.
+                        if let Some(call) = part["tool_use_id"].as_str() {
+                            calls.entry(call.to_string()).or_default().push(shots.len());
+                        }
+                        shots.push(Shot { at_ms: when(), origin: Origin::Page, title, source: Source::Page(url, when(), None) });
                     }
                 }
             }
             None => {}
         }
     }
+}
+
+/// The file a page was published from; a page written into the call itself gets one.
+fn page_file(input: &Value, at: u64) -> Option<PathBuf> {
+    if let Some(text) = input["content"].as_str() {
+        let path = folder()?.join(format!("artifact-{at}.html"));
+        return (path.is_file() || std::fs::write(&path, text).is_ok()).then_some(path);
+    }
+    let named = input["files"].as_array().into_iter().flatten().find(|f| f["as"] == "index.html").and_then(|f| f["path"].as_str());
+    named.or(input["file_path"].as_str()).map(PathBuf::from)
 }
 
 /// The title and the address of a published page in a tool's answer: JSON, or Claude Code's own
@@ -395,8 +433,15 @@ pub fn bytes(source: &Source) -> Option<Vec<u8>> {
             file.read_exact(&mut text).ok()?;
             plain(&text)
         }
-        Source::Link(_) => None,
+        Source::Page(url, at, html) => std::fs::read(page_picture(url, *at, html.as_deref())?).ok(),
     }
+}
+
+/// The app's part of the temporary folder.
+fn folder() -> Option<PathBuf> {
+    let folder = std::env::temp_dir().join("AgentSignals");
+    std::fs::create_dir_all(&folder).ok()?;
+    Some(folder)
 }
 
 /// The picture as a file of its own, for other programs: one inside a conversation is written to
@@ -412,17 +457,109 @@ pub fn file(source: &Source) -> Option<PathBuf> {
                 b'G' => "gif",
                 _ => "webp",
             };
-            let path = std::env::temp_dir().join("AgentSignals").join(format!("picture-{at}.{end}"));
-            std::fs::create_dir_all(path.parent()?).ok()?;
+            let path = folder()?.join(format!("picture-{at}.{end}"));
             std::fs::write(&path, bytes).ok()?;
             Some(path)
         }
-        Source::Link(_) => None,
+        Source::Page(..) => None,
     }
 }
 
+/// A page is drawn this wide, and at most this high.
+const PAGE: (i32, i32) = (1280, 6000);
+
+/// The picture of a published page, made once from its file by the browser of this computer, in the
+/// background and without the user's own browser profile.
+fn page_picture(url: &str, at: u64, html: Option<&Path>) -> Option<PathBuf> {
+    let folder = folder()?;
+    let id: String = url.rsplit('/').next()?.chars().filter(char::is_ascii_alphanumeric).collect();
+    let picture = folder.join(format!("artifact-{id}-{at}.png"));
+    if picture.is_file() {
+        return Some(picture);
+    }
+    let html = html?;
+    let text = String::from_utf8_lossy(&std::fs::read(html).ok()?).into_owned();
+    let browser = crate::platform::browsers().into_iter().find(|b| b.is_file())?;
+    let copy = folder.join(format!("artifact-{id}-{at}-copy.html"));
+    std::fs::write(&copy, standalone(&text, html.parent()?)).ok()?;
+    let run = |args: &[String], out: std::process::Stdio| -> Option<()> {
+        let mut child = std::process::Command::new(&browser)
+            .args(["--headless=new", "--hide-scrollbars", "--no-first-run", "--disable-extensions", "--disable-sync", "--virtual-time-budget=5000"])
+            .arg(format!("--user-data-dir={}", folder.join(format!("browser-{}", std::process::id())).display()))
+            .args(args)
+            .arg(address(&copy))
+            .stdin(std::process::Stdio::null())
+            .stdout(out)
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .ok()?;
+        for _ in 0..300 {
+            if let Some(end) = child.try_wait().ok()? {
+                return end.success().then_some(());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        None
+    };
+    // How high the page is, then all of it at once.
+    let dom = folder.join(format!("artifact-{id}-{at}-dom.html"));
+    let high = File::create(&dom).ok().and_then(|out| run(&[format!("--window-size={},900", PAGE.0), "--dump-dom".into()], out.into()));
+    let high = high.and_then(|_| {
+        let dom = std::fs::read_to_string(&dom).ok()?;
+        dom.split_once("data-page-high=\"")?.1.split('"').next()?.parse::<i32>().ok()
+    });
+    let part = folder.join(format!("artifact-{id}-{at}-part.png"));
+    let made = run(&[format!("--window-size={},{}", PAGE.0, high.unwrap_or(1600).clamp(400, PAGE.1)), format!("--screenshot={}", part.display())], std::process::Stdio::null());
+    let _ = (std::fs::remove_file(copy), std::fs::remove_file(dom));
+    made?;
+    std::fs::rename(part, &picture).ok()?;
+    Some(picture)
+}
+
+/// The page with what its publisher adds around it, its files found in `folder`, and a note of its height.
+fn standalone(text: &str, folder: &Path) -> String {
+    let base = format!("<meta charset=\"utf-8\"><base href=\"{}/\">", address(folder));
+    let note = "<script>addEventListener('load',()=>document.documentElement.setAttribute('data-page-high',document.documentElement.scrollHeight))</script>";
+    let small = text.to_ascii_lowercase();
+    let head = small.find("<head").and_then(|i| small[i..].find('>').map(|j| i + j + 1));
+    match head {
+        Some(at) => format!("{}{base}{}{note}", &text[..at], &text[at..]),
+        None if small.trim_start().starts_with("<!doctype") => {
+            let at = small.find('>').map_or(0, |i| i + 1);
+            format!("{}{base}{}{note}", &text[..at], &text[at..])
+        }
+        None => format!("<!doctype html>{base}{text}{note}"),
+    }
+}
+
+/// A file as an address for the browser.
+fn address(path: &Path) -> String {
+    let path = path.to_string_lossy().replace('\\', "/");
+    let mut out = String::from(if path.starts_with('/') { "file://" } else { "file:///" });
+    for b in path.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b':' | b'.' | b'-' | b'_' | b'~' => out.push(b as char),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
 fn load(source: &Source, side: i32) -> Option<Image> {
-    let image = Image::from_encoded(Data::new_copy(&bytes(source)?))?;
+    let mut image = Image::from_encoded(Data::new_copy(&bytes(source)?))?;
+    let mut side = side;
+    if matches!(source, Source::Page(..)) {
+        if side == LARGE {
+            // Shown as wide as there is room, however high it is.
+            side = PAGE.1;
+        } else {
+            // Small: where the page begins.
+            let top = drawnui::skia::IRect::from_wh(image.width(), image.height().min(image.width() * 3 / 4));
+            image = image.make_raster_image(None, None)?.make_subset(None, top, Default::default())?;
+        }
+    }
     let (w, h) = (image.width(), image.height());
     let part = (side as f32 / w.max(h) as f32).min(1.0);
     let size = (((w as f32 * part) as i32).max(1), ((h as f32 * part) as i32).max(1));
@@ -446,20 +583,23 @@ struct Shelf {
 
 static SHELF: LazyLock<Arc<(Mutex<Shelf>, Condvar)>> = LazyLock::new(|| {
     let shelf: Arc<(Mutex<Shelf>, Condvar)> = Default::default();
-    for _ in 0..2 {
+    // Pages take seconds: they have a thread of their own.
+    for pages in [false, false, true] {
         let shelf = shelf.clone();
         std::thread::spawn(move || {
             loop {
                 let mut on = shelf.0.lock().unwrap();
                 let (key, waker, id) = loop {
-                    match on.wanted.pop() {
-                        Some(next) => break next,
+                    match on.wanted.iter().rposition(|((source, _), ..)| matches!(source, Source::Page(..)) == pages) {
+                        Some(next) => break on.wanted.remove(next),
                         None => on = shelf.1.wait(on).unwrap(),
                     }
                 };
+                // A large page gets its height from its picture.
+                let dirty = if pages && key.1 { drawnui::Dirty::MEASURE } else { drawnui::Dirty::DRAW };
                 if on.ready.contains_key(&key) {
                     drop(on);
-                    waker.invalidate(id, drawnui::Dirty::DRAW);
+                    waker.invalidate(id, dirty);
                     continue;
                 }
                 drop(on);
@@ -478,7 +618,7 @@ static SHELF: LazyLock<Arc<(Mutex<Shelf>, Condvar)>> = LazyLock::new(|| {
                 }
                 on.ready.insert(key, (image, turn));
                 drop(on);
-                waker.invalidate(id, drawnui::Dirty::DRAW);
+                waker.invalidate(id, dirty);
             }
         });
     }
@@ -498,8 +638,13 @@ pub fn picture(source: &Source, large: bool, waker: &drawnui::Waker, id: drawnui
     }
     shelf.wanted.retain(|(_, _, on)| *on != id);
     shelf.wanted.push((key, waker.clone(), id));
-    SHELF.1.notify_one();
+    SHELF.1.notify_all();
     None
+}
+
+/// It was tried, and there is nothing to show.
+pub fn failed(source: &Source) -> bool {
+    SHELF.0.lock().unwrap().ready.get(&(source.clone(), true)).is_some_and(|(image, _)| image.is_none())
 }
 
 /// Lets the decoded pictures go.
@@ -526,6 +671,7 @@ mod tests {
             format!(r#"{{"type":"assistant",{time},"message":{{"content":[{{"type":"tool_use","id":"t1","name":"Read","input":{{"file_path":"C:\\art\\chair.png"}}}}]}}}}"#),
             format!(r#"{{"type":"user","message":{{"role":"user","content":[{{"tool_use_id":"t1","type":"tool_result","content":[{{"type":"image","source":{{"type":"base64","data":"{0}"}}}}]}}]}},"pad":"{1}",{time},"toolUseResult":{{"type":"image","file":{{"base64":"{0}"}}}}}}"#, coded(2), "x".repeat(900)),
             format!(r#"{{"type":"assistant",{time},"message":{{"content":[{{"type":"tool_use","id":"t2","name":"SendUserFile","input":{{"files":["a.png","b.txt"],"caption":""}}}}]}}}}"#),
+            format!(r#"{{"type":"assistant",{time},"message":{{"content":[{{"type":"tool_use","id":"t3","name":"publish","input":{{"files":[{{"as":"a.css","path":"C:\\\\a.css"}},{{"as":"index.html","path":"C:\\\\page.html"}}]}}}}]}}}}"#),
             format!(r#"{{"type":"user",{time},"message":{{"content":[{{"type":"tool_result","tool_use_id":"t3","content":[{{"type":"text","text":"{{\"slug\":\"x\",\"title\":\"Status\",\"url\":\"https://claude.ai/artifact/abc\"}}"}}]}}]}}}}"#),
             format!(r#"{{"type":"user",{time},"message":{{"content":[{{"type":"tool_result","tool_use_id":"t4","content":"Published C:\\\\work\\\\weekly_plan.html at https://claude.ai/artifact/def (Version 1, version id 1)"}}]}}}}"#),
         ];
@@ -536,8 +682,22 @@ mod tests {
         let seen: Vec<(Origin, &str)> = shots.iter().map(|s| (s.origin, s.title.as_str())).collect();
         assert_eq!(seen, [(Origin::Page, "weekly plan"), (Origin::Page, "Status"), (Origin::Sent, "a.png"), (Origin::Seen, "chair.png"), (Origin::You, "")]);
         assert!(shots.iter().all(|s| s.at_ms > 0));
+        assert!(matches!(&shots[1].source, Source::Page(_, _, Some(html)) if html == Path::new("C:\\page.html")));
+        // Only the page's answer is new: its call stands before.
+        let late = scan(&path, text.find("\"t3\",\"content").map(|i| text[..i].rfind('\n').unwrap() + 1).unwrap() as u64, text.len() as u64, MOST);
+        assert_eq!(late.len(), 2);
+        assert_eq!(late[1].source, shots[1].source);
         let image = load(&shots[4].source, 10).unwrap();
         assert_eq!((image.width(), image.height()), (10, 5));
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_page_stands_alone() {
+        let folder = Path::new(if cfg!(windows) { "C:\\my work" } else { "/my work" });
+        let base = format!("<meta charset=\"utf-8\"><base href=\"{}/my%20work/\">", if cfg!(windows) { "file:///C:" } else { "file://" });
+        assert!(standalone("<h1>Hi</h1>", folder).starts_with(&format!("<!doctype html>{base}<h1>Hi</h1><script>")));
+        assert!(standalone("<!DOCTYPE html><html><head><title>É</title>", folder).starts_with(&format!("<!DOCTYPE html><html><head>{base}<title>É")));
+        assert!(standalone("<!DOCTYPE html>\n<p>", folder).starts_with(&format!("<!DOCTYPE html>{base}\n<p>")));
     }
 }

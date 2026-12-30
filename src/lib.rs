@@ -930,12 +930,12 @@ fn help_page() -> Build<SkiaScroll> {
             text(tr("Every question you asked in a session with Claude's answer, newest first. Search them, open one to read or copy it, pin the ones that matter so they stay on top. Right-click an answer to open, pin or copy it.")),
             )),
             SkiaStack::new().spacing(6).children((
-            heading(tr("Pictures")),
-            text(tr("Every picture of a session, newest first: what the agent looked at, what you pasted, what it sent or made, and the pages it published. The picture icon in a row opens them; click one to see it large, the arrow keys go to the next.")),
+            heading(tr("Attachments")),
+            text(tr("Pictures and artifacts of a session, newest first: what the agent looked at, what you pasted, what it sent or made, and the artifacts it published. The paperclip in a row opens them; click one to see it large, the arrow keys go to the next.")),
             )),
             SkiaStack::new().spacing(6).children((
             heading(tr("Agent map")),
-            text(tr("Shows live who sends messages to whom. Click an agent to put it in the middle with everybody it talks to; click beside the agents to see everybody again. Right-click one for its menu, with its pictures. A click on a row of the list does the same and brings its terminal to the front. The frame has the color of what the session does.")),
+            text(tr("Shows live who sends messages to whom. Click an agent to put it in the middle with everybody it talks to; click beside the agents to see everybody again. Right-click one for its menu, with its attachments. A click on a row of the list does the same and brings its terminal to the front. The frame has the color of what the session does.")),
             )),
             SkiaStack::new().spacing(6).children((
             heading(tr("Keys")),
@@ -1774,7 +1774,7 @@ fn menu_panel() -> Build<SkiaShape> {
                     // One slot again.
                     SkiaStack::new().children((
                         menu_item("💬", tr("Answers"), open_answers).observe(|me, app: &App| me.set_is_visible(!menu_is_codex(app))),
-                        menu_item("🖼", tr("Pictures"), open_pictures),
+                        menu_item("📎", tr("Attachments"), open_pictures),
                     )),
                     signal_item(Signal::Say),
                     signal_item(Signal::Sound),
@@ -1815,7 +1815,7 @@ fn menu_panel() -> Build<SkiaShape> {
                         }
                     }),
                     menu_item("💬", tr("Answers"), open_answers).observe(|me, app: &App| me.set_is_visible(!menu_is_codex(app))),
-                    menu_item("🖼", tr("Pictures"), open_pictures),
+                    menu_item("📎", tr("Attachments"), open_pictures),
                     menu_item("🔄", tr("Reopen"), |app, _cx| {
                         if let Some(id) = app.menu.take().and_then(|m| m.closed) {
                             let _ = app.tx.send(Cmd::ReopenOne(id));
