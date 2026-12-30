@@ -91,6 +91,28 @@ static LOADING: AtomicBool = AtomicBool::new(false);
 struct Read {
     to: HashMap<PathBuf, u64>,
     known: HashSet<(Arc<str>, u64)>,
+    away: Away,
+}
+
+/// Sessions on other computers: their conversations are not here, so what is sent to them is read
+/// where it was sent. They are known by the id Claude Code gives them (`session_...`).
+#[derive(Default)]
+struct Away {
+    /// Messages handed to Claude Code whose answer, with the session they went to, was not read yet:
+    /// the call's id, its receiver's name, text and time.
+    calls: HashMap<String, (String, String, u64)>,
+    /// When a session was last called by its name; 0 while only its own messages named it.
+    named: HashMap<String, u64>,
+}
+
+impl Away {
+    /// The name others call a session by is kept before the one its messages carry.
+    fn name(&mut self, id: &str, name: &str, at: u64) {
+        if self.named.get(id).is_none_or(|old| at > *old) {
+            self.named.insert(id.to_string(), at);
+            NAMES.lock().unwrap().get_or_insert_default().insert(id.to_string(), (name.to_string(), false));
+        }
+    }
 }
 
 static READ: Mutex<Option<Read>> = Mutex::new(None);
@@ -153,9 +175,9 @@ fn news(read: &mut Read) -> bool {
             Some(_) => 0,
             None => week(&path, len, since).unwrap_or(0),
         };
-        let Some((end, mut talks)) = messages(&path, start) else { continue };
+        let Some((end, mut talks)) = messages(&path, start, &mut read.away) else { continue };
         read.to.insert(path, end);
-        talks.retain(|t| read.known.insert((t.from.clone(), t.at_ms)));
+        talks.retain(|t| read.known.insert(if away(&t.to) { (t.id.clone(), 0) } else { (t.from.clone(), t.at_ms) }));
         any |= !talks.is_empty();
         add(talks);
     }
@@ -189,7 +211,7 @@ fn week(path: &Path, len: u64, since: u64) -> Option<u64> {
 }
 
 /// The messages in a conversation from `start` on, and where its last whole line ends.
-fn messages(path: &Path, start: u64) -> Option<(u64, Vec<Talk>)> {
+fn messages(path: &Path, start: u64, others: &mut Away) -> Option<(u64, Vec<Talk>)> {
     let to: Arc<str> = path.file_stem()?.to_str()?.into();
     let mut file = std::io::BufReader::with_capacity(1 << 20, std::fs::File::open(path).ok()?);
     file.seek(SeekFrom::Start(start)).ok()?;
@@ -198,24 +220,66 @@ fn messages(path: &Path, start: u64) -> Option<(u64, Vec<Talk>)> {
         line.clear();
         let read = file.read_until(b'\n', &mut line).ok()?;
         if read == 0 || line.last() != Some(&b'\n') {
+            // A call is answered within moments.
+            let recent = crate::state::now_ms().saturating_sub(60_000);
+            others.calls.retain(|_, call| call.2 > recent);
             return Some((end, talks));
         }
         end += read as u64;
         // Every message is queued once, whether the session works or rests.
         if find(&line[..line.len().min(80)], b"\"queue-operation\"").is_some() {
-            talks.extend(message(&line, &to));
+            talks.extend(message(&line, &to, others));
+        } else if find(&line[..line.len().min(1500)], b"\"name\":\"SendMessage\"").is_some() {
+            call(&line, others);
+        } else if find(&line[line.len().saturating_sub(6000)..], b"\"sentToSession\":\"").is_some() {
+            talks.extend(answer(&line, &to, others));
         }
     }
 }
 
+/// One line of a conversation, when its session sends a message.
+fn call(line: &[u8], others: &mut Away) -> Option<()> {
+    let v: serde_json::Value = serde_json::from_slice(line).ok()?;
+    let at = iso_ms(v["timestamp"].as_str()?.as_bytes())?;
+    for part in v["message"]["content"].as_array()?.iter().filter(|p| p["name"] == "SendMessage") {
+        if let (Some(id), Some(to), Some(text)) = (part["id"].as_str(), part["input"]["to"].as_str(), part["input"]["message"].as_str()) {
+            others.calls.insert(id.to_string(), (to.to_string(), text.to_string(), at));
+        }
+    }
+    Some(())
+}
+
+/// The answer to `call`, when the message went to a session on another computer.
+fn answer(line: &[u8], from: &Arc<str>, others: &mut Away) -> Option<Talk> {
+    let v: serde_json::Value = serde_json::from_slice(line).ok()?;
+    let to = v["toolUseResult"]["sentToSession"].as_str().filter(|to| away(to))?;
+    let id = v["message"]["content"].as_array()?.iter().find_map(|p| p["tool_use_id"].as_str())?;
+    let (name, text, at) = others.calls.remove(id)?;
+    // An address (`bridge:...`) is no name; "name [ref]" is one with a mark behind it.
+    if name.contains(':') {
+        others.name(to, &short(to.trim_start_matches("session_")), 0);
+    } else {
+        others.name(to, name.split(" [").next().unwrap_or(&name), at);
+    }
+    Some(Talk { id: id.into(), from: from.clone(), to: to.into(), text: text.into(), at_ms: at, read: true, direct: true })
+}
+
 /// One line of a conversation, when it queues another session's message.
-fn message(line: &[u8], to: &Arc<str>) -> Option<Talk> {
+fn message(line: &[u8], to: &Arc<str>, others: &mut Away) -> Option<Talk> {
     let v: serde_json::Value = serde_json::from_slice(line).ok()?;
     if v["operation"] != "enqueue" {
         return None;
     }
     let (tag, text) = v["content"].as_str()?.strip_prefix("<cross-session-message ")?.split_once('>')?;
-    let from = tag.split_once("from-name=\"")?.1.split_once('"')?.0;
+    let mut from = tag.split_once("from-name=\"")?.1.split_once('"')?.0;
+    if let Some(id) = tag.split_once("from=\"bridge:").and_then(|(_, t)| t.split_once('"')).map(|t| t.0).filter(|id| away(id)) {
+        // Named by an address only so far: its own name is better.
+        if others.named.get(id).is_none_or(|at| *at == 0) {
+            others.named.remove(id);
+            others.name(id, from, 0);
+        }
+        from = id;
+    }
     let text = text.split_once("</cross-session-message>").map_or(text, |t| t.0);
     let text = text.split_once("<artifact-content-authored-by-others/>").map_or(text, |t| t.0).trim();
     let at = v["timestamp"].as_str()?;
@@ -274,9 +338,14 @@ pub fn read_names() {
     LOG.lock().unwrap().version += 1;
 }
 
-/// A session's id (a UUID), not a name.
+/// A session on another computer, by its id.
+fn away(who: &str) -> bool {
+    who.starts_with("session_")
+}
+
+/// A session's id (a UUID, or that of one on another computer), not a name.
 pub fn is_id(who: &str) -> bool {
-    who.len() == 36 && who.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+    away(who) || who.len() == 36 && who.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
 }
 
 /// The start of an id, for a session with no name left.
@@ -297,10 +366,34 @@ mod tests {
         let text = [line("enqueue", peer), line("remove", peer), line("enqueue", "a prompt"), line("enqueue", peer).trim_end().to_string()].concat();
         let path = std::env::temp_dir().join(format!("agentsignals-traffic-{}.jsonl", std::process::id()));
         std::fs::write(&path, &text).unwrap();
-        let (end, talks) = messages(&path, 0).unwrap();
+        let (end, talks) = messages(&path, 0, &mut Away::default()).unwrap();
         let _ = std::fs::remove_file(&path);
         assert_eq!(talks.len(), 1, "queued once; the last line is not whole yet");
         assert_eq!((&*talks[0].from, &*talks[0].text, talks[0].direct), ("web", "The page is up.", true));
         assert_eq!(end as usize, text.rfind("\n").unwrap() + 1);
+    }
+
+    #[test]
+    fn reads_messages_to_other_computers() {
+        let time = "2026-12-30T07:07:48.084Z";
+        let call = |id: &str, to: &str| serde_json::json!({"type": "assistant", "timestamp": time, "message": {"content": [{"type": "tool_use", "id": id, "name": "SendMessage", "input": {"to": to, "message": format!("to {to}")}}]}});
+        let result = |id: &str, sent: serde_json::Value| serde_json::json!({"type": "user", "timestamp": time, "message": {"content": [{"type": "tool_result", "tool_use_id": id, "content": "ok"}]}, "toolUseResult": sent});
+        let back = serde_json::json!({"type": "queue-operation", "operation": "enqueue", "timestamp": time, "content": "<cross-session-message from=\"bridge:session_test1\" from-name=\"Chat on mac\">\nDone.\n</cross-session-message>"});
+        let lines = [
+            call("t1", "mac [3fa9c1]"), result("t1", serde_json::json!({"success": true, "sentToSession": "session_test1"})),
+            // On this computer: read where it arrives.
+            call("t2", "web"), result("t2", serde_json::json!({"success": true})),
+            call("t3", "bridge:session_test1"), result("t3", serde_json::json!({"success": true, "sentToSession": "session_test1"})),
+            back,
+        ];
+        let path = std::env::temp_dir().join(format!("agentsignals-away-{}.jsonl", std::process::id()));
+        std::fs::write(&path, lines.map(|l| format!("{l}\n")).concat()).unwrap();
+        let mut others = Away::default();
+        let (_, talks) = messages(&path, 0, &mut others).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let seen: Vec<(&str, &str)> = talks.iter().map(|t| (if away(&t.from) { "in" } else { &*t.to }, &*t.text)).collect();
+        assert_eq!(seen, [("session_test1", "to mac [3fa9c1]"), ("session_test1", "to bridge:session_test1"), ("in", "Done.")]);
+        assert_eq!(forgotten("session_test1").unwrap().0, "mac", "the name it is called by");
+        assert!(others.calls.is_empty());
     }
 }

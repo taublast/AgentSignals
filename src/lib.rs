@@ -1590,7 +1590,7 @@ fn offered(app: &App) -> Option<&update::Update> {
 
 /// Opens a session's menu where the right click was, in a popup window of its own: it may reach
 /// past the app window's edges. The engine closes it on a press outside, Escape, or when another
-/// app takes the keyboard; the mouse leaving both windows closes it too.
+/// app takes the keyboard; on Windows the mouse leaving both windows closes it too.
 fn open_menu(app: &mut App, cx: &mut Cx, menu: Menu) {
     let at = menu.at;
     app.menu = Some(menu);
@@ -1609,7 +1609,9 @@ fn show_popup<T: Control + 'static>(app: &mut App, cx: &mut Cx, content: Build<T
     }
     // Drawn on the CPU: a transparent window on every GPU, so the round corners show the desktop.
     // Small popups that change only on hover: the CPU upload is cheap.
-    let options = PopupWindowOptions { close_on_pointer_leave: true, cpu: true, ..Default::default() };
+    // macOS menus stay open wherever the mouse goes; and one that opens under a resting mouse there
+    // does not hear that the mouse is over it.
+    let options = PopupWindowOptions { close_on_pointer_leave: !cfg!(target_os = "macos"), cpu: true, ..Default::default() };
     app.popup = Some(cx.open_popup_window(content, at, options));
 }
 
@@ -1903,6 +1905,15 @@ fn menu_name(me: &mut Mut<'_, SkiaLayout>, app: &App) {
 /// A menu toggle: this signal when the session finishes, on or off.
 fn signal_item(signal: Signal) -> Build<SkiaShape> {
     let (_, _, name) = signal.labels();
+    // "🔊 Announce when finished": the icon in its column, the words beside it.
+    let part = move |icon: bool| label("", 14).vertical_options(LayoutOptions::Center).observe(move |me, app: &App| {
+        if let Some(m) = &app.menu {
+            let (turn_on, turn_off, _) = signal.labels();
+            let text = if state::finished_signal(&app.rules, &m.name, signal) { turn_off } else { turn_on };
+            let (first, words) = text.split_once(' ').unwrap_or(("", text));
+            me.set_text(if icon { first } else { words });
+        }
+    });
     SkiaShape::new()
         .corner_radius(6)
         .fill_x()
@@ -1924,12 +1935,7 @@ fn signal_item(signal: Signal) -> Build<SkiaShape> {
             }
             menu_done(app, cx);
         })
-        .children((label("", 14).observe(move |me, app: &App| {
-            if let Some(m) = &app.menu {
-                let (turn_on, turn_off, _) = signal.labels();
-                me.set_text(if state::finished_signal(&app.rules, &m.name, signal) { turn_off } else { turn_on });
-            }
-        }),))
+        .children((SkiaRow::new().fill_x().spacing(6).children((part(true).width_request(20), part(false).fill_x())),))
 }
 
 fn show_modes(app: &mut App, _cx: &mut Cx) {
@@ -1987,9 +1993,9 @@ fn menu_item(icon: &str, text: &str, action: fn(&mut App, &mut Cx)) -> Build<Ski
             menu_done(app, cx);
         })
         // One column for the icons: they are not equally wide.
-        .children((SkiaRow::new().spacing(6).children((
+        .children((SkiaRow::new().fill_x().spacing(6).children((
             label(icon, 14).width_request(20).vertical_options(LayoutOptions::Center),
-            label(text, 14).vertical_options(LayoutOptions::Center),
+            label(text, 14).fill_x().vertical_options(LayoutOptions::Center),
         )),))
 }
 
