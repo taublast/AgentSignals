@@ -15,8 +15,10 @@ pub struct Chat {
     pub field: Handle<SkiaEditor>,
     sent: Option<Sent>,
     /// The agent's last answer and when it came.
-    answer: Option<(String, u64)>,
+    pub answer: Option<(String, u64)>,
     whole: bool,
+    /// The box the whole answer scrolls in.
+    pub room: Handle<SkiaScroll>,
 }
 
 /// What became of the last message: its id once it is in the mailbox, and that in words.
@@ -47,7 +49,7 @@ pub fn follow(app: &mut App, cx: &mut Cx) {
         if let Some(mut field) = cx.get_mut(app.chat.field) {
             put(&mut field, draft);
         }
-        app.chat = Chat { to, wanted: app.chat.wanted.take(), drafts: std::mem::take(&mut app.chat.drafts), field: app.chat.field, ..Default::default() };
+        app.chat = Chat { to, wanted: app.chat.wanted.take(), drafts: std::mem::take(&mut app.chat.drafts), field: app.chat.field, room: app.chat.room, ..Default::default() };
     }
     let (answer, handed) = {
         let mut news = NEWS.lock().unwrap();
@@ -230,9 +232,12 @@ pub fn composer(app: &mut App) -> Build<SkiaLayout> {
         .corner_radius(8)
         .padding((8, 5, 8, 6))
         .accessibility_role(Aria::BUTTON)
-        .accessibility_hint(tr("Shows more of it"))
+        .accessibility_hint(tr("Shows the whole message"))
         .on_hovered(|me, _app: &mut App, _cx, on| me.set_background_color(if on { row_color(None, false, true) } else { Color::TRANSPARENT }))
-        .on_tapped(|_me, app: &mut App, _cx| app.chat.whole = !app.chat.whole)
+        .on_tapped(|_me, app: &mut App, cx| {
+            app.chat.whole = !app.chat.whole;
+            cx.set_viewport_offset_y(app.chat.room, 0.0);
+        })
         .observe(|me, app: &App| {
             me.set_is_visible(app.chat.answer.is_some());
             if let Some((text, _)) = &app.chat.answer {
@@ -246,12 +251,31 @@ pub fn composer(app: &mut App) -> Build<SkiaLayout> {
                     me.set_text(format!("{} · {}", tr("Last answer"), trf("{time} ago", &[("time", &state::age(app.now.saturating_sub(*at)))])));
                 }
             }),
-            label("", 13).fill_x().text_color(hex(pal().answer)).observe(|me, app: &App| {
+            label("", 13).fill_x().max_lines(2).text_color(hex(pal().answer)).observe(|me, app: &App| {
+                me.set_is_visible(!app.chat.whole);
                 if let Some((text, _)) = &app.chat.answer {
-                    me.set_max_lines(if app.chat.whole { 14 } else { 2 });
-                    me.set_text(if app.chat.whole { text.clone() } else { text.split_whitespace().take(80).collect::<Vec<_>>().join(" ") });
+                    me.set_text(text.split_whitespace().take(80).collect::<Vec<_>>().join(" "));
                 }
             }),
+            SkiaScroll::new()
+                .fill_x()
+                .is_visible(false)
+                .scroll_bar(SkiaScrollBar::new().is_draggable(true).thickness(6))
+                .scroll_bar_thumb_color(hex(pal().scroll_thumb))
+                .scroll_bar_track_color(Color::new(pal().scroll_track))
+                .assign(&mut app.chat.room)
+                .observe(|me, app: &App| {
+                    me.set_is_visible(app.chat.whole);
+                    // The map and the messages keep their share of the window.
+                    me.set_maximum_height_request((app.size.height * 0.28).clamp(110.0, 340.0));
+                })
+                .content(label("", 13).fill_x().padding((0, 0, 14, 0)).text_color(hex(pal().answer)).observe(|me, app: &App| {
+                    if let Some((text, _)) = &app.chat.answer
+                        && app.chat.whole
+                    {
+                        me.set_text(text.clone());
+                    }
+                })),
         )),));
     SkiaStack::new().fill_x().spacing(3).padding((12, 8, 14, 0)).observe(|me, app: &App| me.set_is_visible(app.chat.to.is_some())).children((
         SkiaLayer::new().fill_x().children((field, button)),

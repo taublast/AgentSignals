@@ -1253,6 +1253,22 @@ mod tests {
         click(&mut host, MouseButton::Left, now_at);
         rest(&mut host);
         assert_eq!(host.ui.state.map.expanded, None);
+        // The last answer under the field opens the same way.
+        host.ui.state.chat.answer = Some((long.clone(), state::now_ms()));
+        host.ui.state_changed();
+        rest(&mut host);
+        for scrolled in [true, false] {
+            let (_, at) = place(&host, "Last answer: Line 0");
+            click(&mut host, MouseButton::Left, at);
+            rest(&mut host);
+            if scrolled {
+                let (_, at) = place(&host, "Last answer: Line 0");
+                assert!(host.wheel(at.x, at.y, -3.0));
+                rest(&mut host);
+                assert!(host.ui.tree.cx().get_mut(host.ui.state.chat.room).unwrap().viewport_offset_y() < -100.0);
+                if let Some(f) = &folder { host.save_png(&format!("{f}/answer.png")); }
+            }
+        }
         // "release" in the middle: the agents it talks to, and no other.
         assert_eq!(host.ui.state.map.cards.iter().map(|c| c.0.as_str()).collect::<Vec<_>>()[0], "release");
         assert!(has(&host, "tests: ") && !has(&host, "Grok: "));
