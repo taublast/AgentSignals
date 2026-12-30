@@ -1,0 +1,1429 @@
+//! The Agent map's picture: agents on a ring (or around one in the middle), arrows between them and
+//! messages running along the arrows, in one of several looks (`Skin`). What it shows is a `Scene`,
+//! made by `map.rs`; the agents' cards are its children, in the scene's order.
+
+use super::*;
+use drawnui::skia::{BlendMode, BlurStyle, Font, Image, MaskFilter, Paint, PaintStyle, Path, PathBuilder, RRect, Shader, TileMode, gradient, images, shaders, surfaces};
+use drawnui::{Container, LayoutCx, PaintCx};
+use std::cell::RefCell;
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
+use std::rc::Rc;
+
+pub const CARD_WIDTH: f32 = 150.0;
+/// A planet or a flower: the space it takes above its name; the one in the middle.
+pub const ORB: f32 = 46.0;
+pub const ORB_MIDDLE: f32 = 74.0;
+/// A message runs along its arrow, its words stay readable, then it is gone.
+const FLIGHT_MS: f64 = 1600.0;
+pub const WORDS_MS: f64 = 5200.0;
+const RING_MS: f64 = 800.0;
+/// Where on its arrow the number of messages stands.
+const NUMBER_AT: f32 = 0.42;
+/// An arrow used this recently is drawn at full strength.
+const FRESH_MS: u64 = 10 * 60_000;
+
+/// How the map looks. All but `Classic` are dark in every theme, and always move a little.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Skin {
+    #[default]
+    Classic,
+    Space,
+    Nature,
+    Circuit,
+}
+
+impl Skin {
+    pub const ALL: [Skin; 4] = [Skin::Classic, Skin::Space, Skin::Nature, Skin::Circuit];
+
+    /// Its name in settings.json.
+    pub fn name(self) -> &'static str {
+        match self {
+            Skin::Classic => "classic",
+            Skin::Space => "space",
+            Skin::Nature => "nature",
+            Skin::Circuit => "circuit",
+        }
+    }
+
+    pub fn of(name: &str) -> Skin {
+        Self::ALL.into_iter().find(|s| s.name() == name).unwrap_or_default()
+    }
+
+    /// Agents are bodies with their name under them, not cards.
+    pub fn floats(self) -> bool {
+        matches!(self, Skin::Space | Skin::Nature)
+    }
+
+    /// The colors of its cards and labels.
+    pub fn ink(self) -> Ink {
+        let ink = |ground, card, text, soft| Ink { ground, card, text, soft, waiting: theme::DARK.waiting, dark: true };
+        match self {
+            Skin::Classic => Ink { ground: pal().bg, card: pal().row, text: pal().text, soft: pal().text_soft, waiting: pal().waiting, dark: theme::is_dark() },
+            Skin::Space => ink(0x05070F, 0x05070F, 0xEAF6FF, 0x9FB6CC),
+            Skin::Circuit => ink(0x07140F, 0x14171A, 0xF3EBD2, 0xA9A58F),
+            Skin::Nature => ink(0x06201F, 0x0A2B29, 0xF8FFF4, 0xC4DCCB),
+        }
+    }
+}
+
+pub struct Ink {
+    pub ground: u32,
+    pub card: u32,
+    pub text: u32,
+    pub soft: u32,
+    pub waiting: u32,
+    dark: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Claude,
+    Codex,
+    Other,
+}
+
+impl Kind {
+    pub fn color(self, skin: Skin) -> u32 {
+        match (self, skin, skin.ink().dark) {
+            (Kind::Claude, Skin::Nature, _) => 0xFF8F78,
+            (Kind::Codex, Skin::Nature, _) => 0x8DF2E2,
+            (Kind::Other, Skin::Nature, _) => 0xDDB2FF,
+            (Kind::Claude, _, true) => 0xE58A68,
+            (Kind::Claude, ..) => 0xC2572F,
+            (Kind::Codex, _, true) => 0x2DD4BF,
+            (Kind::Codex, ..) => 0x0F8F83,
+            (Kind::Other, _, true) => 0xB59CFB,
+            (Kind::Other, ..) => 0x7C3AED,
+        }
+    }
+
+    pub fn icon(self) -> &'static str {
+        match self {
+            Kind::Claude => icons::ASTERISK,
+            Kind::Codex => icons::CODEX,
+            Kind::Other => icons::BOT,
+        }
+    }
+}
+
+/// An agent on the map.
+#[derive(Clone, Debug)]
+pub struct Agent {
+    /// Its name in lower case: sessions of one name, one after another, are one agent.
+    pub key: String,
+    pub name: String,
+    pub kind: Kind,
+    pub sent: usize,
+    pub received: usize,
+    pub unread: usize,
+}
+
+/// The messages from one agent to another.
+#[derive(Clone, Debug)]
+pub struct Arrow {
+    pub from: usize,
+    pub to: usize,
+    pub count: usize,
+    pub last_ms: u64,
+}
+
+/// A message on its way.
+pub struct Flight {
+    pub from: String,
+    pub to: String,
+    pub words: String,
+    /// The frame time it started at; 0: at the next frame.
+    pub start: f64,
+}
+
+/// What the map draws.
+#[derive(Default)]
+pub struct Scene {
+    pub skin: Skin,
+    pub agents: Vec<Agent>,
+    pub arrows: Vec<Arrow>,
+    pub flights: Vec<Flight>,
+    /// The frame time.
+    pub time: f64,
+    pub now: u64,
+    /// The first agent stands in the middle.
+    pub hub: bool,
+    /// Only this agent's arrows are lit, or only this one arrow.
+    pub lit: Option<usize>,
+    pub lit_pair: Option<(usize, usize)>,
+    /// Where each agent stands, and where it stood before the last change, as parts of the room.
+    placed: HashMap<String, Point>,
+    /// What the last layout made: the cards, what arrows go to, and each arrow's way.
+    cards: Vec<Rect>,
+    spots: Vec<Spot>,
+    routes: Vec<Option<Route>>,
+    left: HashMap<String, Point>,
+    /// How far the agents have come from there to their new places, 0 to 1.
+    pub glide: f32,
+}
+
+impl Scene {
+    /// The agents go from where they stand now to their new places; new ones come out of the middle.
+    pub fn regroup(&mut self) {
+        self.left = std::mem::take(&mut self.placed);
+        self.glide = 0.0;
+    }
+}
+
+fn ease(t: f32) -> f32 {
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn grown(r: Rect, by: f32) -> Rect {
+    Rect::new(r.left - by, r.top - by, r.right + by, r.bottom + by)
+}
+
+fn inside(r: &Rect, p: Point) -> bool {
+    p.x > r.left && p.x < r.right && p.y > r.top && p.y < r.bottom
+}
+
+fn toward(a: Point, b: Point, t: f32) -> Point {
+    Point::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)
+}
+
+fn round(r: Rect, radius: f32) -> RRect {
+    RRect::new_rect_xy(r, radius, radius)
+}
+
+// ---------------------------------------------------------------- the ways between agents
+
+/// What an arrow goes to and leaves: an agent's card, or in space its star or planet and the name
+/// under it.
+#[derive(Clone, Copy)]
+struct Spot {
+    body: Rect,
+    name: Rect,
+}
+
+impl Spot {
+    fn holds(&self, p: Point, gap: f32) -> bool {
+        inside(&grown(self.body, gap), p) || inside(&self.name, p)
+    }
+}
+
+impl From<Rect> for Spot {
+    fn from(card: Rect) -> Spot {
+        Spot { body: card, name: card }
+    }
+}
+
+/// The way from one card's edge to another's, as a line of points.
+struct Route {
+    points: Vec<Point>,
+    /// The way's length up to each point.
+    run: Vec<f32>,
+}
+
+impl Route {
+    /// The part of `points` between two agents; none when they leave no room.
+    fn between(points: &[Point], from: &Spot, to: &Spot, scale: f32) -> Option<Route> {
+        let start = points.iter().position(|&p| !from.holds(p, 3.0 * scale))?;
+        let end = start + points[start..].iter().position(|&p| to.holds(p, 5.0 * scale))?;
+        if end <= start + 1 {
+            return None;
+        }
+        let points = points[start..=end].to_vec();
+        let mut run = vec![0.0; points.len()];
+        for i in 1..points.len() {
+            run[i] = run[i - 1] + (points[i].x - points[i - 1].x).hypot(points[i].y - points[i - 1].y);
+        }
+        Some(Route { points, run })
+    }
+
+    fn length(&self) -> f32 {
+        self.run[self.run.len() - 1]
+    }
+
+    /// The point at a length from the start, and the way's direction there.
+    fn at(&self, run: f32) -> (Point, Point) {
+        let i = self.run.partition_point(|&r| r < run).clamp(1, self.points.len() - 1);
+        let (a, b) = (self.points[i - 1], self.points[i]);
+        let step = (self.run[i] - self.run[i - 1]).max(0.001);
+        (toward(a, b, ((run - self.run[i - 1]) / step).clamp(0.0, 1.0)), Point::new((b.x - a.x) / step, (b.y - a.y) / step))
+    }
+
+    fn path(&self, from: f32, to: f32) -> Path {
+        let mut path = PathBuilder::new();
+        path.move_to(self.at(from).0);
+        for (p, _) in self.points.iter().zip(&self.run).filter(|(_, r)| **r > from && **r < to) {
+            path.line_to(*p);
+        }
+        path.line_to(self.at(to).0);
+        path.detach()
+    }
+}
+
+/// The curve from one card to another: bent toward the middle of the ring, or around an agent that
+/// stands there, each direction on its own side.
+fn curve(from: &Spot, to: &Spot, middle: Point, around: bool, scale: f32) -> Option<Route> {
+    let (a, b) = (from.body.center(), to.body.center());
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    let length = dx.hypot(dy);
+    if length < 1.0 {
+        return None;
+    }
+    let half = toward(a, b, 0.5);
+    let (tx, ty) = (half.x - middle.x, half.y - middle.y);
+    let far = tx.hypot(ty);
+    let (px, py) = if around {
+        // An agent stands in the middle: the arrow passes it at a distance. Its own middle is half
+        // way between `half` and the control point.
+        let (ux, uy) = if far > 1.0 { (tx / far, ty / far) } else { (-dy / length, dx / length) };
+        let push = ((105.0 * scale - far) * 2.0).max(0.0);
+        (ux * push, uy * push)
+    } else {
+        (-tx * 0.35, -ty * 0.35)
+    };
+    let mut found = None;
+    // Cards close to each other leave no room between them: the arrow bows out until it shows.
+    for side in [20.0, 45.0, 75.0, 110.0] {
+        let side = side * scale;
+        let c = Point::new(half.x + px - dy / length * side, half.y + py + dx / length * side);
+        let points: Vec<Point> = (0..=96).map(|i| i as f32 / 96.0).map(|t| toward(toward(a, c, t), toward(c, b, t), t)).collect();
+        let Some(route) = Route::between(&points, from, to, scale) else { continue };
+        let long = route.length() > 40.0 * scale;
+        found = Some(route);
+        if long {
+            break;
+        }
+    }
+    found
+}
+
+/// A circuit board's trace from one chip to another: straight, a 45° part, straight. `lane` keeps
+/// the traces of one chip apart.
+fn trace(from: Rect, to: Rect, lane: f32, scale: f32) -> Option<Route> {
+    let (mut a, mut b) = (from.center(), to.center());
+    let flat = (b.x - a.x).abs() > (b.y - a.y).abs();
+    let room = if flat { from.height().min(to.height()) } else { from.width().min(to.width()) } / 2.0 - 4.0 * scale;
+    let lane = (lane * scale).clamp(-room, room);
+    if flat {
+        (a.y, b.y) = (a.y + lane, b.y + lane);
+    } else {
+        (a.x, b.x) = (a.x + lane, b.x + lane);
+    }
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    let slope = dx.abs().min(dy.abs());
+    // The slope starts where the two straight parts are equal, moved by the lane.
+    let first = (((if flat { dx } else { dy }).abs() - slope) / 2.0 + lane).max(0.0);
+    let (c, d) = if flat {
+        let c = Point::new(a.x + first * dx.signum(), a.y);
+        (c, Point::new(c.x + slope * dx.signum(), b.y))
+    } else {
+        let c = Point::new(a.x, a.y + first * dy.signum());
+        (c, Point::new(b.x, c.y + slope * dy.signum()))
+    };
+    let mut points = Vec::new();
+    for (p, q) in [(a, c), (c, d), (d, b)] {
+        let steps = ((q.x - p.x).hypot(q.y - p.y) / (3.0 * scale)).ceil().max(1.0) as usize;
+        points.extend((0..steps).map(|i| toward(p, q, i as f32 / steps as f32)));
+    }
+    points.push(b);
+    Route::between(&points, &from.into(), &to.into(), scale)
+}
+
+// ---------------------------------------------------------------- made once: noise, planets, skies
+
+/// A fixed number between 0 and 1 for a place on a grid.
+fn hash(x: i32, y: i32, z: i32) -> f32 {
+    let mut h = (x as u32).wrapping_mul(0x8DA6_B343) ^ (y as u32).wrapping_mul(0xD816_3841) ^ (z as u32).wrapping_mul(0xCB1A_B31F);
+    h = (h ^ (h >> 13)).wrapping_mul(0x5BD1_E995);
+    h = (h ^ (h >> 15)).wrapping_mul(0x2545_F491);
+    ((h ^ (h >> 16)) & 0xFF_FFFF) as f32 / 16_777_215.0
+}
+
+fn noise(x: f32, y: f32, z: f32) -> f32 {
+    let (ix, iy, iz) = (x.floor(), y.floor(), z.floor());
+    let (fx, fy, fz) = (ease(x - ix), ease(y - iy), ease(z - iz));
+    let (ix, iy, iz) = (ix as i32, iy as i32, iz as i32);
+    let line = |y, z| hash(ix, y, z) * (1.0 - fx) + hash(ix + 1, y, z) * fx;
+    let plane = |z| line(iy, z) * (1.0 - fy) + line(iy + 1, z) * fy;
+    plane(iz) * (1.0 - fz) + plane(iz + 1) * fz
+}
+
+/// Noise with finer and finer detail, 0 to 1.
+fn clouds(x: f32, y: f32, z: f32, octaves: u32) -> f32 {
+    let (mut sum, mut size, mut all, mut step) = (0.0, 0.5, 0.0, 1.0);
+    for i in 0..octaves {
+        sum += size * noise(x * step + i as f32 * 17.3, y * step + i as f32 * 9.1, z * step);
+        all += size;
+        size *= 0.5;
+        step *= 2.03;
+    }
+    sum / all
+}
+
+type Rgb = [f32; 3];
+
+fn rgb(color: u32) -> Rgb {
+    [(color >> 16 & 0xFF) as f32 / 255.0, (color >> 8 & 0xFF) as f32 / 255.0, (color & 0xFF) as f32 / 255.0]
+}
+
+fn blend(a: Rgb, b: Rgb, t: f32) -> Rgb {
+    let t = t.clamp(0.0, 1.0);
+    std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
+}
+
+fn step(from: f32, to: f32, x: f32) -> f32 {
+    ease(((x - from) / (to - from)).clamp(0.0, 1.0))
+}
+
+/// A picture from a color (not multiplied by its alpha) per pixel.
+fn picture(width: i32, height: i32, pixel: impl Fn(f32, f32) -> (Rgb, f32)) -> Option<Image> {
+    let mut bytes = Vec::with_capacity((width * height * 4) as usize);
+    for y in 0..height {
+        for x in 0..width {
+            let (color, alpha) = pixel(x as f32 + 0.5, y as f32 + 0.5);
+            let alpha = alpha.clamp(0.0, 1.0);
+            bytes.extend(color.map(|c| (c.clamp(0.0, 1.0) * alpha * 255.0 + 0.5) as u8));
+            bytes.push((alpha * 255.0 + 0.5) as u8);
+        }
+    }
+    use drawnui::skia::{AlphaType, ColorType, ImageInfo};
+    let info = ImageInfo::new((width, height), ColorType::RGBA8888, AlphaType::Premul, None);
+    images::raster_from_data(&info, drawnui::skia::Data::new_copy(&bytes), width as usize * 4)
+}
+
+/// A star (Claude), an ocean planet (Codex) or a ringed giant (others). The ball's radius is a
+/// quarter of the picture's side: the rest holds its air and ring.
+fn planet(kind: Kind, seed: f32, side: i32) -> Option<Image> {
+    let radius = side as f32 / 4.0;
+    let light = [-0.52_f32, -0.58, 0.63];
+    picture(side, side, |px, py| {
+        let (x, y) = (px / radius - 2.0, py / radius - 2.0);
+        let far = x.hypot(y);
+        let edge = 1.0 / radius;
+        let cover = 1.0 - step(1.0 - edge, 1.0 + edge, far);
+        let z = (1.0 - (far * far).min(1.0)).sqrt();
+        let day = (x * light[0] + y * light[1] + z * light[2]).max(0.0);
+        match kind {
+            Kind::Claude => {
+                // Boiling cells, darker toward the edge, and flames around it.
+                let cell = clouds(x * 3.2 + seed, y * 3.2, z * 3.2, 5);
+                let spot = clouds(x * 1.6, y * 1.6 + seed, z * 1.6 + 5.0, 3);
+                let heat = (0.35 + z * 0.55 + (cell - 0.5) * 0.9 - step(0.62, 0.75, spot) * 0.35).clamp(0.0, 1.0);
+                let ball = blend(blend(rgb(0x8E2608), rgb(0xF2762E), heat * 1.7), rgb(0xFFF1C4), (heat - 0.55) * 2.0);
+                let angle = y.atan2(x);
+                let flame = clouds(angle.cos() * 2.4 + seed, angle.sin() * 2.4, far * 1.4, 4);
+                let air = (1.0 - step(1.0, 1.25 + flame * 0.65, far)) * 0.85;
+                (blend(blend(rgb(0xD9480F), rgb(0xFFB36B), air), ball, cover), cover.max(air * air))
+            }
+            Kind::Codex => {
+                let land = clouds(x * 1.9 + seed, y * 1.9, z * 1.9, 6);
+                let high = clouds(x * 5.0 + seed, y * 5.0, z * 5.0, 4);
+                let sea = blend(rgb(0x04343C), rgb(0x0FA3A0), step(0.30, 0.52, land));
+                let ground = blend(rgb(0x2F7D57), rgb(0xC9D7A0), step(0.35, 0.75, high));
+                let mut color = blend(sea, ground, step(0.52, 0.56, land));
+                color = blend(color, [0.95, 0.99, 1.0], step(0.78, 0.90, y.abs() + (high - 0.5) * 0.25));
+                let cloud = clouds(x * 2.6 + seed * 2.0, y * 5.2, z * 2.6 + 3.0, 5);
+                color = blend(color, [0.96, 1.0, 1.0], step(0.54, 0.74, cloud) * 0.85);
+                let shine = if land < 0.52 { day.powi(24) * 0.6 } else { 0.0 };
+                color = color.map(|c| c * (0.05 + 1.15 * day) + shine);
+                let rim = (1.0 - z).powi(3) * (0.25 + day);
+                color = blend(color, rgb(0x7FFFF0), rim);
+                let air = (1.0 - step(1.0, 1.22, far)) * (0.25 + 0.75 * ((-x * 0.52 - y * 0.58) + 0.5).clamp(0.0, 1.0));
+                (blend(rgb(0x3FE8D8), color, cover), cover.max(air * air * 0.8))
+            }
+            Kind::Other => {
+                let wave = clouds(x * 1.5 + seed, y * 7.0, z * 1.5, 5);
+                let band = ((y * 9.0 + (wave - 0.5) * 5.0 + seed).sin() * 0.5 + 0.5) * 0.75 + wave * 0.25;
+                let mut color = blend(blend(rgb(0x3B1F87), rgb(0x9B7BF2), band * 1.4), rgb(0xF2E3FF), (band - 0.72) * 2.6);
+                color = color.map(|c| c * (0.05 + 1.12 * day));
+                color = blend(color, rgb(0xD9C4FF), (1.0 - z).powi(3) * day);
+                // The ring lies in a plane tipped toward us and a little to the side.
+                let (rx, ry) = (x * 0.94 + y * 0.34, (y * 0.94 - x * 0.34) / 0.27);
+                let ring = rx.hypot(ry);
+                let grain = clouds(ring * 14.0 + seed, 0.0, 0.0, 3);
+                let dense = step(1.32, 1.38, ring) * (1.0 - step(1.86, 1.94, ring)) * (0.35 + grain * 0.75) * (1.0 - 0.8 * step(1.60, 1.63, ring) * (1.0 - step(1.66, 1.69, ring)));
+                let front = ry > 0.0;
+                let seen = if front { dense } else { dense * (1.0 - cover) };
+                // The ball's shadow falls on the ring behind it, to the lower right.
+                let shade = if !front && x > 0.0 { 0.45 } else { 1.0 };
+                let glow = (1.0 - step(1.0, 1.15, far)) * 0.35 * (0.4 + day);
+                let under = blend(rgb(0xA98BFF), color, cover);
+                (blend(under, blend(rgb(0x8F78D8), rgb(0xF6EBFF), grain).map(|c| c * shade), seen), (cover.max(glow)).max(seen))
+            }
+        }
+    })
+}
+
+/// Gas between the stars, lit from inside, with dark dust in front of it.
+fn nebula(width: i32, height: i32) -> Option<Image> {
+    let tall = height as f32;
+    picture(width, height, |px, py| {
+        let (x, y) = (px / tall * 1.9 + 3.0, py / tall * 1.9);
+        let (wx, wy) = (clouds(x, y, 1.0, 4) - 0.5, clouds(x, y, 7.0, 4) - 0.5);
+        let gas = clouds(x + wx * 2.2, y + wy * 2.2, 2.0, 6);
+        let fine = clouds(x * 2.1 - wy * 2.4, y * 2.1 + wx * 2.4, 4.0, 5);
+        let place = clouds(x * 0.45, y * 0.45, 9.0, 2);
+        // A band of light from the lower left to the upper right.
+        let (u, v) = (px / width as f32, py / tall);
+        let band = (-((v - 0.86 + u * 0.72) * 2.1).powi(2)).exp();
+        let light = step(0.36, 0.76, gas) * (0.35 + band);
+        let mut color = rgb(0x04060E);
+        color = blend(color, rgb(0x0B2A4F), step(0.25, 0.75, gas) * (0.45 + band * 0.55));
+        color = blend(color, rgb(0x0E7C8C), light * step(0.35, 0.60, place) * 0.75);
+        color = blend(color, rgb(0x7A2E8E), light * (1.0 - step(0.38, 0.58, place)) * 0.80);
+        color = blend(color, rgb(0xF08A4B), (light * step(0.52, 0.80, fine) * band).powf(1.3) * 0.85);
+        color = blend(color, rgb(0xFFE3C2), (light * step(0.62, 0.86, fine) * band).powi(2) * 0.9);
+        // Dust.
+        color = color.map(|c| c * (1.0 - 0.62 * step(0.50, 0.72, clouds(x * 1.3 + wx * 3.0, y * 1.3 - 4.0, 5.0, 5))));
+        // Less than one step of color, so the dark blends stay even.
+        let even = (hash(px as i32, py as i32, 3) - 0.5) / 255.0;
+        (color.map(|c| c + even), 1.0)
+    })
+}
+
+/// Still water from above, with light from the upper left.
+fn pond(width: i32, height: i32) -> Option<Image> {
+    let tall = height as f32;
+    picture(width, height, |px, py| {
+        let (x, y) = (px / tall, py / tall);
+        let (wx, wy) = (clouds(x * 2.0, y * 2.0, 1.0, 3) - 0.5, clouds(x * 2.0, y * 2.0, 6.0, 3) - 0.5);
+        let deep = clouds(x * 1.3 + wx, y * 1.3 + wy, 3.0, 4);
+        let sun = (1.0 - (x * 0.55 + y * 0.9) * 0.62).clamp(0.0, 1.0);
+        let mut color = blend(rgb(0x04211F), rgb(0x0C4A47), step(0.25, 0.75, deep));
+        color = blend(color, rgb(0x2B8C74), sun * sun * 0.62);
+        // Weeds on the ground, then the net of light the waves throw on it.
+        color = blend(color, rgb(0x1C4A22), step(0.52, 0.78, clouds(x * 3.1 - wy * 2.0, y * 3.1 + wx * 2.0, 8.0, 5)) * 0.55);
+        let net = |z: f32| 1.0 - (2.0 * noise(x * 7.0 + wx * 5.0, y * 7.0 + wy * 5.0, z) - 1.0).abs();
+        let light = (net(2.0) * net(11.0)).powi(9);
+        color = blend(color, rgb(0xC8FFDF), light * (0.10 + 0.34 * sun));
+        let even = (hash(px as i32, py as i32, 3) - 0.5) / 255.0;
+        (color.map(|c| c + even), 1.0)
+    })
+}
+
+/// Lily pads in groups at the edges: the middle is the agents'.
+fn pads(canvas: &drawnui::skia::Canvas, room: Rect, scale: f32) {
+    let (w, h) = (room.width(), room.height());
+    for group in 0..11 {
+        let pick = |n: i32| hash(group, n, 41);
+        let along = (group as f32 + pick(0) * 0.7) / 11.0 * 2.0 * (w + h);
+        let middle = if along < w {
+            Point::new(along, h * 0.03)
+        } else if along < w + h {
+            Point::new(w * 0.98, along - w)
+        } else if along < 2.0 * w + h {
+            Point::new(2.0 * w + h - along, h * 0.97)
+        } else {
+            Point::new(w * 0.02, 2.0 * (w + h) - along)
+        };
+        for n in 0..2 + (pick(1) * 4.0) as i32 {
+            let part = |k: i32| hash(group * 16 + n, k, 43);
+            let radius = (11.0 + part(0) * 22.0) * scale;
+            let at = Point::new(room.left + middle.x + (part(1) - 0.5) * 100.0 * scale, room.top + middle.y + (part(2) - 0.5) * 70.0 * scale);
+            lily_pad(canvas, at, radius, part(3) * 360.0, 0.55 + part(4) * 0.3);
+        }
+    }
+}
+
+/// A water lily's leaf: round with a notch, veins from its middle, a shadow on the water.
+fn lily_pad(canvas: &drawnui::skia::Canvas, at: Point, radius: f32, turn: f32, light: f32) {
+    let mut path = PathBuilder::new();
+    path.move_to(at);
+    for i in 0..=48 {
+        let angle = (turn + 13.0 + i as f32 / 48.0 * 334.0).to_radians();
+        let r = radius * (1.0 + 0.025 * (angle * 7.0).sin());
+        path.line_to((at.x + angle.cos() * r, at.y + angle.sin() * r));
+    }
+    let path = path.close().detach();
+    let mut paint = Paint::default();
+    paint.set_anti_alias(true).set_color(Color::from_argb(110, 0, 12, 12)).set_mask_filter(MaskFilter::blur(BlurStyle::Normal, radius * 0.13, None));
+    canvas.save();
+    canvas.translate((radius * 0.12, radius * 0.18));
+    canvas.draw_path(&path, &paint);
+    canvas.restore();
+    paint.set_mask_filter(None).set_color(Color::WHITE);
+    let shade = |color: u32| hex(mix(0x0B2E1D, color, light));
+    paint.set_shader(radial(Point::new(at.x - radius * 0.25, at.y - radius * 0.3), radius * 1.35, &[shade(0x9CCB62), shade(0x5C9C48), shade(0x2C6A38)]));
+    canvas.draw_path(&path, &paint);
+    paint.set_shader(None).set_style(PaintStyle::Stroke).set_stroke_cap(PaintCap::Round);
+    paint.set_color(shade(0xC9E88E)).set_alpha_f(0.32).set_stroke_width((radius * 0.022).max(0.6));
+    for i in 0..13 {
+        let angle = (turn + 28.0 + i as f32 / 12.0 * 304.0).to_radians();
+        let r = radius * 0.88;
+        canvas.draw_line(at, (at.x + angle.cos() * r, at.y + angle.sin() * r), &paint);
+    }
+    paint.set_alpha_f(0.55).set_stroke_width((radius * 0.035).max(0.8));
+    canvas.draw_path(&path, &paint);
+}
+
+/// A lotus from above: three rings of petals around a golden heart.
+fn lotus(canvas: &drawnui::skia::Canvas, at: Point, radius: f32, color: u32, turn: f32) {
+    let mut paint = Paint::default();
+    paint.set_anti_alias(true).set_color(Color::from_argb(130, 0, 20, 14)).set_mask_filter(MaskFilter::blur(BlurStyle::Normal, radius * 0.16, None));
+    canvas.draw_circle((at.x + radius * 0.08, at.y + radius * 0.14), radius * 0.82, &paint);
+    paint.set_mask_filter(None);
+    let mut edge = Paint::default();
+    edge.set_anti_alias(true).set_style(PaintStyle::Stroke).set_stroke_width((radius * 0.025).max(0.5)).set_color(hex(mix(color, 0xA0284E, 0.45))).set_alpha_f(0.40);
+    for (count, long, wide, light) in [(10, 1.0, 0.25, 0.10), (9, 0.80, 0.23, 0.34), (7, 0.56, 0.20, 0.58)] {
+        let long = radius * long;
+        paint.set_shader(radial(at, long, &[hex(mix(color, 0xFFF6DC, 0.85)), hex(mix(color, 0xFFFFFF, light + 0.34)), hex(mix(color, 0xFFFFFF, light))]));
+        for i in 0..count {
+            let angle = (turn + i as f32 / count as f32 * 360.0 + light * 60.0).to_radians();
+            let (c, s) = (angle.cos(), angle.sin());
+            let p = |along: f32, side: f32| Point::new(at.x + c * along * long - s * side * radius, at.y + s * along * long + c * side * radius);
+            let mut petal = PathBuilder::new();
+            petal.move_to(p(0.08, 0.0)).cubic_to(p(0.35, wide), p(0.78, wide), p(1.0, 0.0)).cubic_to(p(0.78, -wide), p(0.35, -wide), p(0.08, 0.0));
+            let petal = petal.close().detach();
+            canvas.draw_path(&petal, &paint);
+            canvas.draw_path(&petal, &edge);
+        }
+    }
+    paint.set_shader(radial(at, radius * 0.2, &[hex(0xFFF2A8), hex(0xF2B632), hex(0xC47E17)]));
+    canvas.draw_circle(at, radius * 0.17, &paint);
+    paint.set_shader(None).set_color(hex(0x8A5410));
+    for i in 0..7 {
+        let angle = i as f32 / 7.0 * TAU;
+        canvas.draw_circle((at.x + angle.cos() * radius * 0.09, at.y + angle.sin() * radius * 0.09), radius * 0.018, &paint);
+    }
+}
+
+/// A green board: copper under the lacquer, quiet traces, holes and pads.
+fn board(width: i32, height: i32, scale: f32) -> Option<Image> {
+    let mut surface = surfaces::raster_n32_premul((width, height))?;
+    let canvas = surface.canvas();
+    canvas.clear(hex(0x07140F));
+    let mut paint = Paint::default();
+    paint.set_anti_alias(true);
+    let (w, h) = (width as f32, height as f32);
+    let center = Point::new(w / 2.0, h / 2.0);
+    paint.set_shader(radial(center, w.max(h) * 0.65, &[hex(0x0E3527), hex(0x06130E)]));
+    canvas.draw_paint(&paint);
+    paint.set_shader(None);
+    let grid = 14.0 * scale;
+    let (columns, rows) = ((w / grid) as i32 + 1, (h / grid) as i32 + 1);
+    let mut line = Paint::default();
+    line.set_anti_alias(true).set_style(PaintStyle::Stroke).set_stroke_cap(PaintCap::Round).set_stroke_join(drawnui::skia::PaintJoin::Round);
+    // Buses: some traces side by side, straight with 45° bends.
+    for bus in 0..(columns * rows / 34) {
+        let pick = |n: i32| hash(bus, n, 77);
+        let (mut x, mut y) = ((pick(0) * columns as f32).floor(), (pick(1) * rows as f32).floor());
+        let mut way = (pick(2) * 8.0) as i32;
+        let lines = 1 + (pick(3) * 4.0) as i32;
+        let mut spots = vec![(x, y)];
+        for leg in 0..4 {
+            let far = 2.0 + (pick(10 + leg) * 9.0).floor();
+            let (sx, sy) = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)][way.rem_euclid(8) as usize];
+            (x, y) = (x + sx as f32 * far, y + sy as f32 * far);
+            spots.push((x, y));
+            way += if pick(20 + leg) > 0.5 { 1 } else { -1 };
+        }
+        for n in 0..lines {
+            let off = n as f32 * 4.5 * scale;
+            let mut path = PathBuilder::new();
+            for (i, (x, y)) in spots.iter().enumerate() {
+                let p = Point::new(x * grid + off, y * grid + off * 0.4);
+                if i == 0 { path.move_to(p) } else { path.line_to(p) };
+            }
+            line.set_color(hex(0x1B5A41)).set_alpha_f(0.55).set_stroke_width(1.6 * scale);
+            canvas.draw_path(&path.detach(), &line);
+            for (x, y) in [spots[0], spots[spots.len() - 1]] {
+                let p = Point::new(x * grid + off, y * grid + off * 0.4);
+                paint.set_color(hex(0x8C7434)).set_alpha_f(0.55);
+                canvas.draw_circle(p, 2.6 * scale, &paint);
+                paint.set_color(hex(0x040B08)).set_alpha_f(1.0);
+                canvas.draw_circle(p, 1.2 * scale, &paint);
+            }
+        }
+    }
+    // Small parts: two pads and a body.
+    for part in 0..(columns * rows / 60) {
+        let pick = |n: i32| hash(part, n, 91);
+        let (x, y) = ((pick(0) * columns as f32).floor() * grid, (pick(1) * rows as f32).floor() * grid);
+        let (long, wide) = (11.0 * scale, 5.0 * scale);
+        let body = if pick(2) > 0.5 { Rect::from_xywh(x, y, long, wide) } else { Rect::from_xywh(x, y, wide, long) };
+        paint.set_color(hex(0x9FA6A0)).set_alpha_f(0.5);
+        canvas.draw_rect(body, &paint);
+        let inner = if pick(2) > 0.5 { Rect::new(body.left + 2.5 * scale, body.top, body.right - 2.5 * scale, body.bottom) } else { Rect::new(body.left, body.top + 2.5 * scale, body.right, body.bottom - 2.5 * scale) };
+        paint.set_color(hex(if pick(3) > 0.6 { 0x6B4A2B } else { 0x101312 })).set_alpha_f(0.95);
+        canvas.draw_rect(inner, &paint);
+    }
+    Some(surface.image_snapshot())
+}
+
+fn colors(all: &[Color]) -> Vec<drawnui::skia::Color4f> {
+    all.iter().map(|&c| c.into()).collect()
+}
+
+fn radial(middle: Point, radius: f32, all: &[Color]) -> Option<Shader> {
+    let colors = colors(all);
+    shaders::radial_gradient((middle, radius), &gradient::Gradient::new(gradient::Colors::new_evenly_spaced(&colors, TileMode::Clamp, None), gradient::Interpolation::default()), None)
+}
+
+/// The pictures made so far.
+#[derive(Default)]
+struct Art {
+    sky: Option<(Skin, Image)>,
+    planets: HashMap<(String, i32), Option<Image>>,
+}
+
+// ---------------------------------------------------------------- the control
+
+/// The picture is three layers, each a `Graph`: only the ones that change are drawn anew.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    /// What lies behind: always moving, but for the classic look and the board.
+    Back,
+    /// The arrows and the agents' bodies: kept as one image until something in them changes.
+    Web,
+    /// The cards (its children) and all that moves over the arrows.
+    Front,
+}
+
+pub struct Graph {
+    layout: SkiaLayout,
+    part: Part,
+    scene: Rc<RefCell<Scene>>,
+    art: RefCell<Art>,
+}
+
+impl Container for Graph {}
+
+impl Graph {
+    pub fn new(part: Part, scene: Rc<RefCell<Scene>>) -> Graph {
+        Graph { layout: SkiaLayout::default(), part, scene, art: Default::default() }
+    }
+}
+
+impl Control for Graph {
+    fn inner(&self) -> Option<&dyn Control> {
+        Some(&self.layout)
+    }
+
+    fn inner_mut(&mut self) -> Option<&mut dyn Control> {
+        Some(&mut self.layout)
+    }
+
+    fn measure(&mut self, cx: &mut LayoutCx, width: f32, height: f32) -> Size {
+        for i in 0..cx.child_count() {
+            let child = cx.child(i);
+            cx.measure_child(child, width, height);
+        }
+        Size::new(if width.is_finite() { width } else { 0.0 }, if height.is_finite() { height } else { 0.0 })
+    }
+
+    /// Evenly around an ellipse as large as the cards leave room for, from the top; two agents stand
+    /// left and right. With a hub, that one in the middle and its best partner right of it.
+    fn arrange(&mut self, cx: &mut LayoutCx) {
+        if self.part != Part::Front {
+            return;
+        }
+        let (rect, count, pad) = (cx.base().rect, cx.child_count(), 14.0 * cx.scale);
+        let sizes: Vec<Size> = (0..count).map(|i| cx.child_base(cx.child(i)).measured).collect();
+        let mut scene = self.scene.borrow_mut();
+        let hub = scene.hub as usize;
+        let widest = sizes.iter().skip(hub).map(|s| s.width).fold(0.0, f32::max);
+        let highest = sizes.iter().skip(hub).map(|s| s.height).fold(0.0, f32::max);
+        let (rx, ry) = (((rect.width() - widest) / 2.0 - pad).max(0.0), ((rect.height() - highest) / 2.0 - pad).max(0.0));
+        let first = match (hub, count) {
+            (1, _) => 0.0,
+            (_, 2) => PI,
+            _ => -FRAC_PI_2,
+        };
+        let glide = 1.0 - (1.0 - scene.glide.clamp(0.0, 1.0)).powi(3);
+        let mut cards = Vec::with_capacity(count);
+        for (i, size) in sizes.iter().enumerate() {
+            let angle = first + (i as f32 - hub as f32) / (count - hub).max(1) as f32 * TAU;
+            let out = if i < hub { 0.0 } else { 0.5 };
+            let part = |r: f32, all: f32| if all > 0.0 { 2.0 * r / all } else { 0.0 };
+            let mut at = Point::new(0.5 + out * part(rx, rect.width()) * angle.cos(), 0.5 + out * part(ry, rect.height()) * angle.sin());
+            if let Some(key) = scene.agents.get(i).map(|a| a.key.clone()) {
+                let left = scene.left.get(&key).copied().unwrap_or(Point::new(0.5, 0.5));
+                at = toward(left, at, glide);
+                scene.placed.insert(key, at);
+            }
+            let (x, y) = (rect.left + at.x * rect.width() - size.width / 2.0, rect.top + at.y * rect.height() - size.height / 2.0);
+            let card = Rect::from_xywh(x.round(), y.round(), size.width, size.height);
+            let child = cx.child(i);
+            cx.arrange_child(child, card);
+            cards.push(card);
+        }
+        scene.lay(cards, rect, cx.scale);
+    }
+
+    fn paint(&self, cx: &mut PaintCx) {
+        let scene = self.scene.borrow();
+        let font = cx.fonts.font("Default", 11.0 * cx.scale);
+        let (canvas, rect, scale) = (cx.canvas, cx.rect, cx.scale);
+        let pen = || {
+            let mut pen = Pen { canvas, rect, scale, scene: &scene, font: font.as_ref(), fill: Paint::default(), stroke: Paint::default() };
+            pen.fill.set_anti_alias(true);
+            pen.stroke.set_anti_alias(true).set_style(PaintStyle::Stroke).set_stroke_cap(PaintCap::Round).set_stroke_join(drawnui::skia::PaintJoin::Round);
+            pen
+        };
+        // The cards follow the scene at the next layout.
+        let ready = scene.cards.len() == scene.agents.len() && scene.routes.len() == scene.arrows.len();
+        cx.canvas.save();
+        cx.canvas.clip_rect(cx.rect, None, true);
+        match self.part {
+            Part::Back => pen().sky(&mut self.art.borrow_mut()),
+            Part::Web if ready => {
+                if scene.skin == Skin::Nature {
+                    pads(canvas, rect, scale);
+                }
+                pen().arrows();
+                pen().bodies(&mut self.art.borrow_mut());
+            }
+            Part::Web => {}
+            Part::Front => {
+                if ready && scene.skin != Skin::Classic {
+                    pen().lights();
+                }
+                cx.paint_children();
+                if ready {
+                    pen().flights();
+                }
+            }
+        }
+        cx.canvas.restore();
+    }
+}
+
+impl Scene {
+    /// Keeps where the cards are, and finds the arrows' ways between them.
+    fn lay(&mut self, cards: Vec<Rect>, room: Rect, scale: f32) {
+        let skin = self.skin;
+        let spot = |(i, c): (usize, &Rect)| {
+            if !skin.floats() {
+                return (*c).into();
+            }
+            // What arrows go to is the planet or the flower; they keep clear of its name.
+            let size = if i == 0 && self.hub { ORB_MIDDLE } else { ORB } * scale;
+            let half = 46.0 * scale;
+            Spot { body: Rect::from_xywh(c.center_x() - size / 2.0, c.top, size, size), name: Rect::new(c.center_x() - half, c.top + size, c.center_x() + half, c.bottom) }
+        };
+        self.spots = cards.iter().enumerate().map(spot).collect();
+        let way = |(i, a): (usize, &Arrow)| {
+            let (from, to) = (self.spots.get(a.from)?, self.spots.get(a.to)?);
+            if skin == Skin::Circuit {
+                let side = if a.from < a.to { 1.0 } else { -1.0 };
+                trace(from.body, to.body, side * (6.0 + (i as f32 * 0.618).fract() * 7.0), scale)
+            } else {
+                curve(from, to, room.center(), self.hub && a.from != 0 && a.to != 0, scale)
+            }
+        };
+        self.routes = self.arrows.iter().enumerate().map(way).collect();
+        self.cards = cards;
+    }
+}
+
+/// One frame's drawing.
+struct Pen<'a> {
+    canvas: &'a drawnui::skia::Canvas,
+    rect: Rect,
+    scale: f32,
+    scene: &'a Scene,
+    font: Option<&'a Font>,
+    fill: Paint,
+    stroke: Paint,
+}
+
+impl Pen<'_> {
+    fn seconds(&self) -> f32 {
+        (self.scene.time / 1000.0 % 36_000.0) as f32
+    }
+
+    /// Whether an arrow is one of those picked out; none are when nothing is.
+    fn lit(&self, a: &Arrow) -> Option<bool> {
+        match (self.scene.lit_pair, self.scene.lit) {
+            (Some(pair), _) => Some(pair == (a.from, a.to)),
+            (None, Some(agent)) => Some(agent == a.from || agent == a.to),
+            _ => None,
+        }
+    }
+
+    /// What lies behind everything.
+    fn sky(&mut self, art: &mut Art) {
+        let (canvas, rect, skin, scale) = (self.canvas, self.rect, self.scene.skin, self.scale);
+        if skin == Skin::Classic {
+            return;
+        }
+        // Space and water are made at a third of their size: they have no sharp edges.
+        let fine = if skin.floats() { 3.0 } else { 1.0 };
+        let made = art.sky.as_ref().is_some_and(|(of, image)| *of == skin && image.width() as f32 * fine >= rect.width() * 0.8 && image.height() as f32 * fine >= rect.height() * 0.8);
+        if !made {
+            // A little larger, so a window that grows does not make it again at every step.
+            let (w, h) = ((rect.width() * 1.15 / fine) as i32 + 1, (rect.height() * 1.15 / fine) as i32 + 1);
+            art.sky = match skin {
+                Skin::Space => nebula(w, h),
+                Skin::Nature => pond(w, h),
+                _ => board(w, h, scale),
+            }
+            .map(|image| (skin, image));
+        }
+        if let Some((_, image)) = &art.sky {
+            let (w, h) = (image.width() as f32, image.height() as f32);
+            let time = self.seconds();
+            // Gas and water drift by a few points.
+            let (zoom, dx, dy) = match skin {
+                Skin::Space => (1.05, (time * 0.03).sin() * 0.02, (time * 0.023).cos() * 0.02),
+                Skin::Nature => (1.02, (time * 0.21).sin() * 0.006, (time * 0.17).cos() * 0.006),
+                _ => (1.0, 0.0, 0.0),
+            };
+            let zoom = (rect.width() / w).max(rect.height() / h).max(if skin == Skin::Circuit { 1.0 } else { 0.0 }) * zoom;
+            let (sw, sh) = (rect.width() / zoom, rect.height() / zoom);
+            let source = Rect::from_xywh((w - sw) / 2.0 + dx * w, (h - sh) / 2.0 + dy * h, sw, sh);
+            let smooth = drawnui::skia::SamplingOptions::new(drawnui::skia::FilterMode::Linear, drawnui::skia::MipmapMode::None);
+            canvas.draw_image_rect_with_sampling_options(image, Some((&source, drawnui::skia::canvas::SrcRectConstraint::Fast)), rect, smooth, &self.fill);
+        }
+        match skin {
+            Skin::Space => self.stars(300),
+            Skin::Nature => self.pond_life(),
+            _ => {}
+        }
+    }
+
+    /// Koi under the surface, rings where something touches it, glints of the sun.
+    fn pond_life(&mut self) {
+        let (canvas, rect, scale, time) = (self.canvas, self.rect, self.scale, self.seconds());
+        for i in 0..6 {
+            self.koi(i);
+        }
+        for i in 0..4 {
+            let beat = time / 5.5 + i as f32 * 0.25;
+            let (round, k) = (beat.floor() as i32, beat.fract());
+            let at = Point::new(rect.left + hash(round, i, 61) * rect.width(), rect.top + hash(round, i, 62) * rect.height());
+            for late in [0.0, 0.14, 0.28] {
+                let k = (k - late) / 0.7;
+                if k > 0.0 && k < 1.0 {
+                    self.stroke.set_color(hex(0xD8FFEC)).set_alpha_f((1.0 - k) * 0.28).set_stroke_width(1.2 * scale);
+                    canvas.draw_circle(at, k * 46.0 * scale, &self.stroke);
+                }
+            }
+        }
+        for i in 0..42 {
+            let shine = (time * (0.5 + hash(i, 1, 63)) + i as f32 * 2.4).sin();
+            if shine > 0.0 {
+                let at = Point::new(rect.left + hash(i, 2, 63) * rect.width(), rect.top + hash(i, 3, 63) * rect.height());
+                self.fill.set_color(hex(0xF4FFE6)).set_alpha_f(shine * shine * 0.55);
+                canvas.draw_oval(Rect::from_xywh(at.x - 3.0 * shine * scale, at.y - 0.7 * scale, 6.0 * shine * scale, 1.4 * scale), &self.fill);
+            }
+        }
+        self.fill.set_alpha_f(1.0);
+    }
+
+    /// One fish: it follows a slow closed way of its own, its body bending behind its head.
+    fn koi(&mut self, i: i32) {
+        const WIDE: [f32; 15] = [0.30, 0.66, 0.86, 0.96, 1.0, 0.98, 0.92, 0.83, 0.72, 0.60, 0.48, 0.37, 0.27, 0.19, 0.13];
+        let (canvas, rect, scale) = (self.canvas, self.rect, self.scale);
+        let pick = |n: i32| hash(i, n, 71);
+        let time = self.seconds() * (0.055 + pick(0) * 0.035) * if i % 2 == 0 { 1.0 } else { -1.0 } + i as f32 * 1.7;
+        let (a, b) = [(1.0, 2.0), (2.0, 1.0), (1.0, 1.0), (2.0, 3.0), (3.0, 2.0), (1.0, 3.0)][i as usize % 6];
+        let place = |t: f32| Point::new(rect.center_x() + rect.width() * 0.52 * (a * t + pick(1) * TAU).sin(), rect.center_y() + rect.height() * 0.50 * (b * t).sin());
+        let ahead = if i % 2 == 0 { 0.01 } else { -0.01 };
+        let heading = |t: f32| { let (p, q) = (place(t), place(t + ahead)); (q.y - p.y).atan2(q.x - p.x) };
+        let long = (58.0 + pick(2) * 30.0) * scale;
+        let part = long / (WIDE.len() - 1) as f32;
+        let swim = self.seconds() * (3.4 + pick(3));
+        let mut spine = vec![(place(time), heading(time))];
+        let mut turn = spine[0].1;
+        for k in 1..WIDE.len() {
+            let bend = (swim - k as f32 * 0.55).sin() * 0.030 * k as f32;
+            // The way behind the head, a little of it at each joint, without jumps at ±180°.
+            let want = heading(time - ahead * k as f32 * 0.9) + bend - turn;
+            turn += want.sin().atan2(want.cos());
+            let last = spine[k - 1].0;
+            spine.push((Point::new(last.x - turn.cos() * part, last.y - turn.sin() * part), turn));
+        }
+        let side = |k: usize, out: f32| {
+            let (p, angle) = spine[k];
+            let w = WIDE[k] * long * 0.125 * out;
+            Point::new(p.x - angle.sin() * w, p.y + angle.cos() * w)
+        };
+        let slab = |from: usize, to: usize, left: f32, right: f32| {
+            let mut path = PathBuilder::new();
+            path.move_to(side(from, left));
+            for k in from + 1..=to {
+                path.line_to(side(k, left));
+            }
+            for k in (from..=to).rev() {
+                path.line_to(side(k, right));
+            }
+            path.close().detach()
+        };
+        let (nose, angle) = spine[0];
+        let (end, tail) = spine[WIDE.len() - 1];
+        let off = |p: Point, angle: f32, long: f32| Point::new(p.x + angle.cos() * long, p.y + angle.sin() * long);
+        let mut fins = PathBuilder::new();
+        let sway = (swim - 8.5).sin() * 0.35;
+        fins.move_to(end).quad_to(off(end, tail + PI - 0.5 + sway, long * 0.16), off(end, tail + PI - 0.42 + sway, long * 0.32));
+        fins.quad_to(off(end, tail + PI + sway, long * 0.17), off(end, tail + PI + 0.42 + sway, long * 0.32));
+        fins.quad_to(off(end, tail + PI + 0.5 + sway, long * 0.16), end);
+        for out in [1.0, -1.0] {
+            let (root, dir) = (side(4, out * 0.8), spine[4].1 + PI - out * (0.95 + (swim * 0.7).sin() * 0.15));
+            fins.move_to(root).quad_to(off(root, dir - out * 0.35, long * 0.15), off(root, dir, long * 0.20)).quad_to(off(root, dir + out * 0.4, long * 0.10), side(6, out * 0.8));
+        }
+        let fins = fins.detach();
+        let body = slab(0, WIDE.len() - 1, 1.0, -1.0);
+        self.fill.set_color(Color::from_argb(70, 0, 14, 14));
+        canvas.save();
+        canvas.translate((9.0 * scale, 14.0 * scale));
+        canvas.draw_path(&body, &self.fill);
+        canvas.restore();
+        // The water takes some of their color.
+        let under = |color: u32| hex(mix(color, 0x0F5550, 0.24));
+        let (skin, patch) = [(0xFBF3E8, 0xEE5A24), (0xF07A2A, 0xFFD9A0), (0xFBF3E8, 0x20262B), (0xFBF3E8, 0xEE5A24), (0xF4B63E, 0xFBF3E8), (0xFBF3E8, 0xD93F22)][i as usize % 6];
+        self.fill.set_color(under(skin)).set_alpha_f(0.55);
+        canvas.draw_path(&fins, &self.fill);
+        self.fill.set_alpha_f(1.0);
+        canvas.draw_path(&body, &self.fill);
+        canvas.draw_circle(off(nose, angle, -0.2 * part), WIDE[0] * long * 0.125, &self.fill);
+        self.fill.set_color(under(patch));
+        for (from, to, left, right) in [(1, 3, 0.75, -0.9), (5, 8, 1.0, -0.35), (10, 12, 0.6, -1.0)] {
+            canvas.draw_path(&slab(from, to, left, right), &self.fill);
+        }
+        // Light along the back, and the eyes.
+        self.stroke.set_color(Color::WHITE).set_alpha_f(0.28).set_stroke_width(1.3 * scale);
+        let mut back = PathBuilder::new();
+        back.move_to(spine[2].0);
+        for (p, _) in &spine[3..11] {
+            back.line_to(*p);
+        }
+        canvas.draw_path(&back.detach(), &self.stroke);
+        self.fill.set_color(hex(0x10201F));
+        for out in [0.75, -0.75] {
+            canvas.draw_circle(side(1, out), 1.1 * scale, &self.fill);
+        }
+    }
+
+    /// Stars at three distances: the near ones are larger and drift faster. Some twinkle.
+    fn stars(&mut self, count: i32) {
+        let (canvas, rect, scale, time) = (self.canvas, self.rect, self.scale, self.seconds());
+        let mut layers: [Vec<Point>; 3] = Default::default();
+        for i in 0..count {
+            let depth = if i % 9 == 0 { 2 } else { (i % 3 != 0) as usize ^ 1 };
+            let x = (hash(i, 1, 5) + time * [0.0006, 0.0012, 0.0022][depth]).fract();
+            let p = Point::new(rect.left + x * rect.width(), rect.top + hash(i, 2, 5) * rect.height());
+            if i % 11 != 0 {
+                layers[depth].push(p);
+                continue;
+            }
+            let tint = [0xCFE4FF, 0xFFFFFF, 0xFFE2C0, 0xBFD0FF][(hash(i, 3, 5) * 3.99) as usize];
+            let shine = 0.55 + 0.45 * (time * (0.8 + hash(i, 4, 5) * 1.7) + i as f32).sin();
+            let size = (0.9 + hash(i, 6, 5) * 0.8) * scale;
+            self.fill.set_color(hex(tint));
+            for (wide, alpha) in [(3.4, 0.05), (2.5, 0.09), (1.7, 0.18), (1.0, 0.6)] {
+                self.fill.set_alpha_f(alpha + alpha * 0.6 * shine);
+                canvas.draw_circle(p, size * wide, &self.fill);
+            }
+            // A cross of light on the brightest.
+            if hash(i, 7, 5) > 0.6 {
+                self.stroke.set_color(hex(tint)).set_alpha_f(0.35 * shine).set_stroke_width(0.7 * scale);
+                let long = size * (3.0 + 4.0 * shine);
+                canvas.draw_line((p.x - long, p.y), (p.x + long, p.y), &self.stroke);
+                canvas.draw_line((p.x, p.y - long), (p.x, p.y + long), &self.stroke);
+            }
+        }
+        for (depth, points) in layers.iter().enumerate() {
+            self.stroke.set_color(hex(0xDCE9FF)).set_alpha_f([0.38, 0.6, 0.85][depth]).set_stroke_width([0.9, 1.2, 1.7][depth] * scale);
+            canvas.draw_points(drawnui::skia::canvas::PointMode::Points, points, &self.stroke);
+        }
+    }
+
+    fn arrows(&mut self) {
+        let (canvas, scale, scene, skin) = (self.canvas, self.scale, self.scene, self.scene.skin);
+        // Quiet arrows first, so the lit ones lie on top.
+        let mut order: Vec<usize> = (0..scene.arrows.len()).collect();
+        order.sort_by_key(|&i| (self.lit(&scene.arrows[i]) == Some(true), scene.arrows[i].last_ms));
+        let mut numbers: Vec<(Point, usize, u32)> = Vec::new();
+        for i in order {
+            let (a, Some(route)) = (&scene.arrows[i], &scene.routes[i]) else { continue };
+            let color = scene.agents[a.from].kind.color(skin);
+            let alpha = match self.lit(a) {
+                Some(true) => 1.0,
+                Some(false) => 0.10,
+                None if scene.now.saturating_sub(a.last_ms) < FRESH_MS => 0.95,
+                None => 0.45,
+            };
+            let width = (1.2 + (a.count as f32).ln() * 0.75).min(5.5) * scale * if skin == Skin::Space { 0.6 } else { 1.0 };
+            let head = 6.0 * scale + width * 1.6;
+            // The line ends inside the head.
+            let length = route.length();
+            let back = (length - head * 0.8).max(length * 0.2);
+            let line = route.path(0.0, back);
+            if skin == Skin::Nature {
+                // Its shadow on the water, and leaves along it.
+                self.stroke.set_color(hex(0x021514)).set_alpha_f(alpha * 0.35).set_stroke_width(width + 3.5 * scale);
+                canvas.draw_path(&line, &self.stroke);
+                self.fill.set_color(hex(mix(0x7DBB5A, color, 0.18))).set_alpha_f(alpha * 0.9);
+                let gap = 30.0 * scale;
+                for n in 1..(back / gap) as i32 {
+                    let (p, way) = route.at(n as f32 * gap);
+                    let out = if n % 2 == 0 { 1.0 } else { -1.0 };
+                    let at = |along: f32, side: f32| Point::new(p.x + (way.x * along - way.y * side * out) * scale, p.y + (way.y * along + way.x * side * out) * scale);
+                    let mut leaf = PathBuilder::new();
+                    leaf.move_to(p).quad_to(at(0.5, 6.0), at(8.0, 8.5)).quad_to(at(7.5, 2.0), p);
+                    canvas.draw_path(&leaf.close().detach(), &self.fill);
+                }
+            } else if skin != Skin::Classic {
+                // Light around it, added to what is behind.
+                self.stroke.set_blend_mode(BlendMode::Plus).set_color(hex(color));
+                for (wide, part) in [(10.0, 0.10), (4.0, 0.20)] {
+                    self.stroke.set_alpha_f(alpha * part).set_stroke_width(width + wide * scale);
+                    canvas.draw_path(&line, &self.stroke);
+                }
+                self.stroke.set_blend_mode(BlendMode::SrcOver);
+            }
+            let core = if skin == Skin::Classic { color } else { mix(color, 0xFFFFFF, 0.25) };
+            self.stroke.set_color(hex(core)).set_alpha_f(alpha).set_stroke_width(width);
+            canvas.draw_path(&line, &self.stroke);
+            let (tip, _) = route.at(length);
+            let (base, _) = route.at(length - head);
+            let (ux, uy) = ((tip.x - base.x) / head, (tip.y - base.y) / head);
+            self.fill.set_color(hex(core)).set_alpha_f(alpha);
+            if skin == Skin::Circuit {
+                // A solder pad.
+                canvas.draw_circle(tip, 3.4 * scale, &self.fill);
+                self.fill.set_color(hex(0x07140F)).set_alpha_f(1.0);
+                canvas.draw_circle(tip, 1.4 * scale, &self.fill);
+            }
+            let wing = head * 0.5;
+            let mut arrow = PathBuilder::new();
+            let tip = if skin == Skin::Circuit { route.at(length - 5.0 * scale).0 } else { tip };
+            let base = Point::new(tip.x - ux * head, tip.y - uy * head);
+            arrow.move_to(tip).line_to((base.x - uy * wing, base.y + ux * wing)).line_to((base.x + uy * wing, base.y - ux * wing)).close();
+            self.fill.set_color(hex(core)).set_alpha_f(alpha);
+            canvas.draw_path(&arrow.detach(), &self.fill);
+            // How many: on the lit arrows, or on all while there are few.
+            if self.numbered(a) {
+                numbers.push((route.at(length * NUMBER_AT).0, a.count, color));
+            }
+        }
+        let Some(font) = self.font else { return };
+        for (at, count, color) in numbers {
+            let text = count.to_string();
+            let (w, h) = (font.measure_str(&text, None).0 + 10.0 * scale, 16.0 * scale);
+            self.fill.set_color(hex(skin.ink().ground)).set_alpha_f(if skin == Skin::Classic { 1.0 } else { 0.8 });
+            canvas.draw_rrect(round(Rect::from_xywh(at.x - w / 2.0, at.y - h / 2.0, w, h), h / 2.0), &self.fill);
+            self.fill.set_color(hex(color));
+            canvas.draw_str(&text, (at.x - w / 2.0 + 5.0 * scale, at.y + 4.0 * scale), font, &self.fill);
+        }
+    }
+
+    /// Whether an arrow shows how many messages it carried.
+    fn numbered(&self, a: &Arrow) -> bool {
+        self.lit(a).unwrap_or(self.scene.arrows.len() <= 20)
+    }
+
+    /// Light running along the arrows, more of it with more messages.
+    fn lights(&mut self) {
+        let (canvas, scale, scene, skin) = (self.canvas, self.scale, self.scene, self.scene.skin);
+        if skin == Skin::Space && scene.hub {
+            self.orbits();
+        }
+        let many = scene.arrows.len() > 30;
+        for (i, (a, route)) in scene.arrows.iter().zip(&scene.routes).enumerate() {
+            let (Some(route), false) = (route, self.lit(a) == Some(false)) else { continue };
+            let length = route.length();
+            let fresh = scene.now.saturating_sub(a.last_ms) < FRESH_MS;
+            // On a crowded map only the arrows in use now run.
+            if many && !fresh && self.lit(a).is_none() {
+                continue;
+            }
+            let (alpha, color) = (if fresh || self.lit(a) == Some(true) { 1.0 } else { 0.6 }, scene.agents[a.from].kind.color(skin));
+            let width = (1.2 + (a.count as f32).ln() * 0.75).min(5.5) * scale * 0.6;
+            let count = 1 + (a.count as f32).ln() as usize;
+            let time = self.seconds() * (46.0 + (i % 5) as f32 * 5.0) * scale / length;
+            let bright = hex(mix(color, 0xFFFFFF, 0.7));
+            for n in 0..count {
+                let run = (time + n as f32 / count as f32 + i as f32 * 0.37).fract() * length * 0.94;
+                // Not over its number.
+                if self.numbered(a) && (run - length * NUMBER_AT).abs() < 13.0 * scale {
+                    continue;
+                }
+                let (p, way) = route.at(run);
+                if skin == Skin::Circuit {
+                    self.stroke.set_color(bright).set_alpha_f(alpha).set_stroke_width(width + 1.6 * scale);
+                    canvas.draw_line((p.x - way.x * 4.0 * scale, p.y - way.y * 4.0 * scale), (p.x + way.x * 4.0 * scale, p.y + way.y * 4.0 * scale), &self.stroke);
+                } else {
+                    self.fill.set_color(bright).set_alpha_f(alpha);
+                    canvas.draw_circle(p, width * 0.5 + 0.9 * scale, &self.fill);
+                }
+            }
+        }
+        self.fill.set_alpha_f(1.0);
+    }
+
+    /// What the agents are in this look, under their cards.
+    fn bodies(&mut self, art: &mut Art) {
+        let (canvas, scale, scene) = (self.canvas, self.scale, self.scene);
+        match scene.skin {
+            Skin::Classic => {}
+            Skin::Space => {
+                for (i, agent) in scene.agents.iter().enumerate() {
+                    let Spot { body: spot, name } = scene.spots[i];
+                    let (middle, color) = (spot.center(), agent.kind.color(Skin::Space));
+                    // The ball leaves room for its air or its ring.
+                    let radius = spot.width() * 0.36;
+                    let (glow, strong) = if agent.kind == Kind::Claude { (radius * 3.4, 95) } else { (radius * 2.4, 50) };
+                    let c = hex(color);
+                    self.fill.set_blend_mode(BlendMode::Plus).set_alpha_f(1.0);
+                    self.fill.set_shader(radial(middle, glow, &[Color::from_argb(strong, c.r(), c.g(), c.b()), Color::from_argb(strong / 4, c.r(), c.g(), c.b()), Color::from_argb(0, c.r(), c.g(), c.b())]));
+                    canvas.draw_circle(middle, glow, &self.fill);
+                    self.fill.set_shader(None).set_blend_mode(BlendMode::SrcOver);
+                    self.shade(name, Color::from_argb(150, 3, 5, 12));
+                    self.fill.set_color(Color::WHITE);
+                    let side = (radius * 4.0).ceil() as i32;
+                    let seed = agent.key.bytes().fold(7_i32, |h, b| h.wrapping_mul(31).wrapping_add(b as i32));
+                    let image = art.planets.entry((agent.key.clone(), side)).or_insert_with(|| planet(agent.kind, hash(seed, 1, 1) * 40.0, side));
+                    if let Some(image) = image {
+                        canvas.draw_image_rect(image, None, Rect::from_xywh(middle.x - radius * 2.0, middle.y - radius * 2.0, radius * 4.0, radius * 4.0), &self.fill);
+                    }
+                    if scene.lit == Some(i) {
+                        self.brackets(grown(spot, 4.0 * scale), color);
+                    }
+                }
+                // Windows of many sizes leave pictures nobody shows.
+                if art.planets.len() > 120 {
+                    art.planets.clear();
+                }
+            }
+            Skin::Nature => {
+                for (i, agent) in scene.agents.iter().enumerate() {
+                    let Spot { body, name } = scene.spots[i];
+                    let (middle, radius) = (body.center(), body.width() / 2.0);
+                    let seed = agent.key.bytes().fold(7_i32, |h, b| h.wrapping_mul(31).wrapping_add(b as i32));
+                    let turn = hash(seed, 2, 2) * 360.0;
+                    self.shade(name, Color::from_argb(165, 2, 22, 21));
+                    lily_pad(canvas, Point::new(middle.x + radius * 0.95, middle.y - radius * 0.10), radius * 0.55, turn + 70.0, 0.8);
+                    lily_pad(canvas, middle, radius * 1.12, turn, 1.0);
+                    lotus(canvas, middle, radius * 0.86, agent.kind.color(Skin::Nature), turn);
+                    if scene.lit == Some(i) {
+                        self.stroke.set_color(hex(0xF4FFE6));
+                        for (out, alpha) in [(1.28, 0.75), (1.46, 0.35)] {
+                            self.stroke.set_alpha_f(alpha).set_stroke_width(1.5 * scale);
+                            canvas.draw_circle(middle, radius * out, &self.stroke);
+                        }
+                    }
+                }
+            }
+            Skin::Circuit => {
+                for card in &scene.cards {
+                    // Gold legs on all four sides, then the body's shadow.
+                    self.fill.set_color(hex(0xC9A54A));
+                    let (pitch, leg, wide) = (9.0 * scale, 5.0 * scale, 3.6 * scale);
+                    let mut x = card.left + pitch;
+                    while x < card.right - pitch * 0.6 {
+                        canvas.draw_rect(Rect::from_xywh(x - wide / 2.0, card.top - leg, wide, card.height() + leg * 2.0), &self.fill);
+                        x += pitch;
+                    }
+                    let mut y = card.top + pitch;
+                    while y < card.bottom - pitch * 0.6 {
+                        canvas.draw_rect(Rect::from_xywh(card.left - leg, y - wide / 2.0, card.width() + leg * 2.0, wide), &self.fill);
+                        y += pitch;
+                    }
+                    self.fill.set_color(hex(0x000000)).set_alpha_f(0.35);
+                    canvas.draw_rrect(round(card.with_offset((0.0, 2.5 * scale)), 3.0 * scale), &self.fill);
+                }
+            }
+        }
+    }
+
+    /// Darker behind a name, with no edge.
+    fn shade(&mut self, name: Rect, color: Color) {
+        let by = -3.0 * self.scale;
+        self.fill.set_color(color).set_mask_filter(MaskFilter::blur(BlurStyle::Normal, 7.0 * self.scale, None));
+        self.canvas.draw_rrect(round(grown(name, by), 8.0 * self.scale), &self.fill);
+        self.fill.set_mask_filter(None);
+    }
+
+    /// The orbit the others stand on, and a turning scale around the middle.
+    fn orbits(&mut self) {
+        let (canvas, scale, time, scene) = (self.canvas, self.scale, self.seconds(), self.scene);
+        let middle = scene.spots[0].body.center();
+        let (mut rx, mut ry) = (0.0_f32, 0.0_f32);
+        for spot in &scene.spots {
+            rx = rx.max((spot.body.center_x() - middle.x).abs());
+            ry = ry.max((spot.body.center_y() - middle.y).abs());
+        }
+        for (part, alpha) in [(1.0, 0.22), (0.66, 0.10)] {
+            self.stroke.set_color(hex(0x8FC7FF)).set_alpha_f(alpha).set_stroke_width(1.0 * scale);
+            canvas.draw_oval(Rect::new(middle.x - rx * part, middle.y - ry * part, middle.x + rx * part, middle.y + ry * part), &self.stroke);
+        }
+        let radius = scene.spots[0].body.width() * 0.72;
+        let around = |r: f32| Rect::new(middle.x - r, middle.y - r, middle.x + r, middle.y + r);
+        self.stroke.set_alpha_f(0.55).set_stroke_width(1.2 * scale);
+        for i in 0..3 {
+            canvas.draw_arc(around(radius), time * 14.0 + i as f32 * 120.0, 74.0, false, &self.stroke);
+        }
+        self.stroke.set_alpha_f(0.35);
+        for i in 0..36 {
+            let angle = (i as f32 * 10.0 - time * 6.0).to_radians();
+            let long = if i % 9 == 0 { 7.0 } else { 3.0 } * scale;
+            let (c, s) = (angle.cos(), angle.sin());
+            let r = radius + 5.0 * scale;
+            canvas.draw_line((middle.x + c * r, middle.y + s * r), (middle.x + c * (r + long), middle.y + s * (r + long)), &self.stroke);
+        }
+    }
+
+    /// The four corners of a target sight.
+    fn brackets(&mut self, r: Rect, color: u32) {
+        let long = 9.0 * self.scale;
+        self.stroke.set_color(hex(mix(color, 0xFFFFFF, 0.4))).set_alpha_f(0.95).set_stroke_width(1.5 * self.scale);
+        for (x, y, dx, dy) in [(r.left, r.top, 1.0, 1.0), (r.right, r.top, -1.0, 1.0), (r.right, r.bottom, -1.0, -1.0), (r.left, r.bottom, 1.0, -1.0)] {
+            let mut path = PathBuilder::new();
+            path.move_to((x + dx * long, y)).line_to((x, y)).line_to((x, y + dy * long));
+            self.canvas.draw_path(&path.detach(), &self.stroke);
+        }
+    }
+
+    /// The messages under way, over everything: what flies, a ring where it arrives, its words.
+    fn flights(&mut self) {
+        let (canvas, scale, scene, skin) = (self.canvas, self.scale, self.scene, self.scene.skin);
+        let ink = skin.ink();
+        let place = |key: &str| scene.agents.iter().position(|a| a.key == key);
+        for f in scene.flights.iter().filter(|f| f.start > 0.0 && scene.time >= f.start) {
+            let (Some(from), Some(to)) = (place(&f.from), place(&f.to)) else { continue };
+            let Some(route) = scene.arrows.iter().position(|a| (a.from, a.to) == (from, to)).and_then(|i| scene.routes[i].as_ref()) else { continue };
+            let (age, color, length) = (scene.time - f.start, scene.agents[from].kind.color(skin), route.length());
+            let words = self.font.filter(|_| !f.words.is_empty());
+            if let Some(font) = words {
+                let alpha = ((age / 200.0).min((WORDS_MS - age) / 500.0) as f32).clamp(0.0, 1.0);
+                let size = Size::new(font.measure_str(&f.words, None).0 + 18.0 * scale, 24.0 * scale);
+                let place = words_place(route, size, &scene.cards, self.rect, scale);
+                let bubble = round(place, if skin == Skin::Classic { 8.0 } else { 3.0 } * scale);
+                self.fill.set_color(hex(if skin == Skin::Classic { pal().panel } else { ink.card })).set_alpha_f(alpha * if skin == Skin::Classic { 1.0 } else { 0.9 });
+                canvas.draw_rrect(bubble, &self.fill);
+                self.stroke.set_color(hex(color)).set_alpha_f(alpha).set_stroke_width(1.2 * scale);
+                canvas.draw_rrect(bubble, &self.stroke);
+                self.fill.set_color(hex(ink.text)).set_alpha_f(alpha);
+                canvas.draw_str(&f.words, (place.left + 9.0 * scale, place.center_y() + 4.0 * scale), font, &self.fill);
+            }
+            let go = (age / FLIGHT_MS) as f32;
+            if go < 1.0 {
+                let run = |t: f32| route.at(ease(t.max(0.0)) * length);
+                let plus = if ink.dark { BlendMode::Plus } else { BlendMode::SrcOver };
+                self.fill.set_blend_mode(plus);
+                for i in (0..18).rev() {
+                    let k = 1.0 - i as f32 / 18.0;
+                    self.fill.set_color(hex(mix(color, 0xFFFFFF, 0.35 * k))).set_alpha_f(k * k * 0.9);
+                    canvas.draw_circle(run(go - i as f32 * 0.013).0, (1.2 + 3.0 * k) * scale, &self.fill);
+                }
+                self.fill.set_color(hex(color)).set_alpha_f(0.6).set_mask_filter(MaskFilter::blur(BlurStyle::Normal, 7.0 * scale, None));
+                let (p, way) = run(go);
+                canvas.draw_circle(p, 9.0 * scale, &self.fill);
+                self.fill.set_mask_filter(None).set_blend_mode(BlendMode::SrcOver);
+                if skin == Skin::Space {
+                    // A ship, its nose where it flies.
+                    let at = |along: f32, side: f32| Point::new(p.x + (way.x * along - way.y * side) * 1.5 * scale, p.y + (way.y * along + way.x * side) * 1.5 * scale);
+                    for (color, points) in [
+                        (0x6E8096, [(12.0, 0.0), (-3.0, 6.5), (-7.0, 6.0), (-4.0, 0.0)]),
+                        (0xC7D6E6, [(12.0, 0.0), (-3.0, -6.5), (-7.0, -6.0), (-4.0, 0.0)]),
+                        (0xF5FAFF, [(12.0, 0.0), (-1.0, 1.6), (-6.0, 0.0), (-1.0, -1.6)]),
+                    ] {
+                        let mut hull = PathBuilder::new();
+                        hull.move_to(at(points[0].0, points[0].1));
+                        for (along, side) in &points[1..] {
+                            hull.line_to(at(*along, *side));
+                        }
+                        self.fill.set_color(hex(color)).set_alpha_f(1.0);
+                        canvas.draw_path(&hull.close().detach(), &self.fill);
+                    }
+                }
+                if skin == Skin::Nature {
+                    self.butterfly(p, way, color);
+                }
+            } else if age < FLIGHT_MS + RING_MS {
+                let k = ((age - FLIGHT_MS) / RING_MS) as f32;
+                if skin.floats() {
+                    let middle = scene.spots[to].body.center();
+                    for (late, wide) in [(0.0, 3.0), (0.18, 1.5)] {
+                        let k = (k - late).max(0.0);
+                        self.stroke.set_color(hex(mix(color, 0xFFFFFF, 0.4))).set_alpha_f((1.0 - k) * 0.9).set_stroke_width(wide * scale);
+                        canvas.draw_circle(middle, (16.0 + ease(k) * 34.0) * scale, &self.stroke);
+                    }
+                } else {
+                    let by = k * 12.0 * scale;
+                    self.stroke.set_color(hex(color)).set_alpha_f(1.0 - k).set_stroke_width(2.5 * scale);
+                    canvas.draw_rrect(round(grown(scene.cards[to], by), 10.0 * scale + by), &self.stroke);
+                }
+            }
+        }
+    }
+}
+
+impl Pen<'_> {
+    /// Seen from above, its wings opening and closing.
+    fn butterfly(&mut self, p: Point, way: Point, color: u32) {
+        let (canvas, size) = (self.canvas, 1.55 * self.scale);
+        let flap = 0.30 + 0.70 * (self.seconds() * 13.0).sin().abs();
+        for (shadow, moved) in [(true, 9.0 * self.scale), (false, 0.0)] {
+            for out in [1.0, -1.0] {
+                let at = |along: f32, side: f32| {
+                    let side = side * out * flap;
+                    Point::new(p.x + (way.x * along - way.y * side) * size + moved * 0.6, p.y + (way.y * along + way.x * side) * size + moved)
+                };
+                let mut front = PathBuilder::new();
+                front.move_to(at(2.0, 0.0)).cubic_to(at(7.0, 3.0), at(10.0, 9.0), at(7.0, 12.0)).cubic_to(at(3.0, 13.5), at(-1.5, 8.0), at(-0.5, 0.0));
+                let mut hind = PathBuilder::new();
+                hind.move_to(at(0.0, 0.0)).cubic_to(at(-1.0, 5.0), at(-3.0, 9.5), at(-6.5, 8.5)).cubic_to(at(-10.0, 7.0), at(-7.0, 2.0), at(-2.0, 0.0));
+                let (front, hind) = (front.close().detach(), hind.close().detach());
+                self.fill.set_color(if shadow { Color::from_argb(80, 0, 12, 12) } else { hex(mix(color, 0xFFFFFF, 0.30)) });
+                canvas.draw_path(&hind, &self.fill);
+                if !shadow {
+                    self.fill.set_color(hex(color));
+                }
+                canvas.draw_path(&front, &self.fill);
+                if !shadow {
+                    self.stroke.set_color(hex(mix(color, 0x1A0F14, 0.75))).set_alpha_f(1.0).set_stroke_width(1.3 * self.scale);
+                    canvas.draw_path(&front, &self.stroke);
+                    canvas.draw_path(&hind, &self.stroke);
+                    self.fill.set_color(hex(0xFFF7DE));
+                    canvas.draw_circle(at(5.2, 8.2), 1.4 * size * flap, &self.fill);
+                }
+            }
+        }
+        self.stroke.set_color(hex(0x24161A)).set_stroke_width(2.4 * self.scale);
+        canvas.draw_line((p.x - way.x * 6.0 * size, p.y - way.y * 6.0 * size), (p.x + way.x * 5.0 * size, p.y + way.y * 5.0 * size), &self.stroke);
+    }
+}
+
+/// Where a message's words go: beside the middle of its arrow, off the arrow and off the cards.
+fn words_place(route: &Route, size: Size, cards: &[Rect], room: Rect, scale: f32) -> Rect {
+    let edge = 4.0 * scale;
+    let hits = |a: &Rect, b: &Rect| a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+    let mut best = (usize::MAX, Rect::default());
+    for away in [24.0, 48.0, 76.0, 110.0, 150.0] {
+        for (t, up) in [(0.5, 1.0), (0.5, -1.0), (0.3, 1.0), (0.3, -1.0), (0.7, 1.0), (0.7, -1.0)] {
+            let at = route.at(route.length() * t).0;
+            let x = (at.x - size.width / 2.0).clamp(room.left + edge, (room.right - size.width - edge).max(room.left + edge));
+            let y = (at.y + up * away * scale - size.height / 2.0).clamp(room.top + edge, (room.bottom - size.height - edge).max(room.top + edge));
+            let place = Rect::from_xywh(x, y, size.width, size.height);
+            let on_arrow = route.points.iter().filter(|p| inside(&grown(place, edge), **p)).count();
+            let cost = cards.iter().filter(|c| hits(c, &place)).count() * 100 + on_arrow;
+            if cost == 0 {
+                return place;
+            }
+            if cost < best.0 {
+                best = (cost, place);
+            }
+        }
+    }
+    best.1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ways_run_from_card_to_card() {
+        let (a, b, middle) = (Rect::from_xywh(0.0, 0.0, 100.0, 40.0), Rect::from_xywh(400.0, 300.0, 100.0, 40.0), Point::new(250.0, 170.0));
+        let half = |r: &Route| r.at(r.length() / 2.0).0;
+        let (there, back) = (curve(&a.into(), &b.into(), middle, false, 1.0).unwrap(), curve(&b.into(), &a.into(), middle, false, 1.0).unwrap());
+        assert!(!inside(&a, there.points[0]) && inside(&grown(b, 5.0), there.points[there.points.len() - 1]));
+        assert!((half(&there).x - half(&back).x).abs() > 5.0, "each direction has its own side");
+        let around = half(&curve(&a.into(), &b.into(), middle, true, 1.0).unwrap());
+        assert!((around.x - middle.x).hypot(around.y - middle.y) > 80.0, "it passes the agent in the middle");
+        let trace = trace(a, b, 5.0, 1.0).unwrap();
+        let straight = |w: &[Point]| { let (x, y) = ((w[1].x - w[0].x).abs(), (w[1].y - w[0].y).abs()); x < 0.01 || y < 0.01 || (x - y).abs() < 0.01 };
+        assert!(trace.points.windows(2).all(straight), "a trace runs straight or at 45°");
+    }
+}

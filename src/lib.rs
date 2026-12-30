@@ -8,6 +8,7 @@ mod tasks;
 mod codex;
 mod http;
 mod hub;
+mod graph;
 mod map;
 mod mcp;
 mod i18n;
@@ -29,6 +30,7 @@ use state::{Event, Rule, Session, Shared, Signal, State};
 use std::collections::HashMap;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, OnceLock};
+use std::rc::Rc;
 use worker::Cmd;
 
 const TICK_MS: f32 = 1000.0;
@@ -37,7 +39,7 @@ const TICK_MS: f32 = 1000.0;
 const SWITCH_WIDTH: f32 = 46.0;
 const SWITCH_HEIGHT: f32 = 22.0;
 const MENU_WIDTH: f32 = 260.0;
-const LANGUAGE_MENU_WIDTH: f32 = 220.0;
+const DROPDOWN_WIDTH: f32 = 220.0;
 /// The window title; the Windows side finds the app's window by it.
 pub(crate) const TITLE: &str = "Agent Signals";
 
@@ -88,7 +90,7 @@ struct App {
     /// The Answers screen while it is open, and the column its entries go in.
     answers: Option<AnswersView>,
     answers_list: Handle<SkiaLayout>,
-    /// The window's shell, and its route now: "" the list, "answers", "settings", "help".
+    /// The window's shell, and its route now: "" the list, "answers", "settings".
     shell: Handle<SkiaShell>,
     route: String,
     /// The list's filter: rows whose name, title, remote id or second line hold it; its field.
@@ -227,9 +229,8 @@ fn content(app: &mut App) -> Build<SkiaLayout> {
         })
         .root(main_page(app))
         .route("answers", |app: &mut App, _: &ShellArguments| answers_page(app))
-        .route("settings", |app: &mut App, _: &ShellArguments| settings_page(app))
-        .route("help", |_app: &mut App, _: &ShellArguments| help_page());
-    // The Agent map, while it is open, takes the window's right side.
+        .route("settings", |app: &mut App, _: &ShellArguments| settings_page(app));
+    // The Agent map or the help, while one is open, takes the window's right side.
     map::beside(app, shell)
 }
 
@@ -241,7 +242,7 @@ fn main_page(app: &mut App) -> Build<SkiaLayout> {
             SkiaRow::new().column(1).spacing(2).vertical_options(LayoutOptions::Center).accessibility_role(Aria::TOOLBAR).children((
                 icon_button(icons::WAYPOINTS, tr("Agent map"), tr("Shows live who sends messages to whom"), map::toggle),
                 icon_button(icons::SETTINGS, tr("Settings"), tr("Opens the settings"), open_settings),
-                icon_button(icons::CIRCLE_QUESTION_MARK, tr("Help"), tr("Opens the help"), open_help),
+                icon_button(icons::CIRCLE_QUESTION_MARK, tr("Help"), tr("Shows the help beside the list"), open_help),
             )),
         )),
         status_bar().row(2),
@@ -449,7 +450,8 @@ fn open_settings(app: &mut App, cx: &mut Cx) {
 }
 
 fn open_help(app: &mut App, cx: &mut Cx) {
-    open_screen(app, cx, "help");
+    close_popup(app, cx);
+    map::show(app, cx, map::Side::Help);
 }
 
 /// Slides a screen in over the list; from another screen, back to the list first.
@@ -464,7 +466,7 @@ fn open_screen(app: &mut App, cx: &mut Cx, route: &str) {
     cx.go_to(app.shell, route, true);
 }
 
-/// A screen of the shell (Settings, Help): Back and a title, then its content scrolling.
+/// A screen of the shell (Settings): Back and a title, then its content scrolling.
 fn screen(title: &str, body: Build<SkiaLayout>, scroll: Option<&mut Handle<SkiaScroll>>) -> Build<SkiaShape> {
     let mut unused = Handle::default();
     let scroll = scroll.unwrap_or(&mut unused);
@@ -479,15 +481,18 @@ fn screen(title: &str, body: Build<SkiaLayout>, scroll: Option<&mut Handle<SkiaS
                 back_button(),
                 label(title, 16).column(1).text_color(hex(pal().text)).vertical_options(LayoutOptions::Center).accessibility_role(Aria::HEADING),
             )),
-            SkiaScroll::new()
-                .fill()
-                .row(1)
-                .scroll_bar(SkiaScrollBar::new().is_draggable(true).thickness(6))
-                .scroll_bar_thumb_color(hex(pal().scroll_thumb))
-                .scroll_bar_track_color(Color::new(pal().scroll_track))
-                .assign(scroll)
-                .content(body.padding((0, 0, 12, 16))),
+            page(body).row(1).assign(scroll),
         )))
+}
+
+/// A page's content, scrolling.
+fn page(body: Build<SkiaLayout>) -> Build<SkiaScroll> {
+    SkiaScroll::new()
+        .fill()
+        .scroll_bar(SkiaScrollBar::new().is_draggable(true).thickness(6))
+        .scroll_bar_thumb_color(hex(pal().scroll_thumb))
+        .scroll_bar_track_color(Color::new(pal().scroll_track))
+        .content(body.padding((0, 0, 12, 16)))
 }
 
 /// A language by its own name, so anyone finds theirs whatever the app shows now; "System" says
@@ -500,8 +505,24 @@ fn language_name(code: &str) -> String {
     }
 }
 
-/// The Language dropdown: the current language and a chevron; the list opens under it.
-fn language_button() -> Build<SkiaShape> {
+/// A choice of a dropdown: its text, whether it is the current one, and what picking it does.
+struct Choice {
+    text: String,
+    chosen: Rc<dyn Fn(&App) -> bool>,
+    pick: Rc<dyn Fn(&mut App, &mut Cx)>,
+}
+
+impl Choice {
+    fn new(text: impl Into<String>, chosen: impl Fn(&App) -> bool + 'static, pick: impl Fn(&mut App, &mut Cx) + 'static) -> Choice {
+        Choice { text: text.into(), chosen: Rc::new(chosen), pick: Rc::new(pick) }
+    }
+}
+
+/// A dropdown: what it is for (when `titled`), the current choice and a chevron; the list opens
+/// under it. `scroll`: the page it scrolls with.
+fn dropdown(name: &'static str, titled: bool, current: impl Fn(&App) -> String + Clone + 'static, scroll: fn(&App) -> Handle<SkiaScroll>, choices: fn() -> Vec<Choice>) -> Build<SkiaShape> {
+    let shown = current.clone();
+    let title = label(name, 13).text_color(hex(pal().text_soft)).vertical_options(LayoutOptions::Center).is_visible(titled);
     SkiaShape::new()
         .corner_radius(6)
         .stroke_width(1.55)
@@ -509,54 +530,51 @@ fn language_button() -> Build<SkiaShape> {
         .padding((10, 5, 8, 5))
         .vertical_options(LayoutOptions::Center)
         .accessibility_role(Aria::BUTTON)
-        .observe(|me, app: &App| me.set_accessibility_label(format!("{}: {}", tr("Language"), language_name(&app.language))))
+        .observe(move |me, app: &App| me.set_accessibility_label(format!("{name}: {}", current(app))))
         .on_hovered(|me, _app: &mut App, _cx, over| {
             me.set_background_color(if over { hex(mix(pal().bg, pal().hover_toward, pal().hover_control)) } else { Color::TRANSPARENT });
         })
-        .on_tapped(|me, app: &mut App, cx| {
+        .on_tapped(move |me, app: &mut App, cx| {
             close_popup(app, cx);
             // Under the button, right edges together: the list stays inside the window. The
             // button's rect is in layout pixels, before the page's scroll (0 at the start,
             // negative scrolled down).
             let s = me.base().scale.max(0.1);
             let r = me.base().rect;
-            let scrolled = cx.find::<SkiaScroll>(app.settings_scroll).map_or(0.0, |sc| sc.viewport_offset_y());
-            let anchor = drawnui::skia::Rect::new(r.right / s - LANGUAGE_MENU_WIDTH, r.top / s + scrolled, r.right / s, r.bottom / s + scrolled);
+            let scrolled = cx.find::<SkiaScroll>(scroll(app)).map_or(0.0, |sc| sc.viewport_offset_y());
+            let anchor = drawnui::skia::Rect::new(r.right / s - DROPDOWN_WIDTH, r.top / s + scrolled, r.right / s, r.bottom / s + scrolled);
             let options = PopupWindowOptions { cpu: true, ..Default::default() };
-            app.popup = Some(cx.open_popup_window(language_menu(), anchor, options));
+            app.popup = Some(cx.open_popup_window(choice_menu(name, choices()), anchor, options));
         })
         .children(SkiaRow::new().spacing(6).vertical_options(LayoutOptions::Center).children((
-            label("", 13).vertical_options(LayoutOptions::Center).observe(|me, app: &App| me.set_text(language_name(&app.language))),
+            title,
+            label("", 13).vertical_options(LayoutOptions::Center).observe(move |me, app: &App| me.set_text(shown(app))),
             SkiaSvg::from_string(icons::CHEVRON_DOWN).width_request(14).height_request(14).tint_color(hex(pal().text_soft)).vertical_options(LayoutOptions::Center),
         )))
 }
 
-/// The language list: System first, then every language; the current one carries a check.
-fn language_menu() -> Build<SkiaShape> {
-    let codes = std::iter::once("").chain(i18n::LANGUAGES.iter().map(|&(code, _)| code));
-    let items: Vec<_> = codes
-        .map(|code| {
+/// The list of a dropdown; the current choice carries a check.
+fn choice_menu(name: &str, choices: Vec<Choice>) -> Build<SkiaShape> {
+    let items: Vec<_> = choices
+        .into_iter()
+        .map(|Choice { text, chosen, pick }| {
+            let checked = chosen.clone();
             SkiaShape::new()
                 .corner_radius(6)
                 .fill_x()
                 .padding((10, 8, 12, 8))
                 .accessibility_role(Aria::MENU_ITEM_RADIO)
-                .accessibility_label(language_name(code))
-                .observe(move |me, app: &App| me.set_accessibility_is_pressed(Some(app.language == code)))
+                .accessibility_label(text.clone())
+                .observe(move |me, app: &App| me.set_accessibility_is_pressed(Some(chosen(app))))
                 .on_hovered(hover_item)
                 .on_tapped(move |_me, app: &mut App, cx| {
                     close_popup(app, cx);
-                    if app.language != code {
-                        app.language = code.to_string();
-                        save_settings(app);
-                        i18n::set(code);
-                        rebuild(app, cx);
-                    }
+                    pick(app, cx);
                 })
                 .children(SkiaRow::new().spacing(8).children((
                     // The check's place stays when it is not there, so the names line up.
-                    label("", 14).width_request(14).observe(move |me, app: &App| me.set_text(if app.language == code { "✓" } else { "" })),
-                    label(&language_name(code), 14),
+                    label("", 14).width_request(14).observe(move |me, app: &App| me.set_text(if checked(app) { "✓" } else { "" })),
+                    label(&text, 14),
                 )))
         })
         .collect();
@@ -565,9 +583,26 @@ fn language_menu() -> Build<SkiaShape> {
         .background_color(hex(pal().panel))
         .stroke_color(hex(pal().border))
         .stroke_width(1.55)
-        .width_request(LANGUAGE_MENU_WIDTH)
+        .width_request(DROPDOWN_WIDTH)
         .padding((4, 4, 4, 4))
-        .children(SkiaStack::new().accessibility_role(Aria::MENU).accessibility_label(tr("Language")).children(items))
+        .children(SkiaStack::new().accessibility_role(Aria::MENU).accessibility_label(name).children(items))
+}
+
+/// System first, then every language.
+fn languages() -> Vec<Choice> {
+    std::iter::once("")
+        .chain(i18n::LANGUAGES.iter().map(|&(code, _)| code))
+        .map(|code| {
+            Choice::new(language_name(code), move |app| app.language == code, move |app, cx| {
+                if app.language != code {
+                    app.language = code.to_string();
+                    save_settings(app);
+                    i18n::set(code);
+                    rebuild(app, cx);
+                }
+            })
+        })
+        .collect()
 }
 
 /// A section title inside a screen.
@@ -645,6 +680,7 @@ fn save_settings(app: &App) {
     st.show_usage = app.show_usage;
     st.wake_codex = app.wake_codex;
     st.wake_claude = app.wake_claude;
+    st.map_skin = app.map.skin().name().into();
     st.connect_seen = app.connect_seen;
     st.settings_changed();
 }
@@ -675,7 +711,7 @@ fn settings_page(app: &mut App) -> Build<SkiaShape> {
             )),
             SkiaGrid::new().fill_x().column_definitions("*, Auto").margin((0, 6, 0, 0)).children((
                 label(tr("Language"), 14).text_color(hex(pal().text)).vertical_options(LayoutOptions::Center),
-                language_button().column(1),
+                dropdown(tr("Language"), false, |app| language_name(&app.language), |app| app.settings_scroll, languages).column(1),
             )),
             )),
             SkiaStack::new().spacing(10).children((
@@ -865,11 +901,11 @@ fn dot_line(color: u32, text: &str) -> Build<SkiaLayout> {
     ))
 }
 
-/// Help: what the colors mean, what clicks and keys do, and where agents talk to the app.
-fn help_page() -> Build<SkiaShape> {
+/// Help, at the right of the list: what the colors mean, what clicks and keys do, and where agents
+/// talk to the app.
+fn help_page() -> Build<SkiaScroll> {
     let text = |t: &str| label(t, 13).text_color(hex(pal().text_body)).accessibility_role(Aria::TEXT);
-    screen(
-        tr("Help"),
+    page(
         SkiaStack::new().spacing(16).children((
             SkiaStack::new().spacing(6).children((
             heading(tr("The rows")),
@@ -888,6 +924,10 @@ fn help_page() -> Build<SkiaShape> {
             SkiaStack::new().spacing(6).children((
             heading(tr("Answers")),
             text(tr("Every question you asked in a session with Claude's answer, newest first. Search them, open one to read or copy it, pin the ones that matter so they stay on top. Right-click an answer to open, pin or copy it.")),
+            )),
+            SkiaStack::new().spacing(6).children((
+            heading(tr("Agent map")),
+            text(tr("Shows live who sends messages to whom. Click an agent, or its row in the list, to put it in the middle with everybody it talks to; click it once more to see everybody again.")),
             )),
             SkiaStack::new().spacing(6).children((
             heading(tr("Keys")),
@@ -914,7 +954,6 @@ fn help_page() -> Build<SkiaShape> {
             )),
             )),
         )),
-        None,
     )
 }
 
@@ -1984,7 +2023,9 @@ fn session_row(pid: u32, name: String) -> Build<SkiaShape> {
             };
             let agent = if s.codex { ", Codex" } else { "" };
             me.set_accessibility_label(format!("{}{agent}, {status}{place}", s.name));
-            let hint = if s.vscode {
+            let hint = if app.map.offers(&s.name) {
+                tr("Shows it in the middle of the Agent map")
+            } else if s.vscode {
                 tr("Brings its VS Code window to the front")
             } else if s.background {
                 tr("Runs in the background; a click opens it in a terminal tab")
@@ -2007,8 +2048,9 @@ fn session_row(pid: u32, name: String) -> Build<SkiaShape> {
             app.button = gesture.button;
             false
         })
-        .on_tapped(move |_me, app: &mut App, _cx| {
-            if app.button == MouseButton::Left {
+        .on_tapped(move |_me, app: &mut App, cx| {
+            // While the Agent map is open the first click puts the agent in its middle.
+            if app.button == MouseButton::Left && !map::center(app, cx, &focus) {
                 let _ = app.tx.send(Cmd::Focus(focus.clone()));
             }
         })
@@ -2133,8 +2175,9 @@ fn closed_row(id: String, name: String) -> Build<SkiaShape> {
             app.button = gesture.button;
             false
         })
-        .on_tapped(move |_me, app: &mut App, _cx| {
-            if app.button == MouseButton::Left {
+        .on_tapped(move |_me, app: &mut App, cx| {
+            let label = app.inactive(&reopen).map_or(String::new(), |s| s.label.clone());
+            if app.button == MouseButton::Left && !map::center(app, cx, &label) {
                 let _ = app.tx.send(Cmd::ReopenOne(reopen.clone()));
             }
         })
@@ -2276,6 +2319,7 @@ fn sync(app: &mut App, cx: &mut Cx) {
         app.show_usage = st.show_usage;
         app.wake_codex = st.wake_codex;
         app.wake_claude = st.wake_claude;
+        app.map.wear(graph::Skin::of(&st.map_skin));
         app.connect_seen = st.connect_seen;
         app.connecting = st.connecting;
         app.connect_note = st.connect_note.clone();
@@ -2494,6 +2538,7 @@ pub fn run() {
                 .on_key_down(|app: &mut App, event, cx| {
                     match &*event.key {
                         "Escape" if !app.route.is_empty() => go_back(app, cx),
+                        "Escape" => return map::escape(app, cx),
                         "Comma" if event.keyboard.is_control_pressed() => open_settings(app, cx),
                         "F1" => open_help(app, cx),
                         _ => return false,

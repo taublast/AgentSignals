@@ -219,6 +219,8 @@ pub struct State {
     pub pinned: std::collections::BTreeSet<String>,
     /// Idle Claude Code sessions are woken through their inbox when a message waits for them.
     pub wake_claude: bool,
+    /// The Agent map's look.
+    pub map_skin: String,
     /// Idle Codex threads get an inbox check queued when a message waits for them.
     pub wake_codex: bool,
     /// The user answered the "Connect agents" banner (connected or Later): it stays away.
@@ -282,6 +284,8 @@ struct Settings {
     connect_seen: bool,
     #[serde(default = "yes")]
     wake_claude: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    map_skin: String,
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pinned: std::collections::BTreeSet<String>,
 }
@@ -301,7 +305,7 @@ fn yes() -> bool {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { tints: Default::default(), skipped_update: String::new(), theme: dark(), language: String::new(), detect_questions: true, check_updates: true, allow_start: false, start_mode: ask(), show_usage: false, wake_codex: None, connect_seen: false, wake_claude: true, pinned: Default::default() }
+        Settings { tints: Default::default(), skipped_update: String::new(), theme: dark(), language: String::new(), detect_questions: true, check_updates: true, allow_start: false, start_mode: ask(), show_usage: false, wake_codex: None, connect_seen: false, wake_claude: true, map_skin: String::new(), pinned: Default::default() }
     }
 }
 
@@ -340,6 +344,7 @@ impl State {
             connect_seen: settings.connect_seen || crate::setup::already_connected(),
             pinned: settings.pinned,
             wake_claude: settings.wake_claude,
+            map_skin: settings.map_skin,
             ..State::default()
         }
     }
@@ -383,6 +388,7 @@ impl State {
             connect_seen: self.connect_seen,
             pinned: self.pinned.clone(),
             wake_claude: self.wake_claude,
+            map_skin: self.map_skin.clone(),
         };
         save_later(settings_path(), serde_json::to_vec_pretty(&settings).unwrap());
     }
