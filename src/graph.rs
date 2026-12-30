@@ -20,7 +20,7 @@ const RING_MS: f64 = 800.0;
 /// Where on its arrow the number of messages stands.
 const NUMBER_AT: f32 = 0.42;
 /// An arrow used this recently is drawn at full strength.
-const FRESH_MS: u64 = 10 * 60_000;
+const FRESH_MS: u64 = 2 * 60_000;
 
 /// How the map looks. All but `Classic` are dark in every theme, and always move a little.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -174,13 +174,14 @@ pub struct Scene {
 }
 
 impl Scene {
-    fn fresh(&self, a: &Arrow) -> bool {
+    /// Whether a message went over it just now: only such an arrow moves, picked out or not.
+    pub fn fresh(&self, a: &Arrow) -> bool {
         self.now.saturating_sub(a.last_ms) < FRESH_MS
     }
 
     /// Whether frames are needed while nobody writes: the look lives, or arrows in use march.
     pub fn moves(&self) -> bool {
-        self.skin.floats() || self.lit.is_some() || self.lit_pair.is_some() || self.arrows.iter().any(|a| self.fresh(a)) || self.agents.iter().any(|a| a.works)
+        self.skin.floats() || self.arrows.iter().any(|a| self.fresh(a)) || self.agents.iter().any(|a| a.works)
     }
 
     /// The agents go from where they stand now to their new places; new ones come out of the middle.
@@ -1223,12 +1224,12 @@ impl Pen<'_> {
         self.lit(a).unwrap_or(self.scene.arrows.len() <= 20)
     }
 
-    /// Whether an arrow is in use: written on lately, or picked out.
+    /// A message went over it just now, and it is not a quiet one beside the agent picked out.
     fn marches(&self, a: &Arrow) -> bool {
-        self.lit(a).unwrap_or(self.scene.fresh(a))
+        self.scene.fresh(a) && self.lit(a) != Some(false)
     }
 
-    /// The arrows in use are dashed from end to end, and all their dashes go from sender to receiver.
+    /// Arrows with a message just now are dashed from end to end, and all their dashes go from sender to receiver.
     fn march(&self) {
         let (scale, scene, skin) = (self.scale, self.scene, self.scene.skin);
         let (dash, step) = (11.0 * scale, 19.0 * scale);

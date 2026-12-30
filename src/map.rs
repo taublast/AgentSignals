@@ -286,6 +286,17 @@ pub fn refresh(app: &mut App, cx: &mut Cx) {
         return;
     }
     let now = state::now_ms();
+    // An arrow comes to rest on time, not with the next message.
+    let rests = {
+        let mut scene = app.map.scene.borrow_mut();
+        let fresh = |scene: &Scene| scene.arrows.iter().filter(|a| scene.fresh(a)).count();
+        let before = fresh(&scene);
+        scene.now = now;
+        fresh(&scene) != before
+    };
+    if rests {
+        redraw(app, cx, Dirty::DRAW);
+    }
     // The minute counts too: messages get older than the chosen time.
     let room = room(app);
     let key = (traffic::version(), app.seen, now / 60_000, app.map.hours, room, app.map.selected.as_ref().map(|s| s.0.clone()), traffic::loading());
@@ -492,7 +503,6 @@ fn light(app: &mut App, cx: &mut Cx) {
         scene.lit_pair = pair;
         scene.lit = agent;
     }
-    animate(app, cx);
     redraw(app, cx, Dirty::DRAW);
 }
 
@@ -956,6 +966,14 @@ mod tests {
         rest(&mut host);
         assert!(host.ui.state.map.scene.borrow().flights.is_empty(), "the frames stop with the last message");
 
+        {
+            // Two minutes later the arrow stands still, also with one of its agents picked out.
+            let mut scene = host.ui.state.map.scene.borrow_mut();
+            let (last, now) = (scene.arrows.iter().map(|a| a.last_ms).max().unwrap(), scene.now);
+            let mut moving = |now: u64| { scene.now = now; scene.arrows.iter().filter(|a| scene.fresh(a)).count() };
+            assert!(moving(last + 119_000) > 0 && moving(last + 121_000) == 0);
+            scene.now = now;
+        }
         // What a tap on its card does; the host's own tap waits until nothing moves.
         select(&mut host.ui.state, &mut host.ui.tree.cx(), Some(("release".into(), "release".into(), Kind::Claude)));
         host.ui.state_changed();
