@@ -213,6 +213,13 @@ fn pid_of(id: &str) -> u32 {
     0x8000_0000 | hash
 }
 
+/// The names of all threads Codex ever named, by id.
+pub fn names() -> HashMap<String, String> {
+    let mut index = Codex::default();
+    index.read_index();
+    index.names.into_iter().collect()
+}
+
 #[derive(Default)]
 pub struct Codex {
     /// session_index.jsonl's length when read, and its threads (id, name), the last named last.

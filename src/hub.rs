@@ -1036,9 +1036,22 @@ pub mod mailbox {
         let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path).map_err(|e| err("io", e.to_string()))?;
         writeln!(f, "{}", serde_json::to_string(&letter).unwrap()).map_err(|e| err("io", e.to_string()))?;
         drop(f);
+        crate::traffic::sent(session, &letter.message_id, &letter.from, &letter.text, at_ms, false);
         *g += 1;
         ARRIVED.notify_all();
         Ok((letter.message_id, true))
+    }
+
+    /// Gives every kept message to the Agent map, once at start. No message can arrive in between.
+    pub fn report_all() {
+        let _g = LOCK.lock().unwrap();
+        let Ok(files) = std::fs::read_dir(crate::state::data_dir().join("mailbox")) else { return };
+        for path in files.flatten().map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "jsonl")) {
+            let Some(session) = path.file_stem().and_then(|s| s.to_str()) else { continue };
+            for l in load(session) {
+                crate::traffic::sent(session, &l.message_id, &l.from, &l.text, l.at_ms, l.read);
+            }
+        }
     }
 
     pub fn unread(session: &str) -> usize {
@@ -1054,6 +1067,7 @@ pub mod mailbox {
         if list.iter().any(|l| !l.read) {
             list.iter_mut().for_each(|l| l.read = true);
             save(session, &list)?;
+            crate::traffic::read(session);
         }
         Ok(out
             .into_iter()

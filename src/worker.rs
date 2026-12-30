@@ -24,6 +24,8 @@ pub enum Cmd {
     /// A background job's name and process.
     StopJob(String, u32),
     Topmost(bool),
+    /// The window this many points wider and higher (negative: smaller), kept on its screen.
+    Grow(f32, f32),
     /// The window's title bar in the app's theme: dark or light, `None` as the system's.
     TitleBar(Option<bool>),
     /// The app's window exists: settle what the window gets once (no maximize).
@@ -495,6 +497,7 @@ fn command(signals: &Signals, shared: &Shared, memory: &mut Memory, tx: &Sender<
             shared.lock().unwrap().log(Event { id: String::new(), at_ms: state::now_ms(), pid, session: name, kind: "close".into(), busy_ms: 0, fired });
         }
         Cmd::Topmost(on) => platform::set_topmost(on),
+        Cmd::Grow(width, height) => platform::grow_window(width, height),
         Cmd::TitleBar(dark) => platform::set_title_bar(dark),
         Cmd::WindowReady => platform::no_maximize(),
         Cmd::ReopenFolder(folder) => {
@@ -790,7 +793,6 @@ fn session_of(v: &Value, pid: u32, background: bool) -> Session {
 /// last 512 KB hold the current ones.
 // ponytail: a title older than the last 512 KB is missed; read further back if that shows up.
 fn transcript_titles(cwd: &str, session_id: &str) -> (Option<String>, Option<String>) {
-    use std::io::{Read, Seek, SeekFrom};
     if session_id.is_empty() {
         return (None, None);
     }
@@ -800,6 +802,12 @@ fn transcript_titles(cwd: &str, session_id: &str) -> (Option<String>, Option<Str
         .join("projects")
         .join(slug)
         .join(format!("{session_id}.jsonl"));
+    titles_of(&path)
+}
+
+/// The custom and the AI title at the end of a transcript.
+pub(crate) fn titles_of(path: &std::path::Path) -> (Option<String>, Option<String>) {
+    use std::io::{Read, Seek, SeekFrom};
     let Ok(mut file) = std::fs::File::open(path) else { return (None, None) };
     let len = file.metadata().map_or(0, |m| m.len());
     let _ = file.seek(SeekFrom::Start(len.saturating_sub(512 * 1024)));

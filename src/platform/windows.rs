@@ -19,7 +19,7 @@ use windows::Win32::UI::Accessibility::{
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FLASHW_ALL, FLASHW_TIMERNOFG, FLASHWINFO, FlashWindowEx, GetClassNameW, GetWindowTextW,
     GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, IsWindowVisible, MB_ICONERROR, MB_OK, MessageBoxW, SW_RESTORE, SWP_NOACTIVATE, SWP_NOMOVE,
-    GWL_STYLE, GetWindowLongPtrW, SWP_FRAMECHANGED, SWP_NOZORDER, SetWindowLongPtrW, WS_MAXIMIZEBOX, SWP_NOSIZE, SetForegroundWindow, SetWindowPos, ShowWindow,
+    GWL_STYLE, GetWindowLongPtrW, SWP_FRAMECHANGED, SWP_NOZORDER, SetWindowLongPtrW, WS_MAXIMIZEBOX, SWP_NOSIZE, SWP_ASYNCWINDOWPOS, GetWindowRect, SetForegroundWindow, SetWindowPos, ShowWindow,
 };
 use windows::Win32::System::Variant::VARIANT;
 use windows::core::{BOOL, HSTRING, w};
@@ -637,6 +637,40 @@ pub fn set_topmost(on: bool) {
     let after = if on { HWND_TOPMOST } else { HWND_NOTOPMOST };
     unsafe {
         let _ = SetWindowPos(hwnd, Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+}
+
+/// The app's window `width` x `height` points larger (negative: smaller), its top left corner kept
+/// where the screen has room; where it has none the window moves left or up, and back when it shrinks.
+pub fn grow_window(width: f32, height: f32) {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
+    use windows::Win32::UI::HiDpi::GetDpiForWindow;
+    /// Where the last growth left the window, and how far it moved it.
+    static MOVED: std::sync::Mutex<((i32, i32), (i32, i32))> = std::sync::Mutex::new(((0, 0), (0, 0)));
+    let Some(hwnd) = own_window() else { return };
+    let (mut now, mut info) = (RECT::default(), MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() });
+    unsafe {
+        if GetWindowRect(hwnd, &mut now).is_err() || !GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info).as_bool() {
+            return;
+        }
+        let scale = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
+        let screen = info.rcWork;
+        let w = (now.right - now.left + (width * scale) as i32).clamp(200, screen.right - screen.left);
+        let h = (now.bottom - now.top + (height * scale) as i32).clamp(200, screen.bottom - screen.top);
+        let mut moved = MOVED.lock().unwrap();
+        let (mut x, mut y) = (now.left, now.top);
+        if width > 0.0 {
+            // A window partly off the screen already stays there: only the new part has to fit.
+            x = x.min((screen.right - w).max(screen.left));
+            y = y.min((screen.bottom - h).max(screen.top));
+            *moved = ((x, y), (now.left - x, now.top - y));
+        } else if (x, y) == moved.0 {
+            (x, y) = (x + moved.1.0, y + moved.1.1);
+            *moved = Default::default();
+        }
+        // Asynchronous: the window's own thread applies it, this one does not wait for it.
+        let _ = SetWindowPos(hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
     }
 }
 

@@ -8,6 +8,7 @@ mod tasks;
 mod codex;
 mod http;
 mod hub;
+mod map;
 mod mcp;
 mod i18n;
 mod icons;
@@ -15,6 +16,7 @@ mod restore;
 mod platform;
 mod state;
 mod theme;
+mod traffic;
 mod turn;
 mod update;
 mod worker;
@@ -134,6 +136,8 @@ struct App {
     /// The button of the last press on a session row: only the left one focuses its tab.
     button: MouseButton,
     size: Size,
+    /// The Agent map beside the list.
+    map: map::MapState,
 }
 
 /// The Answers screen: whose answers, the list once read, the search, the one open.
@@ -208,7 +212,7 @@ fn rebuild(app: &mut App, cx: &mut Cx) {
 }
 
 fn content(app: &mut App) -> Build<SkiaLayout> {
-    SkiaLayer::new().fill().background_color(hex(pal().bg)).children((SkiaShell::new()
+    let shell = SkiaShell::new()
         .fill()
         .assign(&mut app.shell)
         // Each screen has its own header with Back: no bar of the shell's.
@@ -224,7 +228,9 @@ fn content(app: &mut App) -> Build<SkiaLayout> {
         .root(main_page(app))
         .route("answers", |app: &mut App, _: &ShellArguments| answers_page(app))
         .route("settings", |app: &mut App, _: &ShellArguments| settings_page(app))
-        .route("help", |_app: &mut App, _: &ShellArguments| help_page()),))
+        .route("help", |_app: &mut App, _: &ShellArguments| help_page());
+    // The Agent map, while it is open, takes the window's right side.
+    map::beside(app, shell)
 }
 
 /// The list: the filter and the header icons, the sessions, the status bar.
@@ -233,6 +239,7 @@ fn main_page(app: &mut App) -> Build<SkiaLayout> {
         SkiaGrid::new().row(0).fill_x().column_definitions("*, Auto").column_spacing(8).padding((12, 12, 10, 8)).children((
             filter_field(app),
             SkiaRow::new().column(1).spacing(2).vertical_options(LayoutOptions::Center).accessibility_role(Aria::TOOLBAR).children((
+                icon_button(icons::WAYPOINTS, tr("Agent map"), tr("Shows live who sends messages to whom"), map::toggle),
                 icon_button(icons::SETTINGS, tr("Settings"), tr("Opens the settings"), open_settings),
                 icon_button(icons::CIRCLE_QUESTION_MARK, tr("Help"), tr("Opens the help"), open_help),
             )),
@@ -2196,6 +2203,7 @@ fn recent(app: &App) -> String {
 fn tick(app: &mut App, cx: &mut Cx) {
     app.now = state::now_ms();
     sync(app, cx);
+    map::refresh(app, cx);
     let root = app.root;
     cx.after(root, TICK_MS, tick);
 }
@@ -2405,6 +2413,11 @@ pub fn run() {
     usage_in_title(shared.clone());
     http::start(listener, shared.clone(), tx.clone());
     update::start(shared.clone());
+    // The Agent map's past week.
+    std::thread::spawn(|| {
+        hub::mailbox::report_all();
+        traffic::read_names();
+    });
     // `agentsignals mcp` by name, for agents' clients.
     std::thread::spawn(|| {
         if let Err(e) = platform::install_command() {
@@ -2472,6 +2485,7 @@ pub fn run() {
             popup: None,
             button: MouseButton::Left,
             size: Size::default(),
+            map: Default::default(),
         };
         Box::new(
             ui(app)
@@ -2489,6 +2503,7 @@ pub fn run() {
 
                 .on_canvas_resized(|app, size, cx| {
                     app.size = size;
+                    map::fit(app, cx);
                     if !std::mem::replace(&mut app.ticking, true) {
                         let _ = app.tx.send(Cmd::WindowReady);
                         let choice = app.shared.lock().unwrap().theme.clone();
@@ -2507,7 +2522,7 @@ mod menu_keys {
     use super::*;
     use drawnui::testing::Headless;
 
-    fn host(rules: Vec<Rule>) -> Headless<App> {
+    pub(crate) fn host(rules: Vec<Rule>) -> Headless<App> {
         let (tx, rx) = std::sync::mpsc::channel();
         std::mem::forget(rx);
         let app = App {
@@ -2567,6 +2582,7 @@ mod menu_keys {
             popup: None,
             button: MouseButton::Left,
             size: Size::default(),
+            map: Default::default(),
         };
         let mut host = Headless::new(ui(app), 600, 600, 1.0);
         host.ui.set_keyboard_navigation(true);
