@@ -288,6 +288,7 @@ struct Settings {
     wake_claude: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     map_skin: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     attachments: String,
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pinned: std::collections::BTreeSet<String>,
@@ -328,7 +329,14 @@ impl State {
         if upgrade_supervision(&mut rules) {
             save_later(rules_path(), serde_json::to_vec_pretty(&rules).unwrap());
         }
-        let settings: Settings = std::fs::read(settings_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let settings: Settings = std::fs::read(settings_path()).map_or_else(|_| Settings::default(), |b| {
+            serde_json::from_slice(&b).unwrap_or_else(|e| {
+                // The next save writes over the file: what the user had stays beside it.
+                eprintln!("reading {}: {e}", settings_path().display());
+                let _ = std::fs::copy(settings_path(), settings_path().with_extension("json.unread"));
+                Settings::default()
+            })
+        });
         let tints = settings.tints.iter().filter_map(|(name, c)| Some((name.to_lowercase(), parse_color(c)?))).collect();
         let pins = std::fs::read(pins_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         State {
@@ -707,6 +715,13 @@ mod tests {
 
     fn map(list: &[Session]) -> HashMap<u32, Session> {
         list.iter().map(|s| (s.pid, s.clone())).collect()
+    }
+
+    // A settings.json from an older version lacks the newer fields: it must still be read.
+    #[test]
+    fn older_settings_are_read() {
+        let old: Settings = serde_json::from_str(r##"{ "tints": { "api": "#EC4899" }, "pinned": ["api"] }"##).unwrap();
+        assert_eq!((old.tints.len(), old.pinned.len(), old.attachments.as_str()), (1, 1, ""));
     }
 
     #[test]
