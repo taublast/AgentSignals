@@ -764,9 +764,9 @@ pub fn set_topmost(on: bool) {
     });
 }
 
-/// The app's window `width` x `height` points larger (negative: smaller), its top left corner kept
-/// where the screen has room; where it has none the window moves left, and back when it shrinks.
-pub fn grow_window(width: f32, height: f32) {
+/// Makes the inside of the app's window `width` x `height` points, its top left corner kept where
+/// the screen has room; where it has none the window moves left, and back when it shrinks.
+pub fn resize_window(width: f32, height: f32) {
     /// Where the last growth left the window, and how far it moved it.
     static MOVED: std::sync::Mutex<(f64, f64)> = std::sync::Mutex::new((0.0, 0.0));
     on_main(move |mtm| {
@@ -776,16 +776,17 @@ pub fn grow_window(width: f32, height: f32) {
         let left = frame.origin.x;
         // AppKit counts up from the bottom: the top edge is what stays.
         let top = frame.origin.y + frame.size.height;
-        frame.size.width = (frame.size.width + width as f64).clamp(200.0, screen.size.width);
-        frame.size.height = (frame.size.height + height as f64).clamp(200.0, screen.size.height);
+        let (was, inside) = (frame.size.width, window.contentRectForFrameRect(frame).size);
+        // The frame around the inside stays as it is.
+        frame.size.width = (was - inside.width + width as f64).clamp(200.0, screen.size.width);
+        frame.size.height = (frame.size.height - inside.height + height as f64).clamp(200.0, screen.size.height);
         frame.origin.y = (top - frame.size.height).max(screen.origin.y);
         let mut moved = MOVED.lock().unwrap();
-        if width > 0.0 {
+        if frame.size.width > was {
             frame.origin.x = left.min((screen.origin.x + screen.size.width - frame.size.width).max(screen.origin.x));
             *moved = (frame.origin.x, left - frame.origin.x);
-        } else if (left - moved.0).abs() < 1.0 {
+        } else if frame.size.width < was && (left - moved.0).abs() < 1.0 {
             frame.origin.x = left + moved.1;
-            *moved = (0.0, 0.0);
         }
         window.setFrame_display(frame, true);
     });

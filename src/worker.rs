@@ -24,8 +24,8 @@ pub enum Cmd {
     /// A background job's name and process.
     StopJob(String, u32),
     Topmost(bool),
-    /// The window this many points wider and higher (negative: smaller), kept on its screen.
-    Grow(f32, f32),
+    /// The inside of the window this many points large, the window kept on its screen.
+    Resize(drawnui::skia::Size),
     /// The window's title bar in the app's theme: dark or light, `None` as the system's.
     TitleBar(Option<bool>),
     /// The app's window exists: settle what the window gets once (no maximize).
@@ -497,7 +497,7 @@ fn command(signals: &Signals, shared: &Shared, memory: &mut Memory, tx: &Sender<
             shared.lock().unwrap().log(Event { id: String::new(), at_ms: state::now_ms(), pid, session: name, kind: "close".into(), busy_ms: 0, fired });
         }
         Cmd::Topmost(on) => platform::set_topmost(on),
-        Cmd::Grow(width, height) => platform::grow_window(width, height),
+        Cmd::Resize(size) => platform::resize_window(size.width, size.height),
         Cmd::TitleBar(dark) => platform::set_title_bar(dark),
         Cmd::WindowReady => platform::no_maximize(),
         Cmd::ReopenFolder(folder) => {

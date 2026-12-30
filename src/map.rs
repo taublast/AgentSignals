@@ -50,12 +50,11 @@ impl Side {
 
 pub struct MapState {
     pub side: Side,
-    /// The window's width before the panel opened.
-    before: f32,
+    /// The window's size before the panel opened.
+    before: Size,
     /// The list's width while the map is beside it.
     list_width: f32,
-    /// The window's height before the map made it higher.
-    grew: f32,
+    /// When the panel last opened or closed.
     opened_at: u64,
     hours: u64,
     /// The agent in the middle (its key, its name, its program), with its own messages only.
@@ -129,9 +128,8 @@ impl Default for MapState {
     fn default() -> Self {
         Self {
             side: Side::None,
-            before: 0.0,
+            before: Size::default(),
             list_width: 380.0,
-            grew: 0.0,
             opened_at: 0,
             hours: 24,
             selected: None,
@@ -189,10 +187,13 @@ pub fn toggle(app: &mut App, cx: &mut Cx) {
 pub fn show(app: &mut App, cx: &mut Cx, side: Side) {
     let side = if app.map.side == side { Side::None } else { side };
     let was = std::mem::replace(&mut app.map.side, side);
+    let now = state::now_ms();
     if was == Side::None {
-        app.map.before = app.size.width;
-        app.map.list_width = app.size.width.clamp(300.0, 520.0);
-        app.map.grew = 0.0;
+        // Two quick presses: the window is still on its way back, its size now is not its own.
+        if now.saturating_sub(app.map.opened_at) > 1000 {
+            app.map.before = app.size;
+        }
+        app.map.list_width = app.map.before.width.clamp(300.0, 520.0);
     } else {
         cx.remove(app.map.panel);
     }
@@ -224,13 +225,13 @@ pub fn show(app: &mut App, cx: &mut Cx, side: Side) {
         }
     }
     traffic::follow(side == Side::Map || app.map.waits());
+    app.map.opened_at = now;
+    let before = app.map.before;
     if side == Side::None {
-        let _ = app.tx.send(Cmd::Grow(app.map.before - app.size.width, -app.map.grew));
+        let _ = app.tx.send(Cmd::Resize(before));
     } else {
-        let higher = if matches!(side, Side::Map | Side::Pictures) { (HEIGHT - app.size.height).max(0.0) } else { 0.0 };
-        app.map.grew += higher;
-        app.map.opened_at = state::now_ms();
-        let _ = app.tx.send(Cmd::Grow((app.map.before + side.width() - app.size.width).max(0.0), higher));
+        let high = if side == Side::Help { 0.0 } else { HEIGHT };
+        let _ = app.tx.send(Cmd::Resize(Size::new((before.width + side.width()).max(app.size.width), high.max(app.size.height))));
         let panel = side_panel(app);
         cx.add_child(app.map.grid, panel);
         // The cards and the list are filled once the panel is in the window; a window that could
@@ -1076,6 +1077,23 @@ mod tests {
             host.ui.context_menu(at.x, at.y, drawnui::ContextMenuSource::Mouse, host.time_ms());
         }
         rest(host);
+    }
+
+    /// However fast the button is pressed, an open map has its room and a closed one gives it back.
+    #[test]
+    fn quick_presses_keep_the_window_size() {
+        let mut host = menu_keys::host(Vec::new());
+        let (tx, asked) = std::sync::mpsc::channel();
+        host.ui.state.tx = tx;
+        host.ui.state.size = Size::new(380.0, 640.0);
+        let mut press = || {
+            toggle(&mut host.ui.state, &mut host.ui.tree.cx());
+            host.frame_after(16.0);
+            asked.try_iter().filter_map(|c| match c { Cmd::Resize(s) => Some((s.width, s.height)), _ => None }).last().unwrap()
+        };
+        // The window answers late or not at all: its size in the app is still the old one.
+        let (open, closed) = ((380.0 + Side::Map.width(), HEIGHT), (380.0, 640.0));
+        assert_eq!([press(), press(), press(), press()], [open, closed, open, closed]);
     }
 
     #[test]

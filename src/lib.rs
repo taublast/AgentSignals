@@ -1492,7 +1492,7 @@ fn close_popup(app: &mut App, cx: &mut Cx) {
 /// A toolbar button: small, an icon and a word (from the app's state: Pin turns into Unpin), lighter
 /// under the mouse; screen readers read the word.
 fn tool_button(look: impl Fn(&App) -> (&'static str, &'static str) + Clone + 'static) -> Build<SkiaShape> {
-    let caption = look.clone();
+    let (icon, word) = (look.clone(), look.clone());
     SkiaShape::new()
         .corner_radius(6)
         .padding((8, 5, 8, 5))
@@ -1500,10 +1500,10 @@ fn tool_button(look: impl Fn(&App) -> (&'static str, &'static str) + Clone + 'st
         .animation_tapped(SkiaTouchAnimation::Ripple)
         .on_hovered(hover_item)
         .observe(move |me, app: &App| me.set_accessibility_label(look(app).1.to_string()))
-        .children((label("", 13).observe(move |me, app: &App| {
-            let (icon, word) = caption(app);
-            me.set_text(format!("{icon} {word}"));
-        }),))
+        .children((SkiaRow::new().spacing(5).children((
+            label("", 13).vertical_options(LayoutOptions::Center).observe(move |me, app: &App| me.set_text(icon(app).0)),
+            label("", 13).vertical_options(LayoutOptions::Center).observe(move |me, app: &App| me.set_text(word(app).1)),
+        )),))
 }
 
 /// Pins an entry of the open screen, or unpins it, and puts the list in its new order.
@@ -1986,7 +1986,11 @@ fn menu_item(icon: &str, text: &str, action: fn(&mut App, &mut Cx)) -> Build<Ski
             action(app, cx);
             menu_done(app, cx);
         })
-        .children((label(&format!("{icon} {text}"), 14),))
+        // One column for the icons: they are not equally wide.
+        .children((SkiaRow::new().spacing(6).children((
+            label(icon, 14).width_request(20).vertical_options(LayoutOptions::Center),
+            label(text, 14).vertical_options(LayoutOptions::Center),
+        )),))
 }
 
 /// A menu item under the mouse takes the panel's border color.
@@ -2412,7 +2416,11 @@ fn sync(app: &mut App, cx: &mut Cx) {
 /// The window. Every SkiaButton is a button for screen readers and the keyboard (the engine gives
 /// it no role of its own).
 fn ui(app: App) -> Ui<App> {
-    Ui::new(app, build).default_accessibility_role::<SkiaButton>(Aria::BUTTON).on_system_theme_changed(follow_system_theme)
+    let mut ui = Ui::new(app, build).default_accessibility_role::<SkiaButton>(Aria::BUTTON).on_system_theme_changed(follow_system_theme);
+    // Bold has a face of its own: one made from the regular face is weak on macOS.
+    ui.fonts.add("Default", include_bytes!("../assets/OpenSans-Regular.ttf"));
+    ui.fonts.add_weight("Default", 600, include_bytes!("../assets/OpenSans-Semibold.ttf"));
+    ui
 }
 
 /// The title bar for a theme choice: a chosen theme's, or the system's for System. A title bar set
@@ -2526,7 +2534,7 @@ pub fn run_demo() {
     std::thread::spawn(move || {
         for command in commands {
             match command {
-                Cmd::Grow(width, height) => platform::grow_window(width, height),
+                Cmd::Resize(size) => platform::resize_window(size.width, size.height),
                 Cmd::TitleBar(dark) => platform::set_title_bar(dark),
                 _ => {}
             }
@@ -2621,7 +2629,6 @@ fn open_window() {
         };
         Box::new(
             ui(app)
-                .font_bytes("Default", include_bytes!("../assets/OpenSans-Regular.ttf"))
                 .background(hex(pal().bg))
                 .on_key_down(|app: &mut App, event, cx| {
                     match &*event.key {

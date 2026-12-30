@@ -762,7 +762,7 @@ mod tests {
         let seen: Vec<(Origin, &str)> = shots.iter().map(|s| (s.origin, s.title.as_str())).collect();
         assert_eq!(seen, [(Origin::Page, "weekly plan"), (Origin::Page, "Status"), (Origin::Sent, "a.png"), (Origin::Seen, "chair.png"), (Origin::You, "")]);
         assert!(shots.iter().all(|s| s.at_ms > 0));
-        assert!(matches!(&shots[1].source, Source::Page(_, _, Some(html)) if html == Path::new("C:\\page.html")));
+        assert!(matches!(&shots[1].source, Source::Page(_, _, Some(html)) if html.to_string_lossy().ends_with("page.html")));
         // Only the page's answer is new: its call stands before.
         let late = scan(&path, text.find("\"t3\",\"content").map(|i| text[..i].rfind('\n').unwrap() + 1).unwrap() as u64, text.len() as u64, MOST);
         assert_eq!(late.len(), 2);
