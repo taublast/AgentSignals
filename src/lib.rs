@@ -935,7 +935,7 @@ fn help_page() -> Build<SkiaScroll> {
             )),
             SkiaStack::new().spacing(6).children((
             heading(tr("Agent map")),
-            text(tr("Shows live who sends messages to whom. Click an agent to put it in the middle with everybody it talks to; click it once more to see everybody again. A click on a row of the list does the same and brings its terminal to the front. The frame has the color of what the session does.")),
+            text(tr("Shows live who sends messages to whom. Click an agent to put it in the middle with everybody it talks to; click beside the agents to see everybody again. Right-click one for its menu, with its pictures. A click on a row of the list does the same and brings its terminal to the front. The frame has the color of what the session does.")),
             )),
             SkiaStack::new().spacing(6).children((
             heading(tr("Keys")),

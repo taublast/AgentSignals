@@ -630,7 +630,15 @@ fn panel(app: &mut App) -> Build<SkiaShape> {
                 .accessibility_role(Aria::LIST)
                 .accessibility_label(tr("Agents"))
                 // A click beside the agents shows everybody's messages again.
-                .on_tapped(|_me, app: &mut App, cx| select(app, cx, None))
+                .consume_gestures(|_me, app: &mut App, _cx, gesture| {
+                    app.button = gesture.button;
+                    false
+                })
+                .on_tapped(|_me, app: &mut App, cx| {
+                    if app.button == MouseButton::Left {
+                        select(app, cx, None);
+                    }
+                })
                 .assign(&mut app.map.graph),
             SkiaStack::new().column(1).row(1).center().spacing(4).margin((0, 170, 0, 0)).input_transparent(true).observe(|me, app: &App| me.set_is_visible(app.map.total == 0 && !traffic::loading())).children((
                 label(tr("No messages in this time."), 14).horizontal_options(LayoutOptions::Center).accessibility_role(Aria::TEXT).observe(|me, app: &App| me.set_text_color(hex(app.map.skin().ink().text))),
@@ -713,7 +721,7 @@ pub fn center(app: &mut App, cx: &mut Cx, name: &str) -> bool {
 }
 
 /// An agent on the map: its program's mark, its name, its state's dot, what it sent and got. A click
-/// puts it in the middle, a click on the one in the middle shows everybody again. In space and on the
+/// puts it in the middle, where it stays; a right click opens its menu. In space and on the
 /// pond its planet or flower stands over the name, drawn by the `Graph`.
 fn card(key: String, kind: Kind, middle: bool, skin: Skin) -> Build<SkiaShape> {
     let find = { let key = key.clone(); move |app: &App| app.map.scene.borrow().agents.iter().find(|a| a.key == key).cloned() };
@@ -731,7 +739,7 @@ fn card(key: String, kind: Kind, middle: bool, skin: Skin) -> Build<SkiaShape> {
             }
         }
     };
-    let (shade, hover_key, agent, tap_agent, name_of, counts_of, unread_of, live) = (color.clone(), key.clone(), find.clone(), find.clone(), find.clone(), find.clone(), find.clone(), session.clone());
+    let (shade, hover_key, menu_key, agent, tap_agent, name_of, counts_of, unread_of, live) = (color.clone(), key.clone(), key.clone(), find.clone(), find.clone(), find.clone(), find.clone(), find.clone(), session.clone());
     let name = SkiaGrid::new().column_definitions("Auto, Auto").column_spacing(5).horizontal_options(if space { LayoutOptions::Center } else { LayoutOptions::Start }).children((
         SkiaSvg::from_string(kind.icon()).width_request(12).height_request(12).tint_color(hex(kind.color(skin))).vertical_options(LayoutOptions::Center),
         label("", if space && !middle { 12 } else { 13 }).column(1).maximum_width_request(if space { 100.0 } else { CARD_WIDTH - 40.0 }).max_lines(1).text_color(hex(ink.text)).vertical_options(LayoutOptions::Center).observe(move |me, app: &App| {
@@ -785,9 +793,26 @@ fn card(key: String, kind: Kind, middle: bool, skin: Skin) -> Build<SkiaShape> {
             me.set_background_color(shade(app));
             light(app, cx);
         })
+        // Every button taps: remember which one pressed.
+        .consume_gestures(|_me, app: &mut App, _cx, gesture| {
+            app.button = gesture.button;
+            false
+        })
         .on_tapped(move |_me, app: &mut App, cx| {
+            // The one in the middle stays there.
             let agent = tap_agent(app).filter(|a| app.map.selected.as_ref().is_none_or(|s| s.0 != a.key));
-            select(app, cx, agent.map(|a| (a.key, a.name, a.kind)));
+            if app.button == MouseButton::Left && let Some(a) = agent {
+                select(app, cx, Some((a.key, a.name, a.kind)));
+            }
+        })
+        // The menu its row in the list has.
+        .on_context_menu(move |_me, app: &mut App, cx, at| {
+            let live = app.sessions.iter().find(|s| s.name.to_lowercase() == menu_key).map(|s| (s.name.clone(), s.pid, None));
+            let found = live.or_else(|| app.inactive.iter().find(|s| s.label.to_lowercase() == menu_key).map(|s| (s.label.clone(), 0, Some(s.id.clone()))));
+            if let Some((name, pid, closed)) = found {
+                open_menu(app, cx, Menu { name, pid, closed, at: at.location, confirm: false, modes: false });
+            }
+            true
         });
     if space {
         shape.children((SkiaStack::new().spacing(0).padding((0.0, if middle { ORB_MIDDLE } else { ORB }, 0.0, 3.0)).children((body,)),))
@@ -823,7 +848,15 @@ fn message_cell() -> (Build<SkiaShape>, MessageCell) {
             me.set_background_color(row_color(None, false, on));
             light(app, cx);
         })
+        // Every button taps: remember which one pressed.
+        .consume_gestures(|_me, app: &mut App, _cx, gesture| {
+            app.button = gesture.button;
+            false
+        })
         .on_tapped(move |me, app: &mut App, cx| {
+            if app.button != MouseButton::Left {
+                return;
+            }
             let Some(id) = row(me, app) else { return };
             let old = app.map.expanded.take();
             if old.as_ref() != Some(&id) {
@@ -907,6 +940,18 @@ mod tests {
         }
     }
 
+    fn click(host: &mut drawnui::testing::Headless<App>, button: MouseButton, at: Point) {
+        let time = host.time_ms();
+        for kind in [drawnui::PointerKind::Down, drawnui::PointerKind::Up] {
+            host.ui.pointer_button(kind, button, at.x, at.y, time);
+            host.frame_after(16.0);
+        }
+        if button == MouseButton::Right {
+            host.ui.context_menu(at.x, at.y, drawnui::ContextMenuSource::Mouse, host.time_ms());
+        }
+        rest(host);
+    }
+
     #[test]
     fn opens_and_follows_messages() {
         let mut host = menu_keys::host(Vec::new());
@@ -983,6 +1028,20 @@ mod tests {
         // "release" in the middle: the agents it talks to, and no other.
         assert_eq!(host.ui.state.map.cards.iter().map(|c| c.0.as_str()).collect::<Vec<_>>()[0], "release");
         assert!(has(&host, "tests: ") && !has(&host, "Grok: "));
+        // The one in the middle stays there when it is clicked; a right click opens a menu and moves nobody.
+        let place = |host: &drawnui::testing::Headless<App>, label: &str| host.ui.accessibility_nodes().iter().find(|n| n.label.starts_with(label)).map(|n| (n.id, n.rect.center())).unwrap();
+        let (_, at) = place(&host, "release: ");
+        for button in [MouseButton::Left, MouseButton::Right] {
+            click(&mut host, button, at);
+            assert_eq!(host.ui.state.map.cards[0].0, "release");
+        }
+        let (tests, at) = place(&host, "tests: ");
+        click(&mut host, MouseButton::Right, at);
+        assert_eq!((host.ui.state.map.cards[0].0.as_str(), host.ui.state.menu.as_ref().map(|m| (m.name.as_str(), m.pid))), ("release", Some(("tests", 5))));
+        // Enter or a screen reader, after a right click.
+        host.ui.accessibility_activate(tests);
+        rest(&mut host);
+        assert_eq!(host.ui.state.map.cards[0].0, "tests");
         // From the list: an agent with nothing in the chosen time gets a longer one.
         assert!(center(&mut host.ui.state, &mut host.ui.tree.cx(), "api"));
         assert!(!center(&mut host.ui.state, &mut host.ui.tree.cx(), "api"), "the second click is the list's own");

@@ -133,7 +133,15 @@ pub fn row_icon(pid: u32) -> Build<SkiaShape> {
                 icon.set_tint_color(hex(if on { pal().text } else { pal().text_soft }));
             }
         })
+        // Every button taps: remember which one pressed.
+        .consume_gestures(|_me, app: &mut App, _cx, gesture| {
+            app.button = gesture.button;
+            false
+        })
         .on_tapped(move |_me, app: &mut App, cx| {
+            if app.button != MouseButton::Left {
+                return;
+            }
             let Some(s) = app.session(pid) else { return };
             let (id, name, codex) = (s.transcript_id().to_string(), s.name.clone(), s.codex);
             show(app, cx, id, name, codex);
@@ -315,7 +323,15 @@ fn cell() -> (Build<SkiaShape>, Small) {
             me.set_stroke_color(hex(if on { pal().accent } else { pal().border }));
             me.set_background_color(hex(if on { mix(pal().row, pal().hover_toward, pal().hover_control) } else { pal().row }));
         })
+        // Every button taps: remember which one pressed.
+        .consume_gestures(|_me, app: &mut App, _cx, gesture| {
+            app.button = gesture.button;
+            false
+        })
         .on_tapped(move |_me, app: &mut App, cx| {
+            if app.button != MouseButton::Left {
+                return;
+            }
             let Some(shot) = app.gallery.shots.get(tapped.get()).cloned() else { return };
             match &shot.source {
                 Source::Link(url) => platform::open_url(url),
