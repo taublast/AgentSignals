@@ -22,7 +22,8 @@ through tabs to find out.
   you and finished show the same way, with the same signals; a closed one reopens with `codex resume`.
 - **Agents talk to each other**: one click on **Connect agents** adds Agent Signals as a tool to
   Claude Code and Codex. Sessions then see each other and leave each other messages, files included;
-  an idle session wakes up when a message arrives, also a Codex app chat or a minimized window. A
+  an idle session wakes up when a message arrives, also a Codex app chat or a minimized window. Reopen
+  sessions that were open before you connected, so they join in. A
   supervisor agent can follow a session and hears each time it finishes or waits for you.
 - **Agent map**: a live picture of who sends messages to whom. Click an agent to see its messages, its
   last answer and its attachments, and write to it from there.

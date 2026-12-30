@@ -271,6 +271,8 @@
  "Sent. It is working and gets it now.": "Poslato. Radi i dobija je sada.",
  "Sent. Codex paused this chat: press Resume there.": "Poslato. Codex je pauzirao ovaj razgovor: tamo pritisnite Resume.",
  "Sent. It reads it on its next turn.": "Poslato. Čita je u sledećem redu.",
+ "Sent. It waits: choose Connect agents in Settings, then reopen the session.": "Poslato. Čeka: izaberi „Poveži agente“ u Podešavanjima, pa ponovo otvori sesiju.",
+ "Sent. It waits: waking sessions is off in Settings.": "Poslato. Čeka: buđenje sesija je isključeno u Podešavanjima.",
  "Right-click a picture or a file to open it in its app, to show it in its folder or to copy it.": "Desni klik na sliku ili datoteku: otvorite je u njenoj aplikaciji, prikažite u fascikli ili kopirajte.",
  "Write to the agent in the middle in the field under the map: Enter sends, Shift+Enter starts a new line. An idle agent wakes up and reads it, a working one gets it when its turn ends. Its last answer stands under the field. Send a message in a row's menu brings you there.": "Pišite agentu u sredini u polju ispod mape: Enter šalje, Shift+Enter počinje novi red. Agent koji čeka se budi i čita poruku, a onaj koji radi je dobija kad završi svoj red. Njegov poslednji odgovor je ispod polja. „Pošalji poruku“ u meniju reda vodi vas tamo.",
  "Send a message": "Pošalji poruku",

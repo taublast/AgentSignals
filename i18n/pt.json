@@ -271,6 +271,8 @@
  "Sent. It is working and gets it now.": "Enviada. Está a trabalhar e recebe agora.",
  "Sent. Codex paused this chat: press Resume there.": "Enviada. O Codex pôs este chat em pausa: carregue em Resume lá.",
  "Sent. It reads it on its next turn.": "Enviada. Lê no próximo turno.",
+ "Sent. It waits: choose Connect agents in Settings, then reopen the session.": "Enviada. Fica à espera: escolha «Ligar agentes» nas Configurações e reabra a sessão.",
+ "Sent. It waits: waking sessions is off in Settings.": "Enviada. Fica à espera: acordar sessões está desligado nas Configurações.",
  "Right-click a picture or a file to open it in its app, to show it in its folder or to copy it.": "Clique com o botão direito numa imagem ou num ficheiro para abrir na aplicação, mostrar na pasta ou copiar.",
  "Write to the agent in the middle in the field under the map: Enter sends, Shift+Enter starts a new line. An idle agent wakes up and reads it, a working one gets it when its turn ends. Its last answer stands under the field. Send a message in a row's menu brings you there.": "Escreva ao agente do centro no campo por baixo do mapa: Enter envia, Shift+Enter começa uma nova linha. Um agente parado acorda e lê, um que trabalha recebe no fim do turno. A última resposta dele está por baixo do campo. «Enviar uma mensagem» no menu de uma linha leva-o lá.",
  "Send a message": "Enviar uma mensagem",

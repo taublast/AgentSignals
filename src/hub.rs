@@ -488,6 +488,10 @@ pub fn fate(wake: &str) -> &'static str {
         tr("Sent. It is working and gets it now.")
     } else if wake.starts_with("held") {
         tr("Sent. Codex paused this chat: press Resume there.")
+    } else if wake.starts_with("waits: not connected") {
+        tr("Sent. It waits: choose Connect agents in Settings, then reopen the session.")
+    } else if wake.starts_with("waits: waking") {
+        tr("Sent. It waits: waking sessions is off in Settings.")
     } else {
         tr("Sent. It reads it on its next turn.")
     }
@@ -565,13 +569,22 @@ fn deliver(shared: &Shared, out: Outgoing) -> Result<Value> {
     // its inbox gets it now (Claude Code shows it during the turn).
     let inbox_now = s.agent != "codex" && !idle && !crate::hooks::installed();
     let (wake_claude, wake_codex) = { let st = shared.lock().unwrap(); (st.wake_claude, st.wake_codex) };
+    // Nothing hands it over: no hooks, and no inbox to post to (or that is switched off).
+    let codex = s.agent == "codex";
+    let no_hooks = if codex { !crate::hooks::codex_installed() } else { !crate::hooks::installed() };
+    let wakes = if codex { wake_codex } else { wake_claude };
+    if !codex && no_hooks && wakes && fresh && !has_inbox(&s.session_id) {
+        WAITING.lock().unwrap().get_or_insert_default().insert(s.session_id.clone(), out.from.clone());
+    }
     // What happens next, for the sender: no silent queue.
     let wake_state = if s.status == "closed" {
         "not woken: the session is closed; it reads the message when reopened"
-    } else if inbox_now && wake_claude && has_inbox(&s.session_id) {
+    } else if no_hooks && !wakes {
+        "waits: waking sessions is off in Settings and so are the delivery hooks; it gets the message when it calls read_inbox"
+    } else if no_hooks && !codex && !has_inbox(&s.session_id) {
+        "waits: not connected; it gets the message once its Agent Signals tools run (Connect agents in Settings, then reopen the session)"
+    } else if inbox_now {
         "the session is working: its inbox gets the message now (delivery hooks are off)"
-    } else if !idle && s.agent != "codex" && !crate::hooks::installed() {
-        "the session is working: it reads the message on its next turn (delivery hooks are off and it cannot be woken)"
     } else if !idle {
         "the session is working: it gets the message when its turn ends"
     } else if s.agent == "codex" && !wake_codex || s.agent != "codex" && !wake_claude {
@@ -768,12 +781,25 @@ static INBOXES: std::sync::Mutex<Option<std::collections::HashMap<String, (u32, 
 pub fn register_inbox(shared: &Shared, session_id: &str, socket: &str, token: &str) {
     let Some(pid) = shared.lock().unwrap().sessions.iter().find(|s| s.transcript_id() == session_id || s.id == session_id).map(|s| s.pid) else { return };
     INBOXES.lock().unwrap().get_or_insert_default().insert(session_id.to_string(), (pid, socket.to_string(), token.to_string()));
+    hand_over(shared, session_id);
+}
+
+/// Sessions that could not be reached when a message came while the app runs, and its sender.
+static WAITING: std::sync::Mutex<Option<std::collections::HashMap<String, String>>> = std::sync::Mutex::new(None);
+
+/// The session's inbox became known: it is told of the message that waited for it. Older unread
+/// messages, from before the app started, wake nobody.
+fn hand_over(shared: &Shared, session_id: &str) {
+    let Some(from) = WAITING.lock().unwrap().as_mut().and_then(|w| w.remove(session_id)) else { return };
+    if shared.lock().unwrap().wake_claude && !crate::hooks::installed() && mailbox::unread(session_id) > 0 {
+        wake(shared, session_id, &Outgoing { from, ..Default::default() });
+    }
 }
 
 /// Reads the inbox of every running Claude Code session the app does not know yet (or whose
 /// process changed: a resumed session) from its process environment; drops entries of processes
 /// that ended. `tried` keeps the processes already read, so each is read once.
-pub fn learn_inboxes(sessions: &[crate::state::Session], tried: &mut std::collections::HashSet<u32>) {
+pub fn learn_inboxes(shared: &Shared, sessions: &[crate::state::Session], tried: &mut std::collections::HashSet<u32>) {
     let live: std::collections::HashMap<String, u32> = sessions.iter().filter(|s| !s.codex && !s.id.is_empty()).map(|s| (s.transcript_id().to_string(), s.pid)).collect();
     tried.retain(|pid| live.values().any(|p| p == pid));
     let mut g = INBOXES.lock().unwrap();
@@ -784,7 +810,8 @@ pub fn learn_inboxes(sessions: &[crate::state::Session], tried: &mut std::collec
     for (id, pid) in todo {
         tried.insert(pid);
         if let Some([Some(socket), token]) = crate::platform::process_env(pid, &["CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN"]).as_deref() {
-            INBOXES.lock().unwrap().get_or_insert_default().entry(id).or_insert((pid, socket.clone(), token.clone().unwrap_or_default()));
+            INBOXES.lock().unwrap().get_or_insert_default().entry(id.clone()).or_insert((pid, socket.clone(), token.clone().unwrap_or_default()));
+            hand_over(shared, &id);
         }
     }
 }
@@ -1225,5 +1252,24 @@ mod inbox_tests {
         let body = lines[1]["message"]["content"].as_str().unwrap();
         assert!(body.starts_with("New Agent Signals message from grok. Read it with read_inbox (session_id s1)."));
         assert!(text.ends_with('\n'));
+    }
+}
+
+#[cfg(test)]
+mod waiting {
+    use super::*;
+
+    /// A message nobody hands over is told as such, and only the one that waited wakes its session.
+    #[test]
+    fn says_when_a_message_waits() {
+        assert!(fate("waits: not connected; it gets").contains("Connect agents"));
+        assert!(fate("waits: waking sessions is off").contains("is off"));
+        assert!(fate("not woken: its inbox is not known yet; it gets").contains("next turn"));
+        let shared: Shared = std::sync::Arc::new(std::sync::Mutex::new(crate::state::State::default()));
+        WAITING.lock().unwrap().get_or_insert_default().insert("waits-1".into(), "web".into());
+        hand_over(&shared, "other");
+        assert!(WAITING.lock().unwrap().as_ref().unwrap().contains_key("waits-1"));
+        hand_over(&shared, "waits-1");
+        assert!(!WAITING.lock().unwrap().as_ref().unwrap().contains_key("waits-1"));
     }
 }

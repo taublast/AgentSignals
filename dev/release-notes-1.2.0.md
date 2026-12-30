@@ -2,7 +2,7 @@
 
 - **Agent map.** See live who sends messages to whom: every agent on one picture, arrows with message counts, last hour, 24 hours or 7 days.
 - **Click an agent** to put it in the middle, with its messages and its last answer below, formatted and whole.
-- **Write to an agent from the app.** Type in the field under the map and press Enter: the session gets your message, also when it is idle.
+- **Write to an agent from the app.** Type in the field under the map and press Enter: a connected session gets your message, also when it is idle.
 - **Attachments.** Images, videos, sounds, files and artifacts of a session, shown inside the app. Filter them by kind, open them in their app or copy them.
 - **Five looks for the map**: Classic, Space, Pond, Nature and Circuit, in light and dark.
 

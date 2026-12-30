@@ -271,6 +271,8 @@
  "Sent. It is working and gets it now.": "Gesendet. Er arbeitet und bekommt sie jetzt.",
  "Sent. Codex paused this chat: press Resume there.": "Gesendet. Codex hat diesen Chat angehalten: dort auf Resume klicken.",
  "Sent. It reads it on its next turn.": "Gesendet. Er liest sie in seinem nächsten Zug.",
+ "Sent. It waits: choose Connect agents in Settings, then reopen the session.": "Gesendet. Sie wartet: Wähle „Agenten verbinden“ in den Einstellungen und öffne die Sitzung dann neu.",
+ "Sent. It waits: waking sessions is off in Settings.": "Gesendet. Sie wartet: Das Wecken von Sitzungen ist in den Einstellungen aus.",
  "Right-click a picture or a file to open it in its app, to show it in its folder or to copy it.": "Rechtsklick auf ein Bild oder eine Datei: in der App öffnen, im Ordner zeigen oder kopieren.",
  "Write to the agent in the middle in the field under the map: Enter sends, Shift+Enter starts a new line. An idle agent wakes up and reads it, a working one gets it when its turn ends. Its last answer stands under the field. Send a message in a row's menu brings you there.": "Schreib dem Agenten in der Mitte über das Feld unter der Karte: Eingabe sendet, Umschalt+Eingabe beginnt eine neue Zeile. Ein wartender Agent wacht auf und liest die Nachricht, ein arbeitender bekommt sie am Ende seines Zugs. Seine letzte Antwort steht unter dem Feld. „Nachricht senden“ im Menü einer Zeile führt dorthin.",
  "Send a message": "Nachricht senden",

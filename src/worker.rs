@@ -198,7 +198,7 @@ fn run(shared: Shared, rx: Receiver<Cmd>, tx: Sender<Cmd>) {
         crate::hub::dispatch_codex_pages(&shared, &live);
         if changed || !events.is_empty() {
             // Outside the state lock: reading other processes takes a moment.
-            crate::hub::learn_inboxes(&live.values().cloned().collect::<Vec<_>>(), &mut inbox_tried);
+            crate::hub::learn_inboxes(&shared, &live.values().cloned().collect::<Vec<_>>(), &mut inbox_tried);
             let mut st = shared.lock().unwrap();
             let mut sessions: Vec<Session> = live.values().cloned().collect();
             state::sort_sessions(&mut sessions, &st.pinned);
