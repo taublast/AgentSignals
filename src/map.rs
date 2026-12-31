@@ -421,7 +421,8 @@ pub fn refresh(app: &mut App, cx: &mut Cx) {
         a.works = session.is_some_and(|s| s.status == "busy");
     }
     let skin = app.map.skin();
-    let middle = selected.is_some() || hub(agents.len(), &arrows);
+    // Only the chosen one stands in the middle: a busy one there would look chosen.
+    let middle = selected.is_some();
     let cards: Vec<_> = agents.iter().enumerate().map(|(i, a)| (a.key.clone(), a.kind, i == 0 && middle)).collect();
     let moved = cards != app.map.cards;
     {
@@ -556,12 +557,6 @@ fn ring(mut agents: Vec<Agent>, arrows: Vec<(String, String, usize, u64)>, old: 
     // A message to oneself has no arrow.
     let arrows = arrows.iter().filter_map(|(f, t, count, last_ms)| Some(Arrow { from: place(f)?, to: place(t)?, count: *count, last_ms: *last_ms })).filter(|a| a.from != a.to).collect();
     (order, arrows)
-}
-
-/// Whether the first agent goes to the middle: it talks to at least three, and half of all.
-fn hub(agents: usize, arrows: &[Arrow]) -> bool {
-    let friends = (1..agents).filter(|&i| arrows.iter().any(|a| (a.from, a.to) == (0, i) || (a.from, a.to) == (i, 0))).count();
-    friends >= 3 && friends * 2 >= agents - 1
 }
 
 /// What is lit: the arrow of the message under the mouse, else the agent under it, else the
@@ -1215,9 +1210,10 @@ mod tests {
             step(&mut host, &|app, cx| for _ in 0..2 { row_click(app, cx, Some(talk(1, "one")), Cmd::Focus("one".into())) });
             assert_eq!((host.ui.state.map.side, host.ui.state.map.cards[0].0.as_str()), (Side::Map, "one"));
         }
-        // Beside the agents: everybody, and nobody chosen in the list.
+        // Beside the agents: everybody, nobody chosen in the list and nobody in the middle.
         step(&mut host, &|app, cx| select(app, cx, None));
         assert_eq!(middle(&host).1, None);
+        assert!(host.ui.state.map.cards.iter().all(|c| !c.2) && !host.ui.state.map.scene.borrow().hub);
     }
 
     #[test]
