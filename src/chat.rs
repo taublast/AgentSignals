@@ -169,7 +169,7 @@ pub fn composer(app: &mut App) -> Build<SkiaLayout> {
         .max_lines(5)
         .auto_height(true)
         .return_type(ReturnType::Send)
-        .background_color(hex(pal().row))
+        .background_color(talk_color(false))
         .corner_radius(8)
         .stroke_color(hex(pal().border))
         .stroke_width(1.55)
@@ -207,7 +207,7 @@ pub fn composer(app: &mut App) -> Build<SkiaLayout> {
         .accessibility_role(Aria::BUTTON)
         .accessibility_label(tr("Send"))
         .tooltip(tr("Send"))
-        .on_hovered(|me, _app: &mut App, _cx, on| me.set_background_color(if on { hex(mix(pal().row, pal().hover_toward, pal().hover_control)) } else { Color::TRANSPARENT }))
+        .on_hovered(|me, _app: &mut App, _cx, on| me.set_background_color(if on { hex(mix(pal().talk, pal().hover_toward, pal().hover_control)) } else { Color::TRANSPARENT }))
         .on_tapped(|_me, app: &mut App, cx| {
             let text = draft(app).to_string();
             if send(app, cx, &text) && let Some(mut field) = cx.get_mut(app.chat.field) {
@@ -220,10 +220,11 @@ pub fn composer(app: &mut App) -> Build<SkiaLayout> {
     let answer = SkiaShape::new()
         .fill_x()
         .corner_radius(8)
-        .padding((8, 5, 8, 6))
+        .background_color(talk_color(false))
+        .padding((10, 6, 10, 7))
         .accessibility_role(Aria::BUTTON)
         .accessibility_hint(tr("Shows the whole message"))
-        .on_hovered(|me, _app: &mut App, _cx, on| me.set_background_color(if on { row_color(None, false, true, false) } else { Color::TRANSPARENT }))
+        .on_hovered(|me, _app: &mut App, _cx, on| me.set_background_color(talk_color(on)))
         .on_tapped(|_me, app: &mut App, cx| {
             app.chat.whole = !app.chat.whole;
             cx.set_viewport_offset_y(app.chat.room, 0.0);

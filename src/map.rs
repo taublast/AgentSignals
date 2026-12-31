@@ -984,14 +984,14 @@ fn message_cell() -> (Build<SkiaShape>, MessageCell) {
     let cell = SkiaShape::new()
         .fill_x()
         .corner_radius(8)
-        .background_color(hex(pal().row))
+        .background_color(talk_color(false))
         .padding((10, 6, 10, 7))
         .use_cache(CacheType::Image)
         .accessibility_role(Aria::BUTTON)
         .accessibility_hint(tr("Shows the whole message"))
         .on_hovered(move |me, app: &mut App, cx, on| {
             app.map.hovered_line = if on { row(me, app) } else { None };
-            me.set_background_color(row_color(None, false, on, false));
+            me.set_background_color(talk_color(on));
             light(app, cx);
         })
         // Every button taps: remember which one pressed.
@@ -1052,7 +1052,7 @@ fn bind_message(cell: &MessageCell, app: &App, row: usize, cx: &mut Cx) {
     let when = trf("{age} ago", &[("age", &state::age(app.now.saturating_sub(line.talk.at_ms)))]);
     let flat = md::gist(&line.talk.text, 60);
     if let Some(mut me) = cx.get_mut(cell.cell) {
-        me.set_background_color(row_color(None, false, false, false));
+        me.set_background_color(talk_color(false));
         me.set_accessibility_label(trf("From {from} to {to}, {when}: {text}", &[("from", &line.from.1), ("to", &line.to.1), ("when", &when), ("text", &flat)]));
     }
     for (handle, side) in [(cell.from, &line.from), (cell.to, &line.to)] {

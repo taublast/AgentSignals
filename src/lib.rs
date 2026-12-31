@@ -1644,6 +1644,11 @@ fn row_color(tint: Option<u32>, active: bool, hovered: bool, chosen: bool) -> Co
     hex(if hovered { mix(row, pal().hover_toward, pal().hover_row) } else { row })
 }
 
+/// The background of what agents say under the map.
+fn talk_color(hovered: bool) -> Color {
+    hex(if hovered { mix(pal().talk, pal().hover_toward, pal().hover_row) } else { pal().talk })
+}
+
 /// Whether this session is the one the map and the attachments show, or will when they open.
 fn is_chosen(app: &App, id: &str, name: &str) -> bool {
     map::chosen(app).is_some_and(|t| t.0 == id && t.1 == name)

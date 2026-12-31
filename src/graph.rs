@@ -850,7 +850,7 @@ impl Pen<'_> {
         }
     }
 
-    /// Gas on the move in front of far stars, and what drifts by: rocks, a probe, an astronaut.
+    /// Gas on the move in front of far stars, and rocks that drift by.
     fn space(&mut self, art: &mut Art) {
         let (rect, scale, time) = (self.rect, self.scale, self.seconds());
         let photo = include_bytes!("../assets/map/nebula.jpg");
@@ -869,12 +869,10 @@ impl Pen<'_> {
         self.stars(300);
         self.falling_star();
         let rock = include_bytes!("../assets/map/asteroid.png").as_slice();
-        // What, its size, how far down it goes by, its speed (points a second; from the right when
+        // Its size, how far down it goes by, its speed (points a second; from the right when
         // negative), where it starts, how much light it gets.
-        for (i, (photo, size, down, speed, start, light)) in [
-            (rock, 13.0, 0.17, 1.6, 0.35, 0.45), (rock, 18.0, 0.62, -2.2, 0.70, 0.5), (rock, 11.0, 0.43, 1.9, 0.92, 0.4), (rock, 27.0, 0.86, 3.4, 0.12, 0.65), (rock, 44.0, 0.08, -4.6, 0.55, 0.8),
-            (include_bytes!("../assets/map/satellite.png"), 62.0, 0.26, 5.2, 0.16, 0.9),
-            (include_bytes!("../assets/map/astronaut.png"), 60.0, 0.70, -4.0, 0.30, 0.95),
+        for (i, (size, down, speed, start, light)) in [
+            (13.0, 0.17, 1.6, 0.35, 0.45), (18.0, 0.62, -2.2, 0.70, 0.5), (11.0, 0.43, 1.9, 0.92, 0.4), (27.0, 0.86, 3.4, 0.12, 0.65), (44.0, 0.08, -4.6, 0.55, 0.8),
         ].into_iter().enumerate() {
             let (n, size) = (i as f32, size * scale);
             let way = rect.width() + size * 2.0;
@@ -886,7 +884,7 @@ impl Pen<'_> {
             paint.set_color_filter(drawnui::skia::color_filters::lighting(hex(mix(0x000000, 0xF4F8FF, light)), Color::BLACK));
             // It rocks and does not turn over: the sun stays on its side.
             let at = self.around(at, size / scale * 0.5);
-            self.put(art.photo(photo), at, size, (time * 0.13 + n * 1.3).sin() * 22.0, 1.0, &paint);
+            self.put(art.photo(rock), at, size, (time * 0.13 + n * 1.3).sin() * 22.0, 1.0, &paint);
         }
     }
 
@@ -1209,21 +1207,11 @@ impl Pen<'_> {
     /// Stars at three distances: the near ones are larger and drift faster. Some twinkle.
     fn stars(&mut self, count: i32) {
         let (canvas, rect, scale, time) = (self.canvas, self.rect, self.scale, self.seconds());
-        // The top of the dust in the picture, and how much of the picture the view shows.
-        const DUST: [(f32, f32); 9] = [(0.0, 0.97), (0.2, 0.89), (0.43, 0.82), (0.56, 0.75), (0.70, 0.72), (0.76, 0.55), (0.87, 0.45), (0.96, 0.33), (1.0, 0.33)];
-        let zoom = (rect.width() / 1440.0).max(rect.height() / 960.0);
-        let seen = (rect.width() / zoom / 1440.0, rect.height() / zoom / 960.0);
         let mut layers: [Vec<Point>; 3] = Default::default();
         for i in 0..count {
             let depth = if i % 9 == 0 { 2 } else { (i % 3 != 0) as usize ^ 1 };
             let (x, y) = (hash(i, 1, 5), hash(i, 2, 5));
             let p = Point::new(rect.left + x * rect.width(), rect.top + y * rect.height());
-            // None in front of the dust.
-            let (u, v) = (0.5 + (x - 0.5) * seen.0, 0.5 + (y - 0.5) * seen.1);
-            let over = DUST.windows(2).find(|w| u <= w[1].0).map_or(0.3, |w| w[0].1 + (w[1].1 - w[0].1) * (u - w[0].0) / (w[1].0 - w[0].0));
-            if v > over - 0.03 {
-                continue;
-            }
             if i % 11 != 0 {
                 layers[depth].push(p);
                 continue;

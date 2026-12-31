@@ -11,6 +11,8 @@ pub struct Palette {
     pub row: u32,
     /// A row that needs a look (waiting, working, just finished): a little brighter than `row`.
     pub row_active: u32,
+    /// The messages, the field and the last answer under the map: a terminal's background.
+    pub talk: u32,
     /// Menus and popups.
     pub panel: u32,
     /// Borders, dividers, a menu item under the mouse, a switch's track when off.
@@ -50,6 +52,7 @@ pub struct Palette {
 pub const DARK: Palette = Palette {
     bg: 0x12141C,
     row: 0x1C2030,
+    talk: 0x0C0C0C,
     row_active: 0x30374B,
     panel: 0x262B3B,
     border: 0x3B4256,
@@ -79,6 +82,7 @@ pub const DARK: Palette = Palette {
 pub const LIGHT: Palette = Palette {
     bg: 0xF3F4F6,
     row: 0xFFFFFF,
+    talk: 0xFFFFFF,
     row_active: 0xE4E9F2,
     panel: 0xFFFFFF,
     border: 0xD1D5DB,
