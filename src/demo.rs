@@ -2,7 +2,8 @@
 //! show the Agent map or film it. Nothing of this computer's sessions is read, no port is opened,
 //! and its settings go to a folder of their own.
 
-use crate::convo::{By, Piece, Request, Tool};
+use crate::ask::Request;
+use crate::convo::{By, Piece, Tool};
 use crate::pictures::{Origin, Shot, Source};
 use crate::restore::Saved;
 use crate::state::{Action, Rule, Session, Shared, now_ms};
@@ -208,8 +209,10 @@ pub fn conversation(id: &str) -> Vec<Piece> {
 /// What the demo's release agent may not do without a yes.
 pub fn request(id: &str) -> Option<Request> {
     (id == self::id("release")).then(|| Request {
-        what: "release wants to run a command".into(),
+        id: 0,
+        tool: "Bash".into(),
         detail: "git tag v2.4 && git push origin v2.4".into(),
         why: "Tag 2.4 and push it".into(),
+        always: "Bash(git push:*)".into(),
     })
 }

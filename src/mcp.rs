@@ -43,17 +43,25 @@ fn load_token() -> String {
     t
 }
 
-/// What an HTTP request to /mcp gets: status, body (empty for 202), and the JSON.
-pub fn handle(method: &str, headers: &[(String, String)], body: &[u8], shared: &Shared) -> (&'static str, Option<Value>) {
+/// Whether a request may come in: from this computer, with the token.
+pub fn allowed(headers: &[(String, String)]) -> std::result::Result<(), (&'static str, Value)> {
     let header = |k: &str| headers.iter().find(|(n, _)| n.eq_ignore_ascii_case(k)).map(|(_, v)| v.as_str());
     // A web page the user opens must not reach it (DNS rebinding): only local origins.
     if let Some(origin) = header("origin")
         && !(origin.starts_with("http://127.0.0.1") || origin.starts_with("http://localhost") || origin == "null")
     {
-        return ("403 Forbidden", Some(json!({"error": "origin not allowed"})));
+        return Err(("403 Forbidden", json!({"error": "origin not allowed"})));
     }
     if header("authorization").and_then(|a| a.strip_prefix("Bearer ")).map(str::trim) != Some(token().as_str()) {
-        return ("401 Unauthorized", Some(json!({"error": "send Authorization: Bearer <token>; the token is in the app's data folder, file mcp-token"})));
+        return Err(("401 Unauthorized", json!({"error": "send Authorization: Bearer <token>; the token is in the app's data folder, file mcp-token"})));
+    }
+    Ok(())
+}
+
+/// What an HTTP request to /mcp gets: status, body (empty for 202), and the JSON.
+pub fn handle(method: &str, headers: &[(String, String)], body: &[u8], shared: &Shared) -> (&'static str, Option<Value>) {
+    if let Err((status, why)) = allowed(headers) {
+        return (status, Some(why));
     }
     if method != "POST" {
         // No server-to-client stream: every answer comes in the POST's response.
@@ -62,6 +70,7 @@ pub fn handle(method: &str, headers: &[(String, String)], body: &[u8], shared: &
     let Ok(request) = serde_json::from_slice::<Value>(body) else {
         return ("400 Bad Request", Some(rpc_error(Value::Null, -32700, "parse error")));
     };
+    let header = |k: &str| headers.iter().find(|(n, _)| n.eq_ignore_ascii_case(k)).map(|(_, v)| v.as_str());
     if let Some(pid) = header("x-agentsignals-bridge").and_then(|p| p.trim().parse().ok()) {
         hub::bridge_seen(pid);
         for call in request.as_array().map(Vec::as_slice).unwrap_or_else(|| std::slice::from_ref(&request)) {
@@ -501,6 +510,13 @@ pub fn hook(kind: &str) {
     HOOK.store(true, std::sync::atomic::Ordering::SeqCst);
     let mut input = String::new();
     let _ = std::io::stdin().read_to_string(&mut input);
+    if kind == "permission" {
+        // Nothing printed (the app does not run, the terminal answered): Claude Code's own prompt decides.
+        if let Ok(Some(answer)) = post("/permission", &input, None) && answer.trim() != "null" {
+            println!("{answer}");
+        }
+        return;
+    }
     let id = serde_json::from_str::<Value>(&input).ok().and_then(|v| v["session_id"].as_str().map(String::from)).unwrap_or_default();
     if id.is_empty() {
         return;
@@ -526,12 +542,16 @@ pub fn hook(kind: &str) {
 }
 
 fn forward(line: &str) -> std::result::Result<Option<String>, String> {
+    // wait_for_reply waits up to MAX_WAIT_S.
+    post("/mcp", line, Some(Duration::from_secs(MAX_WAIT_S + 15)))
+}
+
+fn post(path: &str, line: &str, wait: Option<Duration>) -> std::result::Result<Option<String>, String> {
     use std::io::{Read, Write};
     let (mut s, token) = connect()?;
-    // wait_for_reply waits up to MAX_WAIT_S.
-    let _ = s.set_read_timeout(Some(Duration::from_secs(MAX_WAIT_S + 15)));
+    let _ = s.set_read_timeout(wait);
     let request = format!(
-        "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\n{}Authorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{line}",
+        "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n{}Authorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{line}",
         if HOOK.load(std::sync::atomic::Ordering::SeqCst) { String::new() } else { format!("X-AgentSignals-Bridge: {}\r\n", std::process::id()) },
         token.trim(),
         line.len()

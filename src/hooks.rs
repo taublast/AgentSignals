@@ -8,13 +8,15 @@ use std::path::PathBuf;
 
 /// The hook events and the argument the command gets for each.
 const EVENTS: [(&str, &str); 3] = [("Stop", "stop"), ("UserPromptSubmit", "prompt"), ("SessionStart", "start")];
+/// Allow or Deny from a session's chat (`ask`): its own switch, and only Claude Code's.
+const PERMISSION: [(&str, &str); 1] = [("PermissionRequest", "permission")];
 
 /// Marks the hooks this app installed: a command that runs `agentsignals ... hook`.
 fn ours(command: &str) -> bool {
     let Some((exe, kind)) = command.rsplit_once(" hook ") else { return false };
     let name = exe.trim_matches('"').rsplit(['/', '\\']).next().unwrap_or_default();
     (name.eq_ignore_ascii_case("agentsignals.exe") || name.eq_ignore_ascii_case("agentsignals"))
-        && EVENTS.iter().any(|(_, arg)| *arg == kind)
+        && EVENTS.iter().chain(&PERMISSION).any(|(_, arg)| *arg == kind)
 }
 
 fn settings_path() -> PathBuf {
@@ -23,36 +25,44 @@ fn settings_path() -> PathBuf {
 
 /// Whether the hooks are in the user's Claude Code settings.
 pub fn installed() -> bool {
-    installed_at(&settings_path())
+    installed_at(&settings_path(), &EVENTS)
+}
+
+pub fn permission_installed() -> bool {
+    installed_at(&settings_path(), &PERMISSION)
 }
 
 pub fn codex_installed() -> bool {
-    installed_at(&crate::codex::home().join("hooks.json"))
+    installed_at(&crate::codex::home().join("hooks.json"), &EVENTS)
 }
 
-fn installed_at(path: &std::path::Path) -> bool {
+fn installed_at(path: &std::path::Path, events: &[(&str, &str)]) -> bool {
     let Ok(text) = std::fs::read_to_string(path) else { return false };
     let Ok(v) = serde_json::from_str::<Value>(&text) else { return false };
-    EVENTS.iter().all(|(event, arg)| v["hooks"][event].as_array().is_some_and(|groups| groups.iter().any(|g| {
+    events.iter().all(|(event, arg)| v["hooks"][event].as_array().is_some_and(|groups| groups.iter().any(|g| {
         g["hooks"].as_array().is_some_and(|h| h.iter().any(|h| h["command"].as_str().is_some_and(|cmd| ours(cmd) && cmd.ends_with(arg))))
     })))
 }
 
 pub fn set(on: bool) -> Result<(), String> {
-    configure(&settings_path(), on)
+    configure(&settings_path(), on, &EVENTS)
+}
+
+pub fn set_permission(on: bool) -> Result<(), String> {
+    configure(&settings_path(), on, &PERMISSION)
 }
 
 /// Codex independently reviews hook definitions. Never write its trust settings.
 pub fn set_codex(on: bool) -> Result<(), String> {
-    configure(&crate::codex::home().join("hooks.json"), on)
+    configure(&crate::codex::home().join("hooks.json"), on, &EVENTS)
 }
 
-fn configure(path: &std::path::Path, on: bool) -> Result<(), String> {
+fn configure(path: &std::path::Path, on: bool, events: &[(&str, &str)]) -> Result<(), String> {
     let exe = crate::platform::command_exe().ok_or("the app's command is not installed")?;
-    update(path, &exe.to_string_lossy(), on).map_err(|e| format!("{}: {e}", path.display()))
+    update(path, &exe.to_string_lossy(), on, events).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-fn update(path: &std::path::Path, exe: &str, on: bool) -> std::io::Result<()> {
+fn update(path: &std::path::Path, exe: &str, on: bool, events: &[(&str, &str)]) -> std::io::Result<()> {
     use std::io::{Error, ErrorKind, Write};
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
@@ -62,11 +72,11 @@ fn update(path: &std::path::Path, exe: &str, on: bool) -> std::io::Result<()> {
     };
     let mut v: Value = if text.trim().is_empty() { json!({}) } else { serde_json::from_str(&text)? };
     if !v.is_object() || v.get("hooks").is_some_and(|h| !h.is_object()) ||
-        EVENTS.iter().any(|(event, _)| v["hooks"].get(event).is_some_and(|g| !g.is_array())) {
+        events.iter().any(|(event, _)| v["hooks"].get(event).is_some_and(|g| !g.is_array())) {
         return Err(Error::new(ErrorKind::InvalidData, "unrecognized hook settings"));
     }
     let before = v.clone();
-    edit(&mut v, exe, on);
+    edit(&mut v, exe, on, events);
     if v == before { return Ok(()) }
     if let Some(dir) = path.parent() { std::fs::create_dir_all(dir)?; }
     let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
@@ -82,7 +92,7 @@ fn update(path: &std::path::Path, exe: &str, on: bool) -> std::io::Result<()> {
     result
 }
 
-fn edit(v: &mut Value, exe: &str, on: bool) {
+fn edit(v: &mut Value, exe: &str, on: bool, events: &[(&str, &str)]) {
     if !v.is_object() {
         *v = json!({});
     }
@@ -90,7 +100,7 @@ fn edit(v: &mut Value, exe: &str, on: bool) {
         v["hooks"] = json!({});
     }
     let hooks = v["hooks"].as_object_mut().unwrap();
-    for (event, arg) in EVENTS {
+    for &(event, arg) in events {
         let mut groups: Vec<Value> = hooks.get(event).and_then(Value::as_array).cloned().unwrap_or_default();
         // Ours out first: on again replaces an old path.
         for g in &mut groups {
@@ -100,7 +110,7 @@ fn edit(v: &mut Value, exe: &str, on: bool) {
         }
         groups.retain(|g| g["hooks"].as_array().is_none_or(|l| !l.is_empty()));
         if on {
-            groups.push(json!({"hooks": [{"type": "command", "command": format!("\"{exe}\" hook {arg}"), "timeout": 10}]}));
+            groups.push(json!({"hooks": [{"type": "command", "command": format!("\"{exe}\" hook {arg}"), "timeout": if arg == "permission" { 86400 } else { 10 }}]}));
         }
         if groups.is_empty() {
             hooks.remove(event);
@@ -152,15 +162,22 @@ mod tests {
     #[test]
     fn install_keeps_other_hooks() {
         let mut v = json!({"model": "x", "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "notify.exe"}]}]}});
-        edit(&mut v, "C:/p/agentsignals.exe", true);
-        edit(&mut v, "C:/p/agentsignals.exe", true);
+        edit(&mut v, "C:/p/agentsignals.exe", true, &EVENTS);
+        edit(&mut v, "C:/p/agentsignals.exe", true, &EVENTS);
         assert_eq!(v["hooks"]["Stop"].as_array().unwrap().len(), 2);
         assert_eq!(v["hooks"]["SessionStart"][0]["hooks"][0]["command"], "\"C:/p/agentsignals.exe\" hook start");
-        edit(&mut v, "C:/p/agentsignals.exe", false);
+        edit(&mut v, "C:/p/agentsignals.exe", false, &EVENTS);
         assert_eq!(v, json!({"model": "x", "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "notify.exe"}]}]}}));
+        // The permission hook comes and goes on its own.
+        edit(&mut v, "C:/p/agentsignals.exe", true, &EVENTS);
+        let without = v.clone();
+        edit(&mut v, "C:/p/agentsignals.exe", true, &PERMISSION);
+        assert_eq!(v["hooks"]["PermissionRequest"][0]["hooks"][0]["command"], "\"C:/p/agentsignals.exe\" hook permission");
+        edit(&mut v, "C:/p/agentsignals.exe", false, &PERMISSION);
+        assert_eq!(v, without);
         let mut empty = json!({});
-        edit(&mut empty, "a/agentsignals", true);
-        edit(&mut empty, "a/agentsignals", false);
+        edit(&mut empty, "a/agentsignals", true, &EVENTS);
+        edit(&mut empty, "a/agentsignals", false, &EVENTS);
         assert_eq!(empty, json!({}));
     }
 
@@ -169,23 +186,23 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("signals-hooks-{}", std::process::id()));
         let path = dir.join("hooks.json");
         let exe = "C:/Program Files/Agent Signals/agentsignals.exe";
-        update(&path, exe, false).unwrap();
+        update(&path, exe, false, &EVENTS).unwrap();
         assert!(!path.exists());
         std::fs::create_dir_all(&dir).unwrap();
         let initial = json!({"description":"keep", "hooks":{"Stop":[{"hooks":[{"type":"command","command":"myagentsignals hook stop"}]}]}});
         std::fs::write(&path, initial.to_string()).unwrap();
-        update(&path, exe, true).unwrap();
-        update(&path, exe, true).unwrap();
-        assert!(installed_at(&path));
+        update(&path, exe, true, &EVENTS).unwrap();
+        update(&path, exe, true, &EVENTS).unwrap();
+        assert!(installed_at(&path, &EVENTS));
         let read = || std::fs::read_to_string(&path).unwrap();
         let parsed: Value = serde_json::from_str(&read()).unwrap();
         assert_eq!(parsed["hooks"]["Stop"].as_array().unwrap().len(), 2);
-        update(&path, exe, false).unwrap();
-        assert!(!installed_at(&path));
+        update(&path, exe, false, &EVENTS).unwrap();
+        assert!(!installed_at(&path, &EVENTS));
         assert_eq!(serde_json::from_str::<Value>(&read()).unwrap(), initial);
         for bad in ["{", "[]", r#"{"hooks":{"Stop":{}}}"#] {
             std::fs::write(&path, bad).unwrap();
-            assert!(update(&path, exe, true).is_err());
+            assert!(update(&path, exe, true, &EVENTS).is_err());
             assert_eq!(read(), bad);
         }
         std::fs::remove_file(path).unwrap();

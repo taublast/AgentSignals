@@ -89,7 +89,7 @@ mod tests {
     /// and no language has texts the code no longer uses.
     #[test]
     fn every_language_has_every_text() {
-        let code = [include_str!("lib.rs"), include_str!("map.rs"), include_str!("gallery.rs"), include_str!("chat.rs"), include_str!("hub.rs"), include_str!("state.rs")].concat();
+        let code = [include_str!("lib.rs"), include_str!("map.rs"), include_str!("gallery.rs"), include_str!("chat.rs"), include_str!("convo.rs"), include_str!("hub.rs"), include_str!("state.rs")].concat();
         let mut used: Vec<String> = Vec::new();
         for start in ["tr(\"", "trf(\""] {
             let mut rest = code.as_str();

@@ -1,10 +1,10 @@
 //! A session's chat at the right of the list: the whole conversation as it goes on, what you typed at the
 //! right, the agent's words at the left, its tool work folded into a line, messages of other agents as
 //! cards, and what it needs from you above the field.
-// ponytail: a prototype. English only (no `tr` yet), Claude sessions only, and Allow / Deny answer only the
-// demo's request: a real one still opens the terminal, until the PermissionRequest hook is tested.
+// ponytail: Codex sessions ask in their terminal only.
 
 use super::*;
+use crate::ask::{self, Request};
 use crate::gallery::Talk;
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
@@ -43,14 +43,6 @@ pub struct Piece {
     pub at_ms: u64,
 }
 
-/// What an agent wants to do and may not without a yes.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Request {
-    pub what: String,
-    pub detail: String,
-    pub why: String,
-}
-
 #[derive(Default)]
 pub struct Convo {
     pub of: Option<Talk>,
@@ -61,6 +53,8 @@ pub struct Convo {
     /// The pieces shown whole, by their place.
     open: std::collections::HashSet<usize>,
     pub request: Option<Request>,
+    /// When the card began to show this request.
+    asked_ms: u64,
     pub list: Handle<SkiaLayout>,
     pub scroll: Handle<SkiaScroll>,
 }
@@ -70,8 +64,66 @@ static NEWS: Mutex<(u64, Option<Vec<Piece>>)> = Mutex::new((0, None));
 
 // ---------------------------------------------------------------- reading
 
-/// Adds what a line of a Claude Code transcript says.
+/// Adds a line of a Codex rollout. Newer Codex writes every item once it is complete, older ones two events.
+fn add_codex(list: &mut Vec<Piece>, line: &str) {
+    if ![r#""type":"item_completed""#, r#""type":"user_message""#, r#""type":"agent_message""#].iter().any(|k| line.contains(k)) {
+        return;
+    }
+    let Ok(v) = serde_json::from_str::<Value>(line) else { return };
+    let at_ms = v["timestamp"].as_str().and_then(answers::epoch_ms).unwrap_or(0);
+    let item = &v["payload"]["item"];
+    let words = || item["content"].as_array().into_iter().flatten().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n");
+    let text = |k: &str| item[k].as_str().unwrap_or_default();
+    let file = |path: &str| path.rsplit(['/', '\\']).next().unwrap_or_default().to_string();
+    match v["payload"]["type"].as_str() {
+        Some("user_message") => return said(list, &Value::Null, v["payload"]["message"].as_str().unwrap_or_default(), false, at_ms),
+        Some("agent_message") => return agent(list, v["payload"]["message"].as_str().unwrap_or_default(), at_ms),
+        Some("item_completed") => {}
+        _ => return,
+    }
+    match item["type"].as_str() {
+        Some("UserMessage") => said(list, &Value::Null, &words(), false, at_ms),
+        Some("AgentMessage") => agent(list, &words(), at_ms),
+        Some("CommandExecution") => {
+            let cmd = item["parsed_cmd"][0]["cmd"].as_str().or_else(|| item["command"].as_array().and_then(|c| c.last()).and_then(Value::as_str)).unwrap_or_default();
+            work(list, (Tool::Ran, cmd.trim().lines().next().unwrap_or_default().into()), at_ms);
+        }
+        Some("FileChange") => for path in item["changes"].as_object().into_iter().flat_map(|c| c.keys()) {
+            work(list, (Tool::Edited, file(path)), at_ms);
+        },
+        Some("ImageView") => work(list, (Tool::Read, file(text("path"))), at_ms),
+        // Its messages from here: the user's, and other agents'.
+        Some("McpToolCall") if text("tool") == "read_inbox" => {
+            let inbox = item["result"]["content"][0]["text"].as_str().and_then(|t| serde_json::from_str::<Value>(t).ok()).unwrap_or_default();
+            for m in inbox["messages"].as_array().into_iter().flatten() {
+                let from = m["from"].as_str().unwrap_or("an agent");
+                list.push(Piece { by: if from == hub::USER { By::You } else { By::Peer(from.into()) }, text: m["text"].as_str().unwrap_or_default().trim().into(), at_ms });
+            }
+        }
+        Some("McpToolCall") => work(list, (Tool::Other, text("tool").replace('_', " ")), at_ms),
+        Some("Extension") => work(list, (Tool::Other, format!("{} {}", text("kind").replace('.', " "), text("query"))), at_ms),
+        _ => {}
+    }
+}
+
+fn agent(list: &mut Vec<Piece>, text: &str, at_ms: u64) {
+    if !text.trim().is_empty() {
+        list.push(Piece { by: By::Agent, text: text.trim().into(), at_ms });
+    }
+}
+
+fn work(list: &mut Vec<Piece>, step: (Tool, String), at_ms: u64) {
+    match list.last_mut() {
+        Some(Piece { by: By::Work(steps), .. }) => steps.push(step),
+        _ => list.push(Piece { by: By::Work(vec![step]), text: String::new(), at_ms }),
+    }
+}
+
+/// Adds what a line of a conversation says: Claude Code's transcript or Codex's rollout.
 fn add(list: &mut Vec<Piece>, line: &str) {
+    if line.contains(r#""type":"event_msg""#) && line.contains(r#""payload":"#) {
+        return add_codex(list, line);
+    }
     let kind = |k: &str| line.contains(&format!(r#""type":"{k}""#));
     // What a tool gave back is most of the file (pictures too), and nobody said it.
     if kind("tool_result") || !(kind("user") || kind("assistant") || kind("queued_command")) {
@@ -87,19 +139,8 @@ fn add(list: &mut Vec<Piece>, line: &str) {
         Some("assistant") => {
             for part in v["message"]["content"].as_array().into_iter().flatten() {
                 match part["type"].as_str() {
-                    Some("text") => {
-                        let text = part["text"].as_str().unwrap_or("").trim();
-                        if !text.is_empty() {
-                            list.push(Piece { by: By::Agent, text: text.into(), at_ms });
-                        }
-                    }
-                    Some("tool_use") => {
-                        let step = step(part["name"].as_str().unwrap_or(""), &part["input"]);
-                        match list.last_mut() {
-                            Some(Piece { by: By::Work(steps), .. }) => steps.push(step),
-                            _ => list.push(Piece { by: By::Work(vec![step]), text: String::new(), at_ms }),
-                        }
-                    }
+                    Some("text") => agent(list, part["text"].as_str().unwrap_or(""), at_ms),
+                    Some("tool_use") => work(list, step(part["name"].as_str().unwrap_or(""), &part["input"]), at_ms),
                     _ => {}
                 }
             }
@@ -146,7 +187,7 @@ fn said(list: &mut Vec<Piece>, origin: &Value, text: &str, meta: bool, at_ms: u6
         return;
     }
     // Commands, their output and notes start with a tag or a bracket.
-    if !text.starts_with('<') && !text.starts_with("[Request interrupted") {
+    if !["<", "[Request interrupted", "# AGENTS.md", "Agent Signals: new message", "Agent Signals: your user typed"].iter().any(|s| text.starts_with(s)) {
         push(By::You, text);
     }
 }
@@ -179,22 +220,18 @@ fn plain(step: &str) -> String {
     short.chars().flat_map(marks).collect::<String>() + more
 }
 
-/// "Ran 6 commands, edited 2 files".
+/// "Commands run: 6 · files changed: 2": no plurals to decline.
 fn summary(steps: &[(Tool, String)]) -> String {
     let count = |tool| steps.iter().filter(|s| s.0 == tool).count();
-    let some = |n: usize, verb: &str, one: &str, many: &str| match n {
-        0 => None,
-        1 => Some(format!("{verb} 1 {one}")),
-        n => Some(format!("{verb} {n} {many}")),
-    };
+    let some = |n: usize, words: fn(&str) -> String| (n > 0).then(|| words(&n.to_string()));
     let parts: Vec<String> = [
-        some(count(Tool::Ran), "ran", "command", "commands"),
-        some(count(Tool::Edited), "edited", "file", "files"),
-        some(count(Tool::Read), "read", "file", "files"),
-        some(count(Tool::Other), "used", "other tool", "other tools"),
+        some(count(Tool::Ran), |n| trf("commands run: {n}", &[("n", n)])),
+        some(count(Tool::Edited), |n| trf("files changed: {n}", &[("n", n)])),
+        some(count(Tool::Read), |n| trf("files read: {n}", &[("n", n)])),
+        some(count(Tool::Other), |n| trf("other steps: {n}", &[("n", n)])),
     ].into_iter().flatten().collect();
-    let words = parts.join(", ");
-    words[..1].to_uppercase() + &words[1..]
+    let words = parts.join(" · ");
+    words.chars().take(1).flat_map(char::to_uppercase).chain(words.chars().skip(1)).collect()
 }
 
 /// Follows a session's conversation until another one is followed.
@@ -210,7 +247,7 @@ fn read(of: Option<&Talk>) {
         return;
     }
     // Tests never read the conversations of whoever runs them.
-    if cfg!(test) || codex {
+    if cfg!(test) {
         NEWS.lock().unwrap().1 = Some(Vec::new());
         return;
     }
@@ -343,6 +380,13 @@ pub fn refresh(app: &mut App, cx: &mut Cx) {
         return;
     }
     chat::follow(app, cx);
+    if !state::DEMO.load(Relaxed) {
+        let request = session(app).and_then(|s| ask::of(&s.id));
+        if request != app.convo.request {
+            app.convo.request = request;
+            app.convo.asked_ms = state::now_ms();
+        }
+    }
     let Some(new) = NEWS.lock().unwrap().1.take() else { return };
     let old = std::mem::replace(&mut app.convo.pieces, new);
     let first = !std::mem::replace(&mut app.convo.ready, true);
@@ -395,13 +439,19 @@ pub fn put(app: &mut App, cx: &mut Cx, by: By, text: &str) {
 
 /// Only this: a real click on a button of the card. Nothing else answers a request.
 fn answer(app: &mut App, cx: &mut Cx, yes: bool, always: bool) {
-    if app.convo.request.take().is_none() {
+    // A click meant for what was there a moment ago does not count for a request that just came in its place.
+    if state::now_ms().saturating_sub(app.convo.asked_ms) < 600 {
+        return;
+    }
+    let Some(request) = app.convo.request.take() else { return };
+    if !state::DEMO.load(Relaxed) {
+        ask::answer(request.id, yes, always);
         return;
     }
     put(app, cx, By::You, match (yes, always) {
         (true, false) => "Allowed once",
         (true, true) => "Allowed, also from now on",
-        _ => "Not allowed",
+        _ => "Denied",
     });
     let id = app.convo.of.as_ref().map(|t| t.0.clone());
     // The demo's agent goes on working.
@@ -445,7 +495,7 @@ pub fn panel(app: &mut App) -> Build<SkiaShape> {
         .fill()
         .background_color(hex(pal().bg))
         .accessibility_role(Aria::REGION)
-        .accessibility_label(format!("Chat with {name}"))
+        .accessibility_label(trf("Chat with {name}", &[("name", &name)]))
         .assign(&mut app.map.panel)
         .children(SkiaGrid::new().fill().column_definitions("1, *").row_definitions("Auto, 1, *, Auto, Auto").row_spacing(0).column_spacing(0).children((
             SkiaShape::new().fill().row_span(5).background_color(hex(pal().border)),
@@ -471,14 +521,14 @@ pub fn panel(app: &mut App) -> Build<SkiaShape> {
                         }),
                     )),
                 )),
-                tool_button(|_| ("↗", "Open terminal"))
+                tool_button(|_| ("↗", tr("Open terminal")))
                     .column(2)
                     .stroke_color(hex(pal().border))
                     .stroke_width(1.55)
                     .vertical_options(LayoutOptions::Center)
                     .observe(|me, app: &App| me.set_is_visible(session(app).is_some()))
                     .on_tapped(|_me, app: &mut App, _cx| terminal(app)),
-                icon_button(icons::X, "Close the chat", "", |app, cx| map::show(app, cx, map::Side::Chat)).column(3),
+                icon_button(icons::X, tr("Close the chat"), "", |app, cx| map::show(app, cx, map::Side::Chat)).column(3),
             )),
             SkiaShape::new().column(1).row(1).fill_x().height_request(1).background_color(hex(pal().border)),
             SkiaShape::new().column(1).row(2).fill().background_color(talk_color(false)).children((
@@ -490,7 +540,7 @@ pub fn panel(app: &mut App) -> Build<SkiaShape> {
                     .scroll_bar_thumb_color(hex(pal().scroll_thumb))
                     .scroll_bar_track_color(Color::new(pal().scroll_track))
                     .content(SkiaStack::new().spacing(0).children((
-                        tool_button(|_| ("↑", "Show earlier"))
+                        tool_button(|_| ("↑", tr("Show earlier")))
                             .margin((0, 10, 0, 0))
                             .horizontal_options(LayoutOptions::Center)
                             .stroke_color(hex(pal().border))
@@ -503,18 +553,13 @@ pub fn panel(app: &mut App) -> Build<SkiaShape> {
                             .spacing(0)
                             .padding((16, 8, 18, 0))
                             .accessibility_role(Aria::LIST)
-                            .accessibility_label("Conversation")
+                            .accessibility_label(tr("Conversation"))
                             .assign(&mut app.convo.list)
                             .items(|app: &App| app.convo.pieces.len() - app.convo.start, cell, bind),
                     ))),
                 label("", 13).center().text_color(hex(pal().text_soft)).accessibility_role(Aria::STATUS).observe(|me, app: &App| {
-                    let codex = app.convo.of.as_ref().is_some_and(|t| t.2);
                     me.set_is_visible(app.convo.pieces.is_empty());
-                    me.set_text(match (app.convo.ready, codex) {
-                        (false, _) => "Reading the conversation…",
-                        (true, true) => "Codex chats come after the prototype.",
-                        (true, false) => "Nothing said yet.",
-                    });
+                    me.set_text(if app.convo.ready { tr("Nothing said yet.") } else { tr("Reading the conversation…") });
                 }),
             )),
             card().column(1).row(3),
@@ -528,9 +573,29 @@ fn terminal(app: &mut App) {
     }
 }
 
+fn wants(app: &App, r: &Request) -> String {
+    let name = app.convo.of.as_ref().map_or("", |t| t.1.as_str());
+    match r.tool.as_str() {
+        "Bash" | "PowerShell" | "Monitor" => trf("{name} wants to run a command", &[("name", name)]),
+        "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => trf("{name} wants to change a file", &[("name", name)]),
+        tool => trf("{name} wants to use {tool}", &[("name", name), ("tool", tool)]),
+    }
+}
+
+/// The switch in Settings and the card's offer.
+pub fn permission_hook(app: &mut App, on: bool) {
+    match hooks::set_permission(on) {
+        Ok(()) => {
+            app.permission_hook = on;
+            app.settings_note.clear();
+        }
+        Err(e) => app.settings_note = e,
+    }
+}
+
 /// What it needs from you: the request with its buttons, or the way to the terminal that asks.
 fn card() -> Build<SkiaShape> {
-    let act = |text: &'static str, color: u32, hint: &'static str, tap: fn(&mut App, &mut Cx)| {
+    let act = |text: &str, color: u32, hint: &str, tap: fn(&mut App, &mut Cx)| {
         button(text, color).text_color(if color == pal().border { hex(pal().text) } else { Color::WHITE }).accessibility_role(Aria::BUTTON).accessibility_hint(hint).on_tapped(move |_me, app: &mut App, cx| tap(app, cx))
     };
     SkiaShape::new()
@@ -545,33 +610,50 @@ fn card() -> Build<SkiaShape> {
         .accessibility_live(Aria::LIVE_POLITE)
         .observe(|me, app: &App| {
             me.set_is_visible(app.convo.request.is_some() || waits(app));
-            me.set_accessibility_label(app.convo.request.as_ref().map_or("It waits for you in its terminal".into(), |r| format!("{}: {}", r.what, r.detail)));
+            me.set_accessibility_label(app.convo.request.as_ref().map_or(tr("Answer it in its terminal.").to_string(), |r| format!("{}: {}", wants(app, r), r.detail)));
         })
         .children((SkiaStack::new().fill_x().spacing(8).children((
             SkiaRow::new().fill_x().spacing(8).children((
                 label("✋", 15).vertical_options(LayoutOptions::Center),
                 label("", 14).fill_x().text_color(hex(pal().text)).vertical_options(LayoutOptions::Center).observe(|me, app: &App| {
                     me.set_text(match (&app.convo.request, session(app)) {
-                        (Some(r), _) => r.what.clone(),
-                        (_, Some(s)) if !s.waiting_for.is_empty() => format!("{} waits for you: {}", s.name, s.waiting_for),
-                        (_, Some(s)) => format!("{} waits for you", s.name),
+                        (Some(r), _) => wants(app, r),
+                        (_, Some(s)) if !s.waiting_for.is_empty() => format!("{}: {}", s.name, status_words(s, false)),
+                        (_, Some(s)) => format!("{}: {}", s.name, status_words(s, false)),
                         _ => String::new(),
                     });
                 }),
             )),
             SkiaShape::new().fill_x().corner_radius(6).background_color(hex(mix(pal().row, 0x000000, if pal().bg > 0x808080 { 0.06 } else { 0.45 }))).padding((10, 8, 10, 8)).observe(|me, app: &App| me.set_is_visible(app.convo.request.is_some())).children((
-                label("", 13).fill_x().text_color(hex(pal().answer)).observe(|me, app: &App| if let Some(r) = &app.convo.request { me.set_text(r.detail.clone()) }),
+                // The whole of it: nothing is allowed that cannot be read here.
+                SkiaScroll::new()
+                    .fill_x()
+                    .maximum_height_request(170)
+                    .scroll_bar(SkiaScrollBar::new().is_draggable(true).thickness(6))
+                    .scroll_bar_thumb_color(hex(pal().scroll_thumb))
+                    .scroll_bar_track_color(Color::new(pal().scroll_track))
+                    .content(label("", 13).fill_x().padding((0, 0, 10, 0)).text_color(hex(pal().answer)).observe(|me, app: &App| if let Some(r) = &app.convo.request { me.set_text(r.detail.clone()) })),
             )),
             label("", 12).fill_x().text_color(hex(pal().text_soft)).observe(|me, app: &App| {
-                me.set_text(app.convo.request.as_ref().map_or("Answer it in its terminal.".into(), |r| r.why.clone()));
+                let text = app.convo.request.as_ref().map_or(tr("Answer it in its terminal.").to_string(), |r| r.why.clone());
+                me.set_is_visible(!text.is_empty());
+                me.set_text(text);
             }),
             SkiaRow::new().spacing(8).observe(|me, app: &App| me.set_is_visible(app.convo.request.is_some())).children((
-                act("Allow", 0x15803D, "Only this time", |app, cx| answer(app, cx, true, false)),
-                act("Always allow", pal().border, "Also from now on, in this project", |app, cx| answer(app, cx, true, true)),
-                act("Deny", pal().border, "It goes on without it", |app, cx| answer(app, cx, false, false)),
+                act(tr("Allow"), 0x15803D, tr("Only this time"), |app, cx| answer(app, cx, true, false)),
+                act(tr("Always allow"), pal().border, tr("Also from now on"), |app, cx| answer(app, cx, true, true))
+                    .observe(|me, app: &App| me.set_is_visible(app.convo.request.as_ref().is_some_and(|r| !r.always.is_empty()))),
+                act(tr("Deny"), pal().border, tr("It goes on without it"), |app, cx| answer(app, cx, false, false)),
             )),
-            SkiaRow::new().observe(|me, app: &App| me.set_is_visible(waits(app))).children((
-                act("Open terminal", pal().accent, "", |app, _cx| terminal(app)),
+            label("", 12).fill_x().text_color(hex(pal().text_soft)).observe(|me, app: &App| {
+                let rule = app.convo.request.as_ref().map_or("", |r| r.always.as_str());
+                me.set_is_visible(!rule.is_empty());
+                me.set_text(trf("Always allow covers: {rule}", &[("rule", rule)]));
+            }),
+            SkiaRow::new().spacing(8).observe(|me, app: &App| me.set_is_visible(waits(app))).children((
+                act(tr("Open terminal"), pal().accent, "", |app, _cx| terminal(app)),
+                act(tr("Answer here from now on"), pal().border, tr("Adds a hook to Claude Code: its permission requests also show in the chat"), |app, _cx| permission_hook(app, true))
+                    .observe(|me, app: &App| me.set_is_visible(!app.permission_hook && session(app).is_some_and(|s| s.interactive && !s.codex))),
             )),
         )),))
 }
@@ -610,7 +692,7 @@ fn cell() -> (Build<SkiaShape>, Handles) {
             .corner_radius(8)
             .padding((10, 6, 10, 7))
             .accessibility_role(Aria::BUTTON)
-            .accessibility_hint("Shows all of it")
+            .accessibility_hint(tr("Shows all of it"))
             .on_hovered(|me, _app: &mut App, _cx, on| me.set_background_color(fold_color(on)))
             .on_tapped(move |_me, app: &mut App, cx| {
                 let at = tapped.get();
@@ -650,7 +732,7 @@ fn bind(h: &Handles, app: &App, row: usize, cx: &mut Cx) {
     let folds = matches!(piece.by, By::Work(_) | By::Peer(_));
     if let Some(mut me) = cx.get_mut(h.you) {
         me.set_is_visible(piece.by == By::You);
-        me.set_accessibility_label(format!("You: {}", piece.text));
+        me.set_accessibility_label(format!("{}: {}", tr("You"), piece.text));
     }
     if let Some(mut me) = cx.get_mut(h.mine) {
         me.set_text(if piece.by == By::You { piece.text.clone() } else { String::new() });
@@ -668,7 +750,7 @@ fn bind(h: &Handles, app: &App, row: usize, cx: &mut Cx) {
     }
     let (title, gist, whole) = match &piece.by {
         By::Work(steps) => (summary(steps), String::new(), steps.iter().map(|s| format!("- {}", plain(&s.1))).collect::<Vec<_>>().join("\n")),
-        By::Peer(name) => (format!("From {name}"), md::gist(&piece.text, 60), md::source(&piece.text)),
+        By::Peer(name) => (trf("From {name}", &[("name", name)]), md::gist(&piece.text, 60), md::source(&piece.text)),
         _ => return,
     };
     if let Some(mut me) = cx.get_mut(h.fold) {
@@ -724,7 +806,29 @@ mod tests {
         ]);
         assert!(list[0].at_ms > 0);
         let By::Work(steps) = &list[1].by else { panic!() };
-        assert_eq!(summary(steps), "Ran 1 command, edited 1 file");
+        assert_eq!(summary(steps), "Commands run: 1 · files changed: 1");
+    }
+
+    #[test]
+    fn reads_a_codex_conversation() {
+        let item = |item: Value| serde_json::json!({"timestamp": "2026-12-31T12:00:00.000Z", "type": "event_msg", "payload": {"type": "item_completed", "item": item}}).to_string();
+        let inbox = serde_json::json!({"messages": [{"from": hub::USER, "text": "ship it"}, {"from": "api", "text": "done"}]}).to_string();
+        let mut list = Vec::new();
+        for line in [
+            item(serde_json::json!({"type": "UserMessage", "content": [{"type": "text", "text": "fix the icon"}]})),
+            item(serde_json::json!({"type": "Reasoning"})),
+            item(serde_json::json!({"type": "CommandExecution", "command": ["pwsh", "-c", "cargo test"], "parsed_cmd": [{"cmd": "cargo test"}]})),
+            item(serde_json::json!({"type": "FileChange", "changes": {"C:\\a\\icon.rs": {}, "C:\\a\\b.rs": {}}})),
+            item(serde_json::json!({"type": "AgentMessage", "content": [{"type": "Text", "text": "Fixed."}]})),
+            item(serde_json::json!({"type": "UserMessage", "content": [{"type": "text", "text": "Agent Signals: your user typed a message for you"}]})),
+            item(serde_json::json!({"type": "McpToolCall", "tool": "read_inbox", "result": {"content": [{"type": "text", "text": inbox}]}})),
+        ] {
+            add(&mut list, &line);
+        }
+        let by: Vec<&By> = list.iter().map(|p| &p.by).collect();
+        let steps = vec![(Tool::Ran, "cargo test".into()), (Tool::Edited, "icon.rs".into()), (Tool::Edited, "b.rs".into())];
+        assert_eq!(by, [&By::You, &By::Work(steps), &By::Agent, &By::You, &By::Peer("api".into())]);
+        assert!(list[0].at_ms > 0 && list[3].text == "ship it");
     }
 
     /// The chat of the demo's release agent: its request is answered by a click on Allow only.

@@ -131,6 +131,15 @@ fn serve(mut stream: TcpStream, shared: &Shared, tx: &Sender<Cmd>) -> std::io::R
         let text = reply.map(|v| v.to_string()).unwrap_or_default();
         return write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len());
     }
+    if path == "/permission" {
+        // Our PermissionRequest hook: waits for the user's click, or for its end.
+        let (status, reply) = match crate::mcp::allowed(&headers) {
+            Err(refused) => refused,
+            Ok(()) => ("200 OK", serde_json::from_slice(&body).map(|input| crate::ask::wait(&input, &stream, shared)).unwrap_or_default()),
+        };
+        let text = reply.to_string();
+        return write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len());
+    }
     let (status, reply) = route(&method, &path, &body, shared, tx);
     let (kind, text) = match reply {
         Value::String(s) => ("text/plain; charset=utf-8", s),

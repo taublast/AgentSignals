@@ -21,7 +21,7 @@ POINTS = 1280  # the window's width in points
 FADE = 16
 CARD = 170
 # What the camera sees: left, top and width in points, always 16:9.
-ALL, PANEL, WRITE = (0, 0, 1280), (320, 0, 960), (320, 92, 960)
+ALL, CLOSE = (0, 0, 1280), (370, 84, 910)
 
 
 def ease(t):
@@ -40,6 +40,13 @@ class Scene:
         self.marks = {l.split()[1]: int(l.split()[0]) for l in (FOLDER / name / "marks.txt").read_text().splitlines()}
         assert len(self.files) == len(self.mouse), (name, len(self.files), len(self.mouse))
         self.camera = [(0, ALL)]
+        # A picture that opens is loaded in the frame after the click: that one empty frame would flash.
+        up = [i for i in range(1, len(self.mouse)) if self.mouse[i - 1][2] and not self.mouse[i][2]]
+        for i in sorted({j for u in up for j in range(max(u - 8, 1), min(u + 8, len(self.mouse) - 1))}):
+            before, now, after = (cv2.resize(cv2.imread(str(self.files[j])), (160, 90), interpolation=cv2.INTER_AREA).astype(int) for j in (i - 1, i, i + 1))
+            if min(np.abs(now - before).mean(), np.abs(now - after).mean()) > 15:
+                print(name, "empty frame", i)
+                self.files[i] = self.files[i - 1]
 
 
 def pointer():
@@ -116,8 +123,8 @@ def last_card():
 
 a, b = Scene("map"), Scene("looks")
 m = a.marks
-a.camera += [(m["chosen"] + 12, PANEL), (m["picture"] - 20, ALL), (m["back"] - 4, WRITE)]
-b.camera = [(0, PANEL)]
+a.camera += [(m["chosen"] + 12, CLOSE), (m["picture"] - 20, ALL), (m["back"] - 4, CLOSE)]
+b.camera = [(0, (370, 0, 910))]
 cut = len(a.files) - FADE
 end = cut + len(b.files) - FADE
 total = end + CARD
@@ -149,7 +156,7 @@ def film(i):
             soft = text.copy()
             soft.putalpha(text.getchannel("A").point(lambda v: round(v * k)))
             img = img.copy()
-            img.paste(soft, ((W - text.width) // 2, 934 + round((1 - k) * 14)), soft)
+            img.paste(soft, ((W - text.width) // 2, 962 + round((1 - k) * 14)), soft)
     return img
 
 

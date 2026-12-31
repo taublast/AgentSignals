@@ -2,6 +2,7 @@
 //! (sound, voice, toast, flash) that agents set up through a local HTTP API.
 
 mod answers;
+mod ask;
 mod hooks;
 mod setup;
 mod tasks;
@@ -121,6 +122,8 @@ struct App {
     deliver_hooks: bool,
     /// The same hooks in Codex's settings.
     deliver_codex_hooks: bool,
+    /// The hook that brings permission requests to the chat, also in those settings.
+    permission_hook: bool,
     wake_codex: bool,
     wake_claude: bool,
     connect_seen: bool,
@@ -835,6 +838,12 @@ fn settings_page(app: &mut App) -> Build<SkiaShape> {
                     }
                     Err(e) => app.settings_note = e,
                 },
+            ),
+            setting_switch(
+                tr("Answer permissions in the chat"),
+                tr("Adds a hook to Claude Code: when a session in a terminal asks for a permission, its chat here shows what it wants with Allow and Deny. The terminal asks too, the first answer counts, and only your click answers."),
+                |app| app.permission_hook,
+                |app, _cx, on| convo::permission_hook(app, on),
             ),
             setting_switch(
                 tr("Let agents start sessions"),
@@ -1815,7 +1824,7 @@ fn menu_panel() -> Build<SkiaShape> {
                     }),
                     // One slot again.
                     SkiaStack::new().children((
-                        menu_item("🗨", "Chat", convo::open),
+                        menu_item("🗨", tr("Chat"), convo::open),
                         menu_item("📨", tr("Send a message"), chat::open),
                         menu_item("💬", tr("Answers"), open_answers).observe(|me, app: &App| me.set_is_visible(!menu_is_codex(app))),
                         menu_item("📎", tr("Attachments"), open_pictures),
@@ -1858,7 +1867,7 @@ fn menu_panel() -> Build<SkiaShape> {
                             cx.set_clipboard(m.name);
                         }
                     }),
-                    menu_item("🗨", "Chat", convo::open),
+                    menu_item("🗨", tr("Chat"), convo::open),
                         menu_item("📨", tr("Send a message"), chat::open),
                     menu_item("💬", tr("Answers"), open_answers).observe(|me, app: &App| me.set_is_visible(!menu_is_codex(app))),
                     menu_item("📎", tr("Attachments"), open_pictures),
@@ -2660,6 +2669,7 @@ fn open_window() {
             allow_start: false,
             deliver_hooks: hooks::installed(),
             deliver_codex_hooks: hooks::codex_installed(),
+            permission_hook: hooks::permission_installed(),
             wake_codex: false,
             wake_claude: true,
             connect_seen: true,
@@ -2768,6 +2778,7 @@ mod menu_keys {
             allow_start: false,
             deliver_hooks: hooks::installed(),
             deliver_codex_hooks: hooks::codex_installed(),
+            permission_hook: hooks::permission_installed(),
             wake_codex: false,
             wake_claude: true,
             connect_seen: true,
