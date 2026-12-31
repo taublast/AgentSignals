@@ -20,5 +20,10 @@ fn main() {
         agentsignals::run_demo();
         return;
     }
+    // Anything else is said and ends here: a second window is never what it asked for.
+    if let Some(other) = std::env::args().nth(1) {
+        agentsignals::say_usage(&other);
+        return;
+    }
     agentsignals::run();
 }

@@ -25,6 +25,8 @@ through tabs to find out.
   an idle session wakes up when a message arrives, also a Codex app chat or a minimized window. Reopen
   sessions that were open before you connected, so they join in. A
   supervisor agent can follow a session and hears each time it finishes or waits for you.
+- **Chat**: a session's whole conversation in the app. Read it, answer it, and choose Allow or Deny when
+  Claude Code asks for permission, without looking for its terminal.
 - **Agent map**: a live picture of who sends messages to whom. Click an agent to see its messages, its
   last answer and its attachments, and write to it from there.
 - **Pin to top**: pinned sessions stay at the top of the list, whatever their status.
@@ -67,6 +69,19 @@ two minutes after a message. A card's frame has the color of the agent's status.
 - **Period**: last hour, 24 hours or 7 days. **Visual**: Classic, Space, Pond, Nature or Circuit.
 
 <img src="docs/looks.jpg" alt="Agent map in its five looks: Classic, Space, Pond, Nature and Circuit">
+
+**Chat** opens at the right of the list, too: right-click a session and choose **Chat**.
+
+<img src="docs/chat.jpg" alt="Chat in Agent Signals: conversation of a session at the right of the list, with a permission card: Allow, Always allow and Deny">
+
+- **Whole conversation**, for Claude Code and Codex sessions: what you wrote, the answers, messages from
+  other agents. Work in between is one line, such as "Commands run: 2 · files changed: 1"; a click opens it.
+- **Write to the session** in the field below and press Enter.
+- **Allow, Always allow, Deny**: with **Answer permissions in the chat** on in Settings, a permission request of a
+  Claude Code session in a terminal shows as a card with the whole command. Claude Code asks in the
+  terminal as well, and the first answer counts. **Always allow** is there when Claude Code offers
+  a rule, and the card says what the rule covers. Only your click in the app answers: agents cannot answer for you. Codex
+  asks in its own window.
 
 **Settings**
 
@@ -119,10 +134,13 @@ on top (the question asked last, the session that finished or closed last).
   Claude Code panel: a click brings that VS Code window to the front.
 - **Right-click** a row (or the Menu key):
   - **📋 Copy name**: the session's name, to paste into a message to it or to another agent.
+  - **🗨 Chat**: the session's conversation at the right of the list.
+  - **📨 Send a message**: a field to write to it.
   - **💬 Answers**: every question you asked in the session with the start of Claude's answer,
     newest first, and a search over both. Click one to read the whole answer, select or copy it, or go
     to the session; right-click one to open, pin, unpin or copy it straight from the list. For the important answer that got buried under pages of later talk: **Pin** it and
     it stays first in the list, kept with its text even when the conversation is gone.
+  - **📎 Attachments**: its pictures, videos, sounds, files and artifacts.
   - **🔊 Announce when finished**: the app says "<name> finished" every time it finishes.
   - **🔔 Play a sound when finished**: a short sound (tada on Windows, Glass on macOS).
   - **💬 Notify when finished**: a notification "<name> finished". Click it and the session's
@@ -211,6 +229,7 @@ Rows, menu items and the switches light up under the mouse.
 - **Rules** say which event of which session gives which signal. The menu's signal items make them;
   they persist in the app's folder: `%APPDATA%\AgentSignals` on Windows,
   `~/Library/Application Support/AgentSignals` on macOS.
+- `agentsignals demo` opens the app with invented agents, `agentsignals --version` says the version.
 - **Optional, for agents**: a local API (below) lets Claude agents add rules (also for `waiting`,
   `started`, `closed`), signal right away, or post a status line under a session.
 
@@ -393,7 +412,7 @@ Localhost only, no authentication: any local process can make it beep.
 - Reads `~/.claude/sessions/*.json` (Claude Code's list of live sessions) and, from
   each session's transcript, its first lines (start folder), its last lines (permission mode) and,
   for a session without a name of its own, its title. The Agent map also reads the messages
-  sessions sent each other there, and the attachments of the agent you click.
+  sessions sent each other there, and the attachments of the agent you click; the chat reads the conversation of its session.
 - Writes `rules.json`, `settings.json` (row tints, theme, language, the look of the map, the Settings switches, the version you chose Later for), `pins.json` (pinned answers, with their text), `sessions.json` (the terminal sessions; closed ones stay until you remove
   them) and, after a crash, `crash.log` in its folder (`%APPDATA%\AgentSignals` on Windows,
   `~/Library/Application Support/AgentSignals` on macOS). On Windows it registers the notification
@@ -401,7 +420,8 @@ Localhost only, no authentication: any local process can make it beep.
 - With **Connect agents**: adds an `agent-signals` MCP server to `~/.claude.json` and to Codex's
   `config.toml`. The **Hand sessions their messages** switches add hooks to `~/.claude/settings.json`
   and to Codex's `hooks.json`; turning them off removes them. Messages wait in `mailbox` in its folder
-  until read. To wake an idle Codex chat it runs `codex queue`.
+  until read. **Answer permissions in the chat** adds a `PermissionRequest` hook to
+  `~/.claude/settings.json`; turning it off removes it. To wake an idle Codex chat it runs `codex queue`.
 - Starts a terminal only when you reopen sessions: `wt` on Windows, Terminal.app on macOS.
 - Asks GitHub for the latest release at start and once a day (`api.github.com`, through the
   system's `curl`), and downloads it from GitHub when you choose Update and restart: GitHub sees

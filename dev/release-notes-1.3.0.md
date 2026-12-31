@@ -1,0 +1,19 @@
+<img src="https://raw.githubusercontent.com/taublast/AgentSignals/v1.3.0/docs/chat.jpg" alt="Chat: conversation of a session, with a permission card: Allow, Always allow and Deny">
+
+## What's new
+
+- **Chat.** Right-click a session and choose Chat: its whole conversation opens in the app, for Claude Code and Codex.
+- **Allow or Deny from the app.** Turn on "Answer permissions in the chat" in Settings, and permission requests of Claude Code sessions show as a card with the whole command. Always allow is one click, too. Claude Code still asks in the terminal, and the first answer counts.
+- **Write to a session** right under its conversation.
+- **Codex chats wake up more reliably** when a message arrives for them.
+- **Escape** empties the filter.
+
+## Download
+
+**Windows:** `agentsignals-1.3.0-windows-x64.exe` (most PCs) or `agentsignals-1.3.0-windows-arm64.exe` (ARM laptops such as Snapdragon) is a single file with no installer: run it from any folder. It is not code-signed, so Windows SmartScreen asks once. Click **More info**, then **Run anyway**.
+
+**macOS:** the easiest way is **Update and restart** inside Agent Signals: it installs this version with no extra steps. For a fresh download, unzip `AgentSignals-1.3.0-macos-universal.zip` and move **Agent Signals** to Applications. When asked, allow it to control Terminal and to show notifications; to bring VS Code windows forward, switch Agent Signals on under **System Settings > Privacy & Security > Accessibility**. It runs on Apple Silicon and Intel Macs.
+
+Both need Claude Code or the Codex CLI installed. Selecting, closing and reopening terminal tabs needs Windows Terminal on Windows and Terminal.app on macOS.
+
+SHA256: filled in by the release script.

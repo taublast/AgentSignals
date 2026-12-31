@@ -47,7 +47,7 @@ const TICK_MS: f32 = 1000.0;
 /// thumb; on: the accent blue.
 const SWITCH_WIDTH: f32 = 46.0;
 const SWITCH_HEIGHT: f32 = 22.0;
-const MENU_WIDTH: f32 = 260.0;
+const MENU_WIDTH: f32 = 288.0;
 const DROPDOWN_WIDTH: f32 = 220.0;
 /// The window title; the Windows side finds the app's window by it.
 pub(crate) const TITLE: &str = "Agent Signals";
@@ -292,6 +292,32 @@ fn main_page(app: &mut App) -> Build<SkiaLayout> {
 /// The list's filter: a search icon, then the text, in the dark field of the app's search boxes.
 fn filter_field(app: &mut App) -> Build<SkiaShape> {
     search_field(tr("Filter sessions"), &mut app.filter_editor, |app| app.filter.clone(), |app, _cx, text| app.filter = text.to_string())
+}
+
+/// The window's own keys.
+fn keys(app: &mut App, event: &KeyEvent, cx: &mut Cx) -> bool {
+    match event.key {
+        "Escape" if !app.route.is_empty() => go_back(app, cx),
+        "Escape" => return map::escape(app, cx) || clear_filter(app, cx),
+        "ArrowLeft" => return gallery::step(app, cx, -1),
+        "ArrowRight" => return gallery::step(app, cx, 1),
+        "Comma" if event.keyboard.is_control_pressed() => open_settings(app, cx),
+        "F1" => open_help(app, cx),
+        _ => return false,
+    }
+    true
+}
+
+/// All sessions again. False when nothing was filtered.
+fn clear_filter(app: &mut App, cx: &mut Cx) -> bool {
+    if app.filter.is_empty() {
+        return false;
+    }
+    app.filter.clear();
+    if let Some(mut field) = cx.get_mut(app.filter_editor) {
+        field.set_text(String::new());
+    }
+    true
 }
 
 /// The app's search box: a search icon, the text, and a small X that clears it while it holds text,
@@ -2486,7 +2512,7 @@ fn sync(app: &mut App, cx: &mut Cx) {
 /// The window. Every SkiaButton is a button for screen readers and the keyboard (the engine gives
 /// it no role of its own).
 fn ui(app: App) -> Ui<App> {
-    let mut ui = Ui::new(app, build).default_accessibility_role::<SkiaButton>(Aria::BUTTON).on_system_theme_changed(follow_system_theme);
+    let mut ui = Ui::new(app, build).default_accessibility_role::<SkiaButton>(Aria::BUTTON).on_system_theme_changed(follow_system_theme).on_key_down(keys);
     // Bold has a face of its own: one made from the regular face is weak on macOS.
     ui.fonts.add("Default", include_bytes!("../assets/OpenSans-Regular.ttf"));
     ui.fonts.add_weight("Default", 600, include_bytes!("../assets/OpenSans-Semibold.ttf"));
@@ -2596,6 +2622,29 @@ pub fn run() {
     open_window();
 }
 
+/// `agentsignals --version`, `--help`, or an argument it does not know: said in the terminal.
+pub fn say_usage(argument: &str) {
+    // A release build has no console of its own: it speaks in the one it was started from.
+    #[cfg(windows)]
+    unsafe {
+        let _ = windows::Win32::System::Console::AttachConsole(windows::Win32::System::Console::ATTACH_PARENT_PROCESS);
+    }
+    let version = concat!("Agent Signals ", env!("CARGO_PKG_VERSION"));
+    let usage = "agentsignals                       opens the window\n\
+                 agentsignals demo                  opens it with invented agents\n\
+                 agentsignals mcp                   MCP server on standard input and output\n\
+                 agentsignals watch-inbox <name>    waits for messages to a session\n\
+                 agentsignals --version             says the version";
+    match argument {
+        "--version" | "-V" | "version" => println!("{version}"),
+        "--help" | "-h" | "help" => println!("{version}\n\n{usage}"),
+        _ => {
+            eprintln!("Unknown argument: {argument}\n\n{usage}");
+            std::process::exit(2);
+        }
+    }
+}
+
 /// `agentsignals demo`: the window with invented agents, for a look at the Agent map or a film of it.
 pub fn run_demo() {
     state::DEMO.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -2703,19 +2752,6 @@ fn open_window() {
         Box::new(
             ui(app)
                 .background(hex(pal().bg))
-                .on_key_down(|app: &mut App, event, cx| {
-                    match &*event.key {
-                        "Escape" if !app.route.is_empty() => go_back(app, cx),
-                        "Escape" => return map::escape(app, cx),
-                        "ArrowLeft" => return gallery::step(app, cx, -1),
-                        "ArrowRight" => return gallery::step(app, cx, 1),
-                        "Comma" if event.keyboard.is_control_pressed() => open_settings(app, cx),
-                        "F1" => open_help(app, cx),
-                        _ => return false,
-                    }
-                    true
-                })
-
                 .on_canvas_resized(|app, size, cx| {
                     app.size = size;
                     map::fit(app, cx);
@@ -2924,6 +2960,21 @@ mod menu_keys {
         host.ui.state_changed();
         host.settle();
         assert!(has(&host, Aria::BUTTON, "Pinned. Run dev/deploy.ps1 from the repo. Question: how do I deploy?"));
+    }
+
+    #[test]
+    fn escape_empties_the_filter() {
+        let mut host = host(Vec::new());
+        let field = host.ui.state.filter_editor;
+        for _ in 0..2 {
+            host.ui.tree.cx().focus(Some(field.id()));
+            host.frame_after(16.0);
+            host.type_text("api");
+            assert_eq!(host.ui.state.filter, "api");
+            host.press_key("Escape");
+            host.frame_after(16.0);
+            assert!(host.ui.state.filter.is_empty());
+        }
     }
 
     /// The filter: every word somewhere in the fields, ignoring case.
