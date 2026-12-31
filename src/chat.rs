@@ -141,6 +141,11 @@ fn send(app: &mut App, cx: &mut Cx, text: &str) -> bool {
     let text = text.trim().to_string();
     let Some((id, name, _)) = app.chat.to.clone().filter(|_| !text.is_empty()) else { return false };
     app.chat.drafts.remove(&id);
+    if state::DEMO.load(std::sync::atomic::Ordering::Relaxed) && app.map.side == map::Side::Chat {
+        convo::put(app, cx, convo::By::You, &text);
+        cx.after(app.root, 1200.0, |app: &mut App, cx| convo::put(app, cx, convo::By::Agent, "Got it, I'm on it."));
+        return true;
+    }
     app.chat.sent = Some(Sent { id: String::new(), words: tr("Sending…").to_string() });
     let shared = app.shared.clone();
     std::thread::spawn(move || {
@@ -161,7 +166,7 @@ fn send(app: &mut App, cx: &mut Cx, text: &str) -> bool {
 }
 
 /// The field, what became of the last message, and the agent's last answer.
-pub fn composer(app: &mut App) -> Build<SkiaLayout> {
+pub fn composer(app: &mut App, last: bool) -> Build<SkiaLayout> {
     let mut icon = Handle::<SkiaSvg>::default();
     let field = SkiaEditor::new()
         .fill_x()
@@ -229,8 +234,8 @@ pub fn composer(app: &mut App) -> Build<SkiaLayout> {
             app.chat.whole = !app.chat.whole;
             cx.set_viewport_offset_y(app.chat.room, 0.0);
         })
-        .observe(|me, app: &App| {
-            me.set_is_visible(app.chat.answer.is_some());
+        .observe(move |me, app: &App| {
+            me.set_is_visible(last && app.chat.answer.is_some());
             if let Some((text, _)) = &app.chat.answer {
                 let flat = md::gist(text, 60);
                 me.set_accessibility_label(format!("{}: {flat}", tr("Last answer")));

@@ -7,6 +7,7 @@ mod setup;
 mod tasks;
 mod chat;
 mod codex;
+mod convo;
 mod demo;
 mod gallery;
 mod http;
@@ -149,6 +150,7 @@ struct App {
     map: map::MapState,
     gallery: gallery::Gallery,
     chat: chat::Chat,
+    convo: convo::Convo,
 }
 
 /// The Answers screen: whose answers, the list once read, the search, the one open.
@@ -1811,6 +1813,7 @@ fn menu_panel() -> Build<SkiaShape> {
                     }),
                     // One slot again.
                     SkiaStack::new().children((
+                        menu_item("🗨", "Chat", convo::open),
                         menu_item("📨", tr("Send a message"), chat::open),
                         menu_item("💬", tr("Answers"), open_answers).observe(|me, app: &App| me.set_is_visible(!menu_is_codex(app))),
                         menu_item("📎", tr("Attachments"), open_pictures),
@@ -1853,7 +1856,8 @@ fn menu_panel() -> Build<SkiaShape> {
                             cx.set_clipboard(m.name);
                         }
                     }),
-                    menu_item("📨", tr("Send a message"), chat::open),
+                    menu_item("🗨", "Chat", convo::open),
+                        menu_item("📨", tr("Send a message"), chat::open),
                     menu_item("💬", tr("Answers"), open_answers).observe(|me, app: &App| me.set_is_visible(!menu_is_codex(app))),
                     menu_item("📎", tr("Attachments"), open_pictures),
                     menu_item("🔄", tr("Reopen"), |app, _cx| {
@@ -2348,6 +2352,7 @@ fn tick(app: &mut App, cx: &mut Cx) {
     sync(app, cx);
     map::refresh(app, cx);
     gallery::refresh(app, cx);
+    convo::refresh(app, cx);
     let root = app.root;
     cx.after(root, TICK_MS, tick);
 }
@@ -2680,6 +2685,7 @@ fn open_window() {
             size: Size::default(),
             gallery: Default::default(),
             chat: Default::default(),
+            convo: Default::default(),
             map: Default::default(),
         };
         Box::new(
@@ -2787,6 +2793,7 @@ mod menu_keys {
             size: Size::default(),
             gallery: Default::default(),
             chat: Default::default(),
+            convo: Default::default(),
             map: Default::default(),
         };
         let mut host = Headless::new(ui(app), (600.0 * scale) as i32, (600.0 * scale) as i32, scale);
@@ -2921,7 +2928,7 @@ mod menu_keys {
         open(&mut host);
         assert_eq!(focused(&host), "Pin to top", "the menu opens on its first item");
         assert_eq!(key(&mut host, "ArrowDown"), "Copy name");
-        assert_eq!(key(&mut host, "ArrowDown"), "Send a message");
+        assert_eq!(key(&mut host, "ArrowDown"), "Chat");
         assert_eq!(key(&mut host, "ArrowUp"), "Copy name");
 
         open_palette(&mut host.ui.state, &mut host.ui.tree.cx());

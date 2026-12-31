@@ -2,6 +2,7 @@
 //! show the Agent map or film it. Nothing of this computer's sessions is read, no port is opened,
 //! and its settings go to a folder of their own.
 
+use crate::convo::{By, Piece, Request, Tool};
 use crate::pictures::{Origin, Shot, Source};
 use crate::restore::Saved;
 use crate::state::{Action, Rule, Session, Shared, now_ms};
@@ -164,4 +165,39 @@ pub fn pictures(id: &str) -> Vec<Shot> {
         shots.push(Shot { at_ms: now_ms() - (n as u64 + 1) * 200_000, origin, title: name.into(), source: Source::File(path) });
     }
     shots
+}
+
+/// What an agent of the demo said and did so far.
+pub fn conversation(id: &str) -> Vec<Piece> {
+    let now = now_ms();
+    let at = |minutes: u64| now - minutes * 60_000;
+    let piece = |by: By, text: &str, minutes: u64| Piece { by, text: text.into(), at_ms: at(minutes) };
+    let work = |steps: &[(Tool, &str)], minutes: u64| Piece { by: By::Work(steps.iter().map(|(t, s)| (*t, s.to_string())).collect()), text: String::new(), at_ms: at(minutes) };
+    if id == self::id("release") {
+        return vec![
+            piece(By::You, "prepare 2.4, the full test run first", 38),
+            piece(By::Agent, "I'll cut the release branch from main and start the full run on it.", 38),
+            work(&[(Tool::Ran, "Create branch release/2.4"), (Tool::Ran, "Build all packages"), (Tool::Edited, "version.json"), (Tool::Edited, "CHANGELOG.md"), (Tool::Other, "Wrote to tests")], 36),
+            piece(By::Peer("tests".into()), "Full run is green: 2 318 tests, 11 minutes. Two of them are new, both for paging.", 21),
+            piece(By::Agent, "**All 2 318 tests pass on the release branch.**\n\nWhat goes out with 2.4:\n\n- Orders in pages of 50, with `next` and `total`\n- Basket syncs in one call after a flight\n- New icons in the tab bar\n\nDo you want the export guide in this release, or in 2.5?", 20),
+            piece(By::You, "in this one, it is ready", 9),
+            work(&[(Tool::Read, "export-orders.md"), (Tool::Edited, "CHANGELOG.md"), (Tool::Ran, "Build the documentation")], 8),
+            piece(By::Agent, "Export guide is in. Everything is ready, only the tag is left:\n\n```\ngit tag v2.4\ngit push origin v2.4\n```", 6),
+        ];
+    }
+    let name = AGENTS.iter().find(|a| self::id(a.0) == id).map_or("", |a| a.0);
+    let mut said: Vec<Piece> = TALK.iter().filter(|t| t.1 == name).map(|t| piece(By::Peer(t.0.into()), t.2, 30)).collect();
+    said.insert(0, piece(By::You, "go on with your part, tell me when it is done", 45));
+    said.push(work(&[(Tool::Read, "README.md"), (Tool::Ran, "Run the tests")], 12));
+    said.push(piece(By::Agent, "**Done.** All tests pass.", 11));
+    said
+}
+
+/// What the demo's release agent may not do without a yes.
+pub fn request(id: &str) -> Option<Request> {
+    (id == self::id("release")).then(|| Request {
+        what: "release wants to run a command".into(),
+        detail: "git tag v2.4 && git push origin v2.4".into(),
+        why: "Tag 2.4 and push it".into(),
+    })
 }

@@ -34,6 +34,7 @@ pub enum Side {
     None,
     Map,
     Pictures,
+    Chat,
     Help,
 }
 
@@ -42,7 +43,7 @@ impl Side {
     fn width(self) -> f32 {
         match self {
             Side::None => 0.0,
-            Side::Map | Side::Pictures => 780.0,
+            Side::Map | Side::Pictures | Side::Chat => 780.0,
             Side::Help => 460.0,
         }
     }
@@ -209,7 +210,7 @@ pub fn show(app: &mut App, cx: &mut Cx, side: Side) {
         app.map.seen = Default::default();
         app.map.lines.clear();
         app.map.flown.clear();
-        app.map.kept = side == Side::Pictures;
+        app.map.kept = matches!(side, Side::Pictures | Side::Chat);
         app.map.hovered = None;
         app.map.hovered_line = None;
         app.map.thumbs.clear();
@@ -228,6 +229,10 @@ pub fn show(app: &mut App, cx: &mut Cx, side: Side) {
         } else {
             gallery::left(app);
         }
+    }
+    if was == Side::Chat {
+        app.map.kept = false;
+        convo::left(app);
     }
     traffic::follow(side == Side::Map || app.map.waits());
     app.map.opened_at = now;
@@ -252,6 +257,7 @@ pub fn escape(app: &mut App, cx: &mut Cx) -> bool {
     match app.map.side {
         Side::Map if app.map.selected.is_some() => select(app, cx, None),
         Side::Pictures => gallery::escape(app, cx),
+        Side::Chat => convo::leave(app, cx),
         Side::Help => show(app, cx, Side::Help),
         _ => return false,
     }
@@ -262,6 +268,7 @@ fn side_panel(app: &mut App) -> Build<SkiaShape> {
     match app.map.side {
         Side::Map => panel(app),
         Side::Pictures => gallery::panel(app),
+        Side::Chat => convo::panel(app),
         _ => help(app),
     }
 }
@@ -659,7 +666,7 @@ fn looks(_app: &App) -> Vec<Choice> {
 
 fn panel(app: &mut App) -> Build<SkiaShape> {
     let scene = app.map.scene.clone();
-    let (strip, composer) = (gallery::strip(app), chat::composer(app));
+    let (strip, composer) = (gallery::strip(app), chat::composer(app, true));
     let legend = |kind: Kind, text: &'static str| {
         SkiaRow::new().spacing(5).children((
             SkiaSvg::from_string(kind.icon()).width_request(12).height_request(12).vertical_options(LayoutOptions::Center).observe(move |me, app: &App| me.set_tint_color(hex(kind.on_page(app.map.skin())))),
@@ -739,6 +746,11 @@ fn panel(app: &mut App) -> Build<SkiaShape> {
                     me.set_text(app.map.selected.as_ref().map_or(tr("All messages").to_string(), |s| trf("Messages of {name}", &[("name", &s.1)])));
                 }),
                 icon_button(icons::X, tr("Show all agents"), "", |app, cx| select(app, cx, None)).height_request(20).observe(|me, app: &App| me.set_is_visible(app.map.selected.is_some())),
+                tool_button(|_| ("🗨", "Whole chat")).padding((8, 1, 8, 1)).vertical_options(LayoutOptions::Center).observe(|me, app: &App| me.set_is_visible(chosen(app).is_some())).on_tapped(|_me, app: &mut App, cx| {
+                    if let Some(of) = chosen(app) {
+                        convo::show(app, cx, of);
+                    }
+                }),
             )),
             SkiaScroll::new()
                 .column(1)
@@ -839,6 +851,7 @@ pub fn pick(app: &mut App, cx: &mut Cx, talk: gallery::Talk) {
             center(app, cx, &talk.1);
         }
         Side::Pictures => gallery::turn_to(app, cx, talk),
+        Side::Chat => convo::turn_to(app, cx, talk),
         _ => choose(app, talk),
     }
 }
