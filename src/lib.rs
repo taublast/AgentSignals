@@ -2720,6 +2720,11 @@ mod menu_keys {
     use drawnui::testing::Headless;
 
     pub(crate) fn host(rules: Vec<Rule>) -> Headless<App> {
+        host_at(rules, 1.0)
+    }
+
+    /// The window at so many pixels a point.
+    pub(crate) fn host_at(rules: Vec<Rule>, scale: f32) -> Headless<App> {
         let (tx, rx) = std::sync::mpsc::channel();
         std::mem::forget(rx);
         let app = App {
@@ -2784,7 +2789,7 @@ mod menu_keys {
             chat: Default::default(),
             map: Default::default(),
         };
-        let mut host = Headless::new(ui(app), 600, 600, 1.0);
+        let mut host = Headless::new(ui(app), (600.0 * scale) as i32, (600.0 * scale) as i32, scale);
         host.ui.set_keyboard_navigation(true);
         host.ui.set_accessibility_enabled(true);
         host.settle();

@@ -1,4 +1,4 @@
-<img src="docs/banner.png" alt="Agent Signals for Claude Code: every session in one small window">
+<img src="docs/banner.jpg" alt="Agent Signals for Claude Code and Codex: list of sessions with their status, and Agent map with live messages between agents">
 
 **Agent Signals for Claude Code**: a small app for Windows and macOS that shows all your Claude
 Code sessions in one window and tells you when one finishes or needs you.
@@ -41,7 +41,7 @@ Watching sessions needs nothing in Claude Code or Codex: the app reads what they
 Messages between agents need **Connect agents**, once.
 Windows and macOS, written in Rust, its UI drawn with [DrawnUi.Rust](https://github.com/DrawnUi/DrawnUi.Rust).
 
-<img src="docs/screenshot.png" alt="Agent Signals: the filter field with Settings and Help, sessions waiting (yellow), working (green), asking a question (blue, from VS Code), just finished (red) and idle (gray) with their signal icons, two rows tinted, closed sessions ready to reopen, and the status bar with the counts" width="420">
+<img src="docs/sessions.jpg" alt="Agent Signals: filter field with Agent map, Settings and Help, a pinned session, sessions waiting (yellow), working (green), asking a question (blue), just finished (red) and idle (gray) with their signal icons, two rows tinted, and status bar with counts" width="400">
 
 ## The window
 
@@ -55,6 +55,8 @@ closed. While signals are muted it shows **Muted**; a click turns them back on.
 closes. Agents are cards, arrows show who wrote to whom and how often, dashes move along an arrow for
 two minutes after a message. A card's frame has the color of the agent's status.
 
+<img src="docs/agent.jpg" alt="Agent map in Pond look: one agent in the middle with everybody it talks to, below its attachments, a field to write to it, its last answer and its messages">
+
 - **Double-click a row** of the list: the map opens with that session in the middle.
 - **Click an agent**: it moves to the middle with everybody it talks to. Below: its attachments, a field to
   write to it, its last answer and its messages. A click on a message opens it whole.
@@ -63,6 +65,8 @@ two minutes after a message. A card's frame has the color of the agent's status.
   inside the app. Filter them by kind, order them by type or newest first; right-click one to open it in its
   app, show it in its folder or copy it.
 - **Period**: last hour, 24 hours or 7 days. **Visual**: Classic, Space, Pond, Nature or Circuit.
+
+<img src="docs/looks.jpg" alt="Agent map in its five looks: Classic, Space, Pond, Nature and Circuit">
 
 **Settings**
 

@@ -3,21 +3,22 @@
 //! and its settings go to a folder of their own.
 
 use crate::pictures::{Origin, Shot, Source};
-use crate::state::{Session, Shared, now_ms};
+use crate::restore::Saved;
+use crate::state::{Action, Rule, Session, Shared, now_ms};
 use crate::traffic;
 
-/// Name, Codex, status, its row's second line.
+/// Name, Codex, status, its row's second line; in the list's order.
 const AGENTS: [(&str, bool, &str, &str); 11] = [
     ("lead", false, "busy", "Release 2.4: plan and review"),
+    ("release", false, "waiting", "Permission to tag 2.4"),
     ("api", false, "busy", "Orders endpoint, version 3"),
     ("web", true, "busy", "Checkout page"),
     ("mobile", false, "busy", "Offline basket"),
-    ("tests", true, "background", "Nightly run"),
-    ("design", false, "question", "Rounded or square cards on the start page?"),
+    ("tests", true, "busy", "Nightly run"),
     ("docs", true, "busy", "Getting started guide"),
-    ("security", false, "idle", "Dependency audit"),
-    ("release", false, "waiting", "Permission to tag 2.4"),
+    ("design", false, "question", "Rounded or square cards?"),
     ("search", false, "idle", "Index rebuild"),
+    ("security", false, "idle", "Dependency audit"),
     ("support", true, "idle", "Answers to open tickets"),
 ];
 
@@ -64,12 +65,30 @@ fn id(name: &str) -> String {
     format!("00000000-0000-4000-8000-{n:012}")
 }
 
-fn say(n: usize, at_ms: u64, read: bool) {
+pub fn say(n: usize, at_ms: u64, read: bool) {
     let (from, to, text) = TALK[n % TALK.len()];
     traffic::sent(&id(to), &format!("demo-{n}-{at_ms}"), from, text, at_ms, read);
 }
 
+/// The last answer of a chosen one.
+#[cfg(test)]
+pub const ANSWER: &str = "**Paging is in**, version 3 of the endpoint is on the branch: 50 orders per page, `next` holds the link, `total` comes in the same answer.";
+
 pub fn start(shared: &Shared) {
+    fill(shared);
+    std::thread::spawn(|| {
+        for n in 0.. {
+            // Sometimes two in quick succession, then a pause.
+            std::thread::sleep(std::time::Duration::from_millis([900, 1700, 2600, 1300, 2100][n % 5]));
+            say(n, now_ms(), false);
+            let (.., to) = (0, TALK[(n + 29) % TALK.len()].1);
+            traffic::read(&id(to));
+        }
+    });
+}
+
+/// The sessions and a day of their messages.
+pub fn fill(shared: &Shared) {
     let now = now_ms();
     let mut st = shared.lock().unwrap();
     st.sessions = AGENTS
@@ -93,6 +112,21 @@ pub fn start(shared: &Shared) {
             }
         })
         .collect();
+    st.inactive = [("billing", "Invoices as PDF", 25), ("prototype", "Dark start page", 190)]
+        .iter()
+        .enumerate()
+        .map(|(n, &(name, line, minutes))| Saved { id: format!("00000000-0000-4000-9000-{n:012}"), name: name.into(), label: name.into(), cwd: line.into(), closed_at: now - minutes * 60_000, ..Default::default() })
+        .collect();
+    st.unseen = [id("search")].into();
+    st.connect_seen = true;
+    st.pinned = ["lead".to_string()].into();
+    st.tints = [("design".to_string(), 0x8B5CF6), ("tests".to_string(), 0x14B8A6)].into();
+    let when = |session: &str, on: &str, action: Action| Rule { session: session.into(), on: on.into(), action, id: 0, once: false, min_busy_s: 0.0 };
+    st.rules = vec![
+        when("lead", "finished", Action { say: Some("{name} finished".into()), ..Default::default() }),
+        when("api", "finished", Action { sound: Some("tada".into()), ..Default::default() }),
+        when("release", "waiting", Action { say: Some("{name} waits".into()), ..Default::default() }),
+    ];
     st.version += 1;
     drop(st);
     // A day of work behind them; the last hours busier.
@@ -100,15 +134,6 @@ pub fn start(shared: &Shared) {
         let back = (n * n) as u64 * 1_250;
         say(n * 13 % TALK.len(), now - 60_000 - back, true);
     }
-    std::thread::spawn(|| {
-        for n in 0.. {
-            // Sometimes two in quick succession, then a pause.
-            std::thread::sleep(std::time::Duration::from_millis([900, 1700, 2600, 1300, 2100][n % 5]));
-            say(n, now_ms(), false);
-            let (.., to) = (0, TALK[(n + 29) % TALK.len()].1);
-            traffic::read(&id(to));
-        }
-    });
 }
 
 /// The demo's pictures: the map's own art, in the demo's folder.

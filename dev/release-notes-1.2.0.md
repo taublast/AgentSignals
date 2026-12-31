@@ -1,3 +1,5 @@
+<img src="https://raw.githubusercontent.com/taublast/AgentSignals/v1.2.0/docs/map.jpg" alt="Agent map: sessions at the left, live messages between agents at the right">
+
 ## What's new
 
 - **Agent map.** See live who sends messages to whom: every agent on one picture, arrows with message counts, last hour, 24 hours or 7 days.
@@ -6,6 +8,8 @@
 - **Attachments.** Images, videos, sounds, files and artifacts of a session, shown inside the app. Filter them by kind, open them in their app or copy them.
 - **One selection everywhere.** Session you click in the list opens in the map and in Attachments, too. Double-click it to open the map right there.
 - **Five looks for the map**: Classic, Space, Pond, Nature and Circuit, in light and dark.
+
+<img src="https://raw.githubusercontent.com/taublast/AgentSignals/v1.2.0/docs/looks.jpg" alt="Five looks of Agent map">
 
 ## Download
 

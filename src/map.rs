@@ -963,7 +963,8 @@ fn card(key: String, kind: Kind, middle: bool, skin: Skin) -> Build<SkiaShape> {
             SkiaLayer::new().width_request(orb + 28.0).height_request(orb).horizontal_options(LayoutOptions::Center).children((
                 icon.horizontal_options(LayoutOptions::Center).vertical_options(LayoutOptions::Start).margin((orb * 0.44, if middle { 2.0 } else { 0.0 }, 0.0, 0.0)),
             )),
-            body,
+            // Under the ring of the chosen one.
+            body.margin((0, if middle { 7 } else { 0 }, 0, 0)),
         )),))
     } else {
         shape.corner_radius(if skin == Skin::Classic { 10.0 } else { 4.0 }).padding((9, 5, 6, 6)).stroke_width(1.55).children((SkiaRow::new().spacing(4).children((body.padding((0, 0, 4, 0)), icon)),))
@@ -1290,6 +1291,69 @@ mod tests {
     #[test]
     fn look_circuit() {
         look(Skin::Circuit);
+    }
+
+    /// The pictures of README, banner and release notes, with the demo's agents, at two pixels a point:
+    /// `REPO_PICTURES=<folder> cargo test repo_pictures -- --ignored`, then `python dev/make_banner.py <folder>`.
+    #[test]
+    #[ignore]
+    fn repo_pictures() {
+        let _alone = traffic::alone();
+        let folder = std::env::var("REPO_PICTURES").expect("a folder");
+        state::DEMO.store(true, std::sync::atomic::Ordering::SeqCst);
+        let shoot = |name: &str, wide: f32, high: f32, skin: Skin, agent: &str| {
+            // One alone, to make several at once.
+            if std::env::var("REPO_PICTURE").is_ok_and(|one| one != name) {
+                return;
+            }
+            let mut host = menu_keys::host_at(Vec::new(), 2.0);
+            demo::fill(&host.ui.state.shared);
+            let size = |host: &mut drawnui::testing::Headless<App>, w: f32, h: f32| {
+                host.resize((w * 2.0) as i32, (h * 2.0) as i32);
+                host.ui.state.size = Size::new(w, h);
+                host.ui.state_changed();
+            };
+            size(&mut host, if skin == Skin::Classic && agent == "-" { wide } else { 370.0 }, high);
+            host.frame_after(16.0);
+            sync(&mut host.ui.state, &mut host.ui.tree.cx());
+            host.ui.state.now = state::now_ms();
+            host.ui.state_changed();
+            settle(&mut host);
+            if agent != "-" {
+                toggle(&mut host.ui.state, &mut host.ui.tree.cx());
+                size(&mut host, wide, high);
+                dress(&mut host.ui.state, &mut host.ui.tree.cx(), skin);
+                settle(&mut host);
+                if !agent.is_empty() {
+                    assert!(center(&mut host.ui.state, &mut host.ui.tree.cx(), agent));
+                    settle(&mut host);
+                    host.ui.state.chat.answer = Some((demo::ANSWER.into(), state::now_ms() - 60_000));
+                    // The attachments are read on a thread of their own.
+                    for _ in 0..12 {
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                        gallery::refresh(&mut host.ui.state, &mut host.ui.tree.cx());
+                        refresh(&mut host.ui.state, &mut host.ui.tree.cx());
+                        host.ui.state_changed();
+                        host.frame_after(16.0);
+                    }
+                } else if !name.starts_with("look") {
+                    demo::say(16, state::now_ms() + 5, false);
+                    refresh(&mut host.ui.state, &mut host.ui.tree.cx());
+                    host.ui.state_changed();
+                }
+                for _ in 0..24 {
+                    host.frame_after(40.0);
+                }
+            }
+            host.save_png(&format!("{folder}/{name}.png"));
+        };
+        shoot("list", 400.0, 720.0, Skin::Classic, "-");
+        shoot("map", 1240.0, 800.0, Skin::Space, "");
+        shoot("banner", 940.0, 760.0, Skin::Space, "");
+        shoot("agent", 1240.0, 800.0, Skin::Pond, "api");
+        for skin in Skin::ALL {
+            shoot(&format!("look-{}", skin.name()), 1080.0, 640.0, skin, "");
+        }
     }
 
     /// The open map with eight agents.
