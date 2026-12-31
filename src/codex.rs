@@ -396,7 +396,7 @@ impl Codex {
 
 /// Only public identifiers and a fixed notice go to Codex. Neither a new thread nor a
 /// second app server is needed. The app that owns the thread drains its native queue.
-pub fn queue_inbox(id: &str, from: &str, pending: impl FnOnce() -> bool) -> Result<(), String> {
+pub fn queue_inbox(id: &str, from: &str, pending: impl Fn() -> bool) -> Result<(), String> {
     if !uuid(id) { return Err("invalid thread ID".into()); }
     let cli = crate::setup::codex_cli().ok_or("Codex CLI not found")?;
     if !pending() { return Ok(()); }
@@ -406,13 +406,45 @@ pub fn queue_inbox(id: &str, from: &str, pending: impl FnOnce() -> bool) -> Resu
     } else {
         format!("Agent Signals: new message from {from}. Read it with read_inbox (session_id {id}). If it gives you work, do that work now in this turn and report with send_message when it is done or when you are blocked. A short reply alone does not finish the turn.")
     };
-    let (ok, _) = crate::setup::run(crate::setup::hidden(&cli).args(["queue", "--thread", id, "--message", &notice]))?;
-    if ok { Ok(()) } else { Err("codex queue unavailable or rejected".into()) }
+    again(&[2, 5, 15], pending, || match crate::setup::run(crate::setup::hidden(&cli).args(["queue", "--thread", id, "--message", &notice]))? {
+        (true, _) => Ok(()),
+        (false, why) => Err(why.lines().rfind(|l| !l.trim().is_empty()).map_or("codex queue was rejected".into(), |l| l.trim().chars().take(200).collect())),
+    })
+}
+
+/// Codex drops the connection now and then before it stands ("Handshake not finished"): tried again after
+/// these seconds, as long as there is something to say.
+fn again(waits: &[u64], pending: impl Fn() -> bool, go: impl Fn() -> Result<(), String>) -> Result<(), String> {
+    let mut last = go();
+    for wait in waits {
+        if last.is_ok() { break; }
+        std::thread::sleep(std::time::Duration::from_secs(*wait));
+        if !pending() { return Ok(()); }
+        last = go();
+    }
+    last
 }
 #[cfg(test)]
 mod tests {
     use super::*;
 
+
+    #[test]
+    fn a_dropped_wake_is_tried_again() {
+        use std::cell::Cell;
+        let run = |works_at: u32, unread_until: u32| {
+            let tries = Cell::new(0);
+            let result = again(&[0, 0, 0], || tries.get() < unread_until, || {
+                tries.set(tries.get() + 1);
+                if tries.get() >= works_at { Ok(()) } else { Err("dropped".into()) }
+            });
+            (tries.get(), result.is_ok())
+        };
+        assert_eq!(run(1, 9), (1, true));
+        assert_eq!(run(2, 9), (2, true));
+        assert_eq!(run(9, 9), (4, false));
+        assert_eq!(run(9, 2), (2, true), "read meanwhile");
+    }
 
     #[test]
     fn paginated_rollouts_keep_thread_id() {
