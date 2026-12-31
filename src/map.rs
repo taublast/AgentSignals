@@ -968,6 +968,7 @@ struct MessageCell {
     from: Handle<SkiaLabel>,
     to: Handle<SkiaLabel>,
     when: Handle<SkiaLabel>,
+    close: Handle<SkiaShape>,
     text: Handle<SkiaLabel>,
     /// The whole message, in a box of its own that scrolls.
     room: Handle<SkiaScroll>,
@@ -1004,33 +1005,19 @@ fn message_cell() -> (Build<SkiaShape>, MessageCell) {
                 return;
             }
             let Some(id) = row(me, app) else { return };
-            let old = app.map.expanded.take();
-            if old.as_ref() != Some(&id) {
-                app.map.expanded = Some(id.clone());
-            }
-            let mut opened = None;
-            for (i, line) in app.map.lines.iter().enumerate() {
-                if app.map.expanded.as_deref() == Some(&*line.talk.id) {
-                    opened = Some(i);
-                }
-                if *line.talk.id == *id || old.as_deref() == Some(&*line.talk.id) {
-                    cx.items_changed(app.map.feed, i);
-                }
-            }
-            if let Some(row) = opened {
-                // Once it has its height.
-                cx.after(app.root, 40.0, move |app: &mut App, cx| cx.scroll_to_index(app.map.list, row, RelativePositionType::Start, 200.0));
-            }
+            let open = (app.map.expanded.as_ref() != Some(&id)).then_some(id);
+            unfold(app, cx, open);
         })
         .assign(&mut handles.cell)
         .children(SkiaStack::new().fill_x().spacing(2).children((
-            SkiaGrid::new().fill_x().column_definitions("*, Auto").column_spacing(8).children((
-                SkiaRow::new().spacing(6).children((
+            SkiaGrid::new().fill_x().column_definitions("*, Auto, Auto").column_spacing(0).children((
+                SkiaRow::new().spacing(6).vertical_options(LayoutOptions::Center).children((
                     side().assign(&mut handles.from),
                     label("→", 12).text_color(hex(pal().muted)).vertical_options(LayoutOptions::Center),
                     side().assign(&mut handles.to),
                 )),
-                label("", 12).column(1).text_color(hex(pal().muted)).assign(&mut handles.when),
+                label("", 12).column(1).margin((8, 0, 0, 0)).text_color(hex(pal().muted)).vertical_options(LayoutOptions::Center).assign(&mut handles.when),
+                icon_button(icons::X, tr("Close"), "", |app, cx| unfold(app, cx, None)).column(2).height_request(22).margin((4, 0, 0, 0)).is_visible(false).assign(&mut handles.close),
             )),
             label("", 13).fill_x().max_lines(2).text_color(hex(pal().answer)).assign(&mut handles.text),
             SkiaScroll::new()
@@ -1044,6 +1031,25 @@ fn message_cell() -> (Build<SkiaShape>, MessageCell) {
                 .content(md::rich(13).fill_x().padding((0, 0, 14, 0)).assign(&mut handles.whole)),
         )));
     (cell, handles)
+}
+
+/// Shows this message whole and folds the one that was; `None` only folds.
+fn unfold(app: &mut App, cx: &mut Cx, open: Option<String>) {
+    let old = std::mem::replace(&mut app.map.expanded, open);
+    let mut opened = None;
+    for (i, line) in app.map.lines.iter().enumerate() {
+        let is = |id: &Option<String>| id.as_deref() == Some(&*line.talk.id);
+        if is(&app.map.expanded) {
+            opened = Some(i);
+        }
+        if is(&app.map.expanded) || is(&old) {
+            cx.items_changed(app.map.feed, i);
+        }
+    }
+    if let Some(row) = opened {
+        // Once it has its height.
+        cx.after(app.root, 40.0, move |app: &mut App, cx| cx.scroll_to_index(app.map.list, row, RelativePositionType::Start, 200.0));
+    }
 }
 
 fn bind_message(cell: &MessageCell, app: &App, row: usize, cx: &mut Cx) {
@@ -1064,6 +1070,9 @@ fn bind_message(cell: &MessageCell, app: &App, row: usize, cx: &mut Cx) {
     if let Some(mut me) = cx.get_mut(cell.when) {
         me.set_text_color(hex(if line.talk.read { pal().muted } else { pal().waiting }));
         me.set_text(if line.talk.read { when } else { format!("{} · {when}", tr("unread")) });
+    }
+    if let Some(mut me) = cx.get_mut(cell.close) {
+        me.set_is_visible(whole);
     }
     if let Some(mut me) = cx.get_mut(cell.text) {
         me.set_is_visible(!whole);
@@ -1448,9 +1457,22 @@ mod tests {
         if let Some(f) = &folder { host.save_png(&format!("{f}/message-news.png")); }
         let (_, now_at) = place(&host, "From tests to release, <1m ago: Line 0");
         assert!((now_at.y - at.y).abs() < 2.0, "{} {}", now_at.y, at.y);
-        click(&mut host, MouseButton::Left, now_at);
+        // Each opened text has an X at its top right.
+        let closes = |host: &drawnui::testing::Headless<App>| host.ui.accessibility_nodes().iter().filter(|n| n.label == tr("Close")).map(|n| n.rect.center()).collect::<Vec<_>>();
+        assert_eq!(closes(&host).len(), 1);
+        let x = closes(&host)[0];
+        assert!(x.x > now_at.x && x.y < now_at.y, "top right of the message");
+        click(&mut host, MouseButton::Left, x);
         rest(&mut host);
         assert_eq!(host.ui.state.map.expanded, None);
+        let (_, at) = place(&host, "From tests to release, <1m ago: Line 0");
+        click(&mut host, MouseButton::Left, at);
+        rest(&mut host);
+        assert_eq!(host.ui.state.map.expanded.as_deref(), Some("long"));
+        let (_, at) = place(&host, "From tests to release, <1m ago: Line 0");
+        click(&mut host, MouseButton::Left, at);
+        rest(&mut host);
+        assert_eq!(host.ui.state.map.expanded, None, "a second click folds it as well");
         // The last answer under the field opens the same way.
         let rich = "## Result\n\nThe **new build** is in `C:\\Users\\x_y_z`, see [the page](https://example.com).\n\n1. First, C:\\Users\\.claude\\save_page_1.jpg\n\n2. Second\n   - inner *point*\n\n**Open question:** ship it?\n- **A:** yes\n- **B:** no\n\n```\ncargo run --release\ncargo test\n```\n\nLast words.";
         host.ui.state.chat.answer = Some((rich.into(), state::now_ms()));
@@ -1464,8 +1486,10 @@ mod tests {
         rest(&mut host);
         for scrolled in [true, false] {
             let (_, at) = place(&host, "Last answer: Line 0");
+            let at = if scrolled { at } else { closes(&host)[0] };
             click(&mut host, MouseButton::Left, at);
             rest(&mut host);
+            assert_eq!((host.ui.state.chat.whole, closes(&host).len()), (scrolled, scrolled as usize));
             if scrolled {
                 let (_, at) = place(&host, "Last answer: Line 0");
                 assert!(host.wheel(at.x, at.y, -3.0));

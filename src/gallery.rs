@@ -369,9 +369,14 @@ pub fn strip(app: &mut App) -> Build<SkiaLayout> {
         app.button = gesture.button;
         false
     });
+    // A button, not one of the attachments: no card and no frame, its icon in a disc of the app's color,
+    // a line between it and them. Together as wide as a picture.
     let all = tile()
+        .width_request(THUMB.width - GAP - 2.0)
+        .background_color(Color::TRANSPARENT)
+        .stroke_width(0)
         .accessibility_hint(tr("Shows all of them"))
-        .on_hovered(|me, _app: &mut App, _cx, on| me.set_background_color(hex(if on { mix(pal().row, pal().hover_toward, pal().hover_control) } else { pal().row })))
+        .on_hovered(|me, _app: &mut App, _cx, on| me.set_background_color(if on { hex(mix(pal().bg, pal().accent, 0.22)) } else { Color::TRANSPARENT }))
         .observe(|me, app: &App| me.set_accessibility_label(trf("Attachments of {name}", &[("name", &app.gallery.name)])))
         .on_tapped(|_me, app: &mut App, cx| {
             if app.button == MouseButton::Left {
@@ -379,7 +384,9 @@ pub fn strip(app: &mut App) -> Build<SkiaLayout> {
             }
         })
         .children((SkiaStack::new().spacing(2).center().children((
-            SkiaSvg::from_string(icons::PAPERCLIP).width_request(20).height_request(20).tint_color(hex(pal().text)).horizontal_options(LayoutOptions::Center),
+            SkiaShape::new().corner_radius(15).width_request(30).height_request(30).background_color(hex(pal().accent)).horizontal_options(LayoutOptions::Center).children((
+                SkiaSvg::from_string(icons::PAPERCLIP).width_request(16).height_request(16).tint_color(Color::WHITE).center(),
+            )),
             label(tr("Attachments"), 12).text_color(hex(pal().text)).max_lines(1).horizontal_options(LayoutOptions::Center),
             label("", 11).text_color(hex(pal().text_soft)).max_lines(1).horizontal_options(LayoutOptions::Center).observe(|me, app: &App| {
                 me.set_text(if app.gallery.ready { format!("({})", app.gallery.all.len()) } else { "…".into() });
@@ -422,7 +429,7 @@ pub fn strip(app: &mut App) -> Build<SkiaLayout> {
         .accessibility_role(Aria::LIST)
         .accessibility_label(tr("Attachments"))
         .observe(move |me, app: &App| me.set_is_visible(has_some(app)))
-        .children((all, SkiaRow::new().spacing(GAP).children(shapes)))
+        .children((all, SkiaShape::new().width_request(1).height_request(THUMB.height - 16.0).vertical_options(LayoutOptions::Center).background_color(hex(pal().border)), SkiaRow::new().spacing(GAP).children(shapes)))
 }
 
 /// A picture's frame in the strip: an artifact's has the color of its badge.

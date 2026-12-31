@@ -237,11 +237,14 @@ pub fn composer(app: &mut App) -> Build<SkiaLayout> {
             }
         })
         .children((SkiaStack::new().fill_x().spacing(1).children((
-            label("", 12).text_color(hex(pal().text_soft)).max_lines(1).observe(|me, app: &App| {
-                if let Some((_, at)) = &app.chat.answer {
-                    me.set_text(format!("{} · {}", tr("Last answer"), trf("{time} ago", &[("time", &state::age(app.now.saturating_sub(*at)))])));
-                }
-            }),
+            SkiaGrid::new().fill_x().column_definitions("*, Auto").children((
+                label("", 12).text_color(hex(pal().text_soft)).max_lines(1).vertical_options(LayoutOptions::Center).observe(|me, app: &App| {
+                    if let Some((_, at)) = &app.chat.answer {
+                        me.set_text(format!("{} · {}", tr("Last answer"), trf("{time} ago", &[("time", &state::age(app.now.saturating_sub(*at)))])));
+                    }
+                }),
+                icon_button(icons::X, tr("Close"), "", |app, _cx| app.chat.whole = false).column(1).height_request(22).observe(|me, app: &App| me.set_is_visible(app.chat.whole)),
+            )),
             label("", 13).fill_x().max_lines(2).text_color(hex(pal().answer)).observe(|me, app: &App| {
                 me.set_is_visible(!app.chat.whole);
                 if let Some((text, _)) = &app.chat.answer {
