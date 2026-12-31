@@ -8,6 +8,8 @@ mod tasks;
 mod chat;
 mod codex;
 mod demo;
+#[cfg(test)]
+mod film;
 mod gallery;
 mod http;
 mod hub;

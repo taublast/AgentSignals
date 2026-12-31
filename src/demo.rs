@@ -80,11 +80,15 @@ pub fn start(shared: &Shared) {
         for n in 0.. {
             // Sometimes two in quick succession, then a pause.
             std::thread::sleep(std::time::Duration::from_millis([900, 1700, 2600, 1300, 2100][n % 5]));
-            say(n, now_ms(), false);
-            let (.., to) = (0, TALK[(n + 29) % TALK.len()].1);
-            traffic::read(&id(to));
+            go_on(n);
         }
     });
+}
+
+/// One more message, and somebody reads theirs.
+pub fn go_on(n: usize) {
+    say(n, now_ms(), false);
+    traffic::read(&id(TALK[(n + 29) % TALK.len()].1));
 }
 
 /// The sessions and a day of their messages.
@@ -155,6 +159,14 @@ pub fn pictures(id: &str) -> Vec<Shot> {
     let page = folder.join("release.html");
     let _ = std::fs::write(&page, include_str!("../assets/map/release.html"));
     let mut shots = vec![Shot { at_ms: now_ms() - 40_000, origin: Origin::Page, title: "Release 2.4 status".into(), source: Source::Page("https://claude.ai/demo".into(), 1, Some(page)) }];
+    // A film brings pictures of its own.
+    #[cfg(test)]
+    if let Ok(film) = std::env::var("FILM_PICTURES") {
+        for (n, (name, origin)) in [("checkout.png", Origin::Made), ("phone.png", Origin::Made), ("orders.png", Origin::Sent), ("home.png", Origin::Made), ("poppy.png", Origin::You), ("water lily.png", Origin::Seen), ("cosmos.png", Origin::Seen), ("meadow.jpg", Origin::You), ("cornflower.png", Origin::Seen)].into_iter().enumerate() {
+            shots.push(Shot { at_ms: now_ms() - (n as u64 + 1) * 200_000, origin, title: name.into(), source: Source::File(std::path::Path::new(&film).join(name)) });
+        }
+        return shots;
+    }
     for n in 0..26 {
         let (name, bytes, origin) = all[(n + seed) % all.len()];
         let path = folder.join(name);

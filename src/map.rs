@@ -776,6 +776,11 @@ fn dress(app: &mut App, cx: &mut Cx, skin: Skin) {
     animate(app, cx);
 }
 
+#[cfg(test)]
+pub fn film_skin(app: &mut App, cx: &mut Cx, skin: Skin) {
+    dress(app, cx, skin);
+}
+
 fn select(app: &mut App, cx: &mut Cx, agent: Option<(String, String, Kind)>) {
     app.map.selected = agent;
     app.map.expanded = None;
