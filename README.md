@@ -55,6 +55,7 @@ closed. While signals are muted it shows **Muted**; a click turns them back on.
 closes. Agents are cards, arrows show who wrote to whom and how often, dashes move along an arrow for
 two minutes after a message. A card's frame has the color of the agent's status.
 
+- **Double-click a row** of the list: the map opens with that session in the middle.
 - **Click an agent**: it moves to the middle with everybody it talks to. Below: its attachments, a field to
   write to it, its last answer and its messages. A click on a message opens it whole.
 - **Right-click an agent** for the same menu its row in the list has.

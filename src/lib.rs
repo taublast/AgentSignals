@@ -142,6 +142,8 @@ struct App {
     popup: Option<PopupId>,
     /// The button of the last press on a session row: only the left one focuses its tab.
     button: MouseButton,
+    /// The row clicked last and when: the second click of a double click opens the map.
+    clicked: Option<(String, std::time::Instant)>,
     size: Size,
     /// The Agent map beside the list.
     map: map::MapState,
@@ -928,7 +930,7 @@ fn help_page() -> Build<SkiaScroll> {
             SkiaStack::new().spacing(6).children((
             heading(tr("Clicks")),
             text(tr("Click a row to bring its terminal tab, or its VS Code window, to the front. Click a closed row to reopen it.")),
-            text(tr("The session you clicked last stays chosen, with a bar at its left edge in the list: the map and the attachments open with it.")),
+            text(tr("The session you clicked last stays chosen, with a bar at its left edge in the list: the map and the attachments open with it. Double-click a row to open the map for it.")),
             text(tr("Right-click a row (or the Menu key) for its menu: copy its name, its Answers, signals for when it finishes, a tint, closing it.")),
             )),
             SkiaStack::new().spacing(6).children((
@@ -2120,12 +2122,8 @@ fn session_row(pid: u32, name: String) -> Build<SkiaShape> {
         })
         .on_tapped(move |_me, app: &mut App, cx| {
             if app.button == MouseButton::Left {
-                // The Agent map and the attachments show it too.
-                if let Some(s) = app.session(pid) {
-                    let talk = (s.transcript_id().to_string(), s.name.clone(), s.codex);
-                    map::pick(app, cx, talk);
-                }
-                let _ = app.tx.send(Cmd::Focus(focus.clone()));
+                let talk = app.session(pid).map(|s| (s.transcript_id().to_string(), s.name.clone(), s.codex));
+                row_click(app, cx, talk, Cmd::Focus(focus.clone()));
             }
         })
         .on_context_menu(move |_me, app: &mut App, cx, at| {
@@ -2256,11 +2254,8 @@ fn closed_row(id: String, name: String) -> Build<SkiaShape> {
         })
         .on_tapped(move |_me, app: &mut App, cx| {
             if app.button == MouseButton::Left {
-                if let Some(s) = app.inactive(&reopen) {
-                    let talk = (s.id.clone(), s.label.clone(), s.codex);
-                    map::pick(app, cx, talk);
-                }
-                let _ = app.tx.send(Cmd::ReopenOne(reopen.clone()));
+                let talk = app.inactive(&reopen).map(|s| (s.id.clone(), s.label.clone(), s.codex));
+                row_click(app, cx, talk, Cmd::ReopenOne(reopen.clone()));
             }
         })
         .on_context_menu(move |_me, app: &mut App, cx, at| {
@@ -2292,6 +2287,23 @@ fn closed_row(id: String, name: String) -> Build<SkiaShape> {
                     me.set_text(if at == 0 { tr("closed").to_string() } else { trf("closed {age} ago", &[("age", &state::age(app.now.saturating_sub(at)))]) });
                 }),
         ))
+}
+
+/// A click on a row: the map and the attachments show its session, and `go` brings its terminal. A
+/// double click opens the map for it when the map is closed, in front of the terminal.
+fn row_click(app: &mut App, cx: &mut Cx, talk: Option<gallery::Talk>, go: Cmd) {
+    if let Some(talk) = talk {
+        let twice = app.clicked.take().is_some_and(|(id, at)| id == talk.0 && at.elapsed() < std::time::Duration::from_millis(500));
+        if twice && app.map.side != map::Side::Map {
+            map::choose(app, talk);
+            map::show(app, cx, map::Side::Map);
+            let _ = app.tx.send(Cmd::Front);
+            return;
+        }
+        app.clicked = Some((talk.0.clone(), std::time::Instant::now()));
+        map::pick(app, cx, talk);
+    }
+    let _ = app.tx.send(go);
 }
 
 /// An event's kind as the list shows it.
@@ -2659,6 +2671,7 @@ fn open_window() {
             menu: None,
             popup: None,
             button: MouseButton::Left,
+            clicked: None,
             size: Size::default(),
             gallery: Default::default(),
             chat: Default::default(),
@@ -2760,6 +2773,7 @@ mod menu_keys {
             menu: None,
             popup: None,
             button: MouseButton::Left,
+            clicked: None,
             size: Size::default(),
             gallery: Default::default(),
             chat: Default::default(),

@@ -4,7 +4,7 @@
 - **Click an agent** to put it in the middle, with its messages and its last answer below, formatted and whole.
 - **Write to an agent from the app.** Type in the field under the map and press Enter: a connected session gets your message, also when it is idle.
 - **Attachments.** Images, videos, sounds, files and artifacts of a session, shown inside the app. Filter them by kind, open them in their app or copy them.
-- **One selection everywhere.** Session you click in the list opens in the map and in Attachments, too.
+- **One selection everywhere.** Session you click in the list opens in the map and in Attachments, too. Double-click it to open the map right there.
 - **Five looks for the map**: Classic, Space, Pond, Nature and Circuit, in light and dark.
 
 ## Download

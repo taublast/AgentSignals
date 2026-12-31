@@ -1195,6 +1195,17 @@ mod tests {
         assert_eq!(host.ui.state.map.side, Side::Pictures, "a second click leaves them open");
         step(&mut host, &|app, cx| toggle(app, cx));
         assert_eq!((host.ui.state.map.side, host.ui.state.map.cards[0].0.as_str()), (Side::Map, "one"));
+        // A double click opens the map for the row, from the attachments too; one on another row does not.
+        for from in [Side::None, Side::Pictures] {
+            step(&mut host, &|app, cx| show(app, cx, app.map.side));
+            if from == Side::Pictures {
+                step(&mut host, &|app, cx| gallery::show(app, cx, talk(3, "two").0, "two".into(), false));
+            }
+            step(&mut host, &|app, cx| for (n, name) in [(1, "one"), (3, "two")] { row_click(app, cx, Some(talk(n, name)), Cmd::Focus(name.into())) });
+            assert_eq!(host.ui.state.map.side, from, "one click each");
+            step(&mut host, &|app, cx| for _ in 0..2 { row_click(app, cx, Some(talk(1, "one")), Cmd::Focus("one".into())) });
+            assert_eq!((host.ui.state.map.side, host.ui.state.map.cards[0].0.as_str()), (Side::Map, "one"));
+        }
         // Beside the agents: everybody, and nobody chosen in the list.
         step(&mut host, &|app, cx| select(app, cx, None));
         assert_eq!(middle(&host).1, None);

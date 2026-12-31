@@ -24,6 +24,8 @@ pub enum Cmd {
     /// A background job's name and process.
     StopJob(String, u32),
     Topmost(bool),
+    /// The app's own window to the front.
+    Front,
     /// The inside of the window this many points large, the window kept on its screen.
     Resize(drawnui::skia::Size),
     /// The window's title bar in the app's theme: dark or light, `None` as the system's.
@@ -497,6 +499,7 @@ fn command(signals: &Signals, shared: &Shared, memory: &mut Memory, tx: &Sender<
             shared.lock().unwrap().log(Event { id: String::new(), at_ms: state::now_ms(), pid, session: name, kind: "close".into(), busy_ms: 0, fired });
         }
         Cmd::Topmost(on) => platform::set_topmost(on),
+        Cmd::Front => platform::raise_app(),
         Cmd::Resize(size) => platform::resize_window(size.width, size.height),
         Cmd::TitleBar(dark) => platform::set_title_bar(dark),
         Cmd::WindowReady => platform::no_maximize(),

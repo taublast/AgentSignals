@@ -33,7 +33,7 @@
  "Claude agents set up signals through the app's local API at http://127.0.0.1:47801; open it in a browser for the list of calls.": "Агенты Claude настраивают сигналы через локальный API приложения на http://127.0.0.1:47801; откройте его в браузере, чтобы увидеть список вызовов.",
  "Clear": "Очистить",
  "Click a row to bring its terminal tab, or its VS Code window, to the front. Click a closed row to reopen it.": "Щёлкните строку, чтобы вывести на передний план её вкладку терминала или окно VS Code. Щёлкните закрытую строку, чтобы открыть её снова.",
- "The session you clicked last stays chosen, with a bar at its left edge in the list: the map and the attachments open with it.": "Последняя нажатая сессия остаётся выбранной, в списке у неё полоска слева: карта и вложения открываются с ней.",
+ "The session you clicked last stays chosen, with a bar at its left edge in the list: the map and the attachments open with it. Double-click a row to open the map for it.": "Последняя нажатая сессия остаётся выбранной, в списке у неё полоска слева: карта и вложения открываются с ней. Двойной щелчок по строке открывает карту для неё.",
  "Clicks": "Щелчки",
  "Close session": "Закрыть сеанс",
  "Close tab": "Закрыть вкладку",
