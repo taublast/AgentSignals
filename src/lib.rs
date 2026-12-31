@@ -2220,7 +2220,7 @@ fn session_row(pid: u32, name: String) -> Build<SkiaShape> {
                     label(&name, 15).text_color(hex(pal().text)).vertical_options(LayoutOptions::Center).observe(move |me, app: &App| {
                         let icons = state::rule_icons(&app.rules, &name);
                         let pin = if app.pinned.contains(&name.to_lowercase()) { "📌 " } else { "" };
-                        me.set_text(if icons.is_empty() { format!("{pin}{name}") } else { format!("{pin}{name}  {icons}") });
+                        me.set_text(if icons.is_empty() { format!("{pin}{name}") } else { format!("{pin}{name} {icons}") });
                     }),
                     // Runs in VS Code, or as a background job, not in a terminal.
                     SkiaShape::new()

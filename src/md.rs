@@ -21,8 +21,8 @@ pub fn rich(size: i32) -> Build<SkiaRichLabel> {
         })
 }
 
-/// The text for `rich`: Windows paths keep their backslashes, names their underscores and lists
-/// their numbers. Code stays as it is.
+/// The text for `rich`: Windows paths keep their backslashes (`\.` is an escape in markdown). Code
+/// stays as it is, and so do escapes of markdown's own marks.
 pub fn source(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 32);
     let mut code = false;
@@ -33,38 +33,19 @@ pub fn source(text: &str) -> String {
             out.push_str(line);
             continue;
         }
-        let chars: Vec<char> = line.chars().collect();
-        let start = chars.iter().take_while(|c| c.is_whitespace()).count();
-        let number = start + chars[start..].iter().take_while(|c| c.is_ascii_digit()).count();
-        let mut i = 0;
-        while i < chars.len() {
-            let c = chars[i];
-            let next = chars.get(i + 1).copied().unwrap_or(' ');
-            if c == '`' && let Some(n) = chars[i + 1..].iter().position(|c| *c == '`') {
-                out.extend(&chars[i..=i + 1 + n]);
-                i += n + 2;
-                continue;
+        let mut rest = line;
+        while let Some(c) = rest.chars().next() {
+            let mut taken = c.len_utf8();
+            let next = rest[taken..].chars().next().unwrap_or(' ');
+            if c == '`' && let Some(end) = rest[1..].find('`') {
+                taken += end + 1;
+            } else if c == '\\' && "*_`[]#~|".contains(next) {
+                taken += 1;
+            } else if c == '\\' && next.is_ascii_punctuation() {
+                out.push(c);
             }
-            let escape = match c {
-                '\\' if "*_`[]#~|".contains(next) => {
-                    out.extend([c, next]);
-                    i += 2;
-                    continue;
-                }
-                '\\' => true,
-                '.' | ')' => i == number && number > start && next.is_whitespace(),
-                '_' => {
-                    let before = chars[..i].iter().rev().find(|c| **c != '_');
-                    let after = chars[i..].iter().find(|c| **c != '_');
-                    before.is_some_and(|c| c.is_alphanumeric()) && after.is_some_and(|c| c.is_alphanumeric())
-                }
-                _ => false,
-            };
-            if escape {
-                out.push('\\');
-            }
-            out.push(c);
-            i += 1;
+            out.push_str(&rest[..taken]);
+            rest = &rest[taken..];
         }
     }
     out
@@ -83,12 +64,11 @@ mod tests {
     #[test]
     fn keeps_what_agents_wrote() {
         for (text, wanted) in [
-            (r"See C:\Users\.claude\a and \\pc\x", r"See C:\\Users\\.claude\\a and \\\\pc\\x"),
-            ("save_page_2 and _soft_ words", r"save\_page\_2 and _soft_ words"),
-            ("2. Second\n\n10) Tenth, 1.5 x", "2\\. Second\n\n10\\) Tenth, 1.5 x"),
-            (r"`C:\a_b_c` stays, \*so does this\*", r"`C:\a_b_c` stays, \*so does this\*"),
-            ("```\nC:\\a_b\n1. x\n```\na_b", "```\nC:\\a_b\n1. x\n```\na\\_b"),
-            ("an open ` mark in C:\\é", "an open ` mark in C:\\\\é"),
+            (r"See C:\Users\.claude\a and \\pc\x", r"See C:\Users\\.claude\a and \\\pc\x"),
+            ("save_page_2, 2. Second", "save_page_2, 2. Second"),
+            (r"`C:\.a_b` stays, \*so does this\*", r"`C:\.a_b` stays, \*so does this\*"),
+            ("```\nC:\\.a\n```\nC:\\.a", "```\nC:\\.a\n```\nC:\\\\.a"),
+            ("an open ` mark in C:\\.é", "an open ` mark in C:\\\\.é"),
         ] {
             assert_eq!(source(text), wanted);
         }

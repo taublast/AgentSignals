@@ -753,15 +753,16 @@ checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
 name = "drawnui"
-version = "1.7.1"
+version = "1.8.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6f82acf82649a29c0fb97a182038f6e249ff718c9f476ba026f3e421dc589af6"
+checksum = "78e6283edaaa35304a4658527ce1f74cc3dacc534b97247b98609fb5ec3d5958"
 dependencies = [
  "accesskit",
  "accesskit_winit",
  "arboard",
  "ash",
  "block2 0.6.2",
+ "cc",
  "drawnui-skia-bindings",
  "drawnui-skia-safe",
  "glutin",
@@ -778,6 +779,7 @@ dependencies = [
  "objc2-metal 0.3.2",
  "objc2-quartz-core 0.3.2",
  "objc2-ui-kit 0.3.2",
+ "pulldown-cmark",
  "raw-window-handle",
  "serde_json",
  "unicode-bidi",
@@ -2100,6 +2102,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "pulldown-cmark"
+version = "0.13.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3db2be46835f013dd3f4fa7f5f7402c537787b54ebb6fe2b94bbdd7e2669bb7b"
+dependencies = [
+ "bitflags 2.13.2",
+ "memchr",
+ "unicase",
+]
+
+[[package]]
 name = "quick-xml"
 version = "0.41.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2719,6 +2732,12 @@ dependencies = [
  "tempfile",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "unicase"
+version = "2.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "357cc3acc6a036009fd6c973ed009037c732d60d0b4f6c673e9041497482a28f"
 
 [[package]]
 name = "unicode-bidi"
