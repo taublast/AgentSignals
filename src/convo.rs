@@ -831,6 +831,61 @@ mod tests {
         assert!(list[0].at_ms > 0 && list[3].text == "ship it");
     }
 
+    /// The whole way with the mouse: a row's menu, Chat, Allow, and the X. CHAT_PNG keeps pictures.
+    #[test]
+    fn clicks_through_a_chat() {
+        let _alone = traffic::alone();
+        state::DEMO.store(true, std::sync::atomic::Ordering::SeqCst);
+        let mut host = menu_keys::host_at(Vec::new(), 1.5);
+        demo::fill(&host.ui.state.shared);
+        host.resize(1740, 1290);
+        host.ui.state.size = Size::new(1160.0, 860.0);
+        let rest = |host: &mut drawnui::testing::Headless<App>, name: &str| {
+            for _ in 0..40 {
+                sync(&mut host.ui.state, &mut host.ui.tree.cx());
+                host.ui.state.now = state::now_ms();
+                refresh(&mut host.ui.state, &mut host.ui.tree.cx());
+                host.ui.state_changed();
+                host.frame_after(30.0);
+            }
+            if let Ok(folder) = std::env::var("CHAT_PNG") {
+                host.save_png(&format!("{folder}/{name}.png"));
+            }
+        };
+        // Its place in pixels, by what a screen reader reads.
+        let find = |host: &drawnui::testing::Headless<App>, role: &str, label: &str| {
+            host.ui.accessibility_nodes().iter().filter(|n| n.role == role && n.label.starts_with(label)).map(|n| n.rect.center()).next_back().map(|p| (p.x * 1.5, p.y * 1.5))
+        };
+        let click = |host: &mut drawnui::testing::Headless<App>, (x, y): (f32, f32)| {
+            for kind in [drawnui::PointerKind::Down, drawnui::PointerKind::Up] {
+                host.ui.pointer(kind, x, y, host.time_ms());
+                host.frame_after(60.0);
+            }
+        };
+        rest(&mut host, "click-list");
+        let row = host.ui.accessibility_nodes().iter().find(|n| n.label.starts_with("release, ")).map(|n| n.rect.center()).expect("its row");
+        host.right_click(row.x * 1.5, row.y * 1.5);
+        rest(&mut host, "click-menu");
+        let at = find(&host, Aria::MENU_ITEM, "Chat").expect("Chat in the menu");
+        click(&mut host, at);
+        rest(&mut host, "click-chat");
+        // A click right after the card came does not count.
+        let allow = find(&host, Aria::BUTTON, "Allow").expect("Allow");
+        host.ui.state.convo.asked_ms = state::now_ms();
+        click(&mut host, allow);
+        assert!(host.ui.state.convo.request.is_some());
+        host.ui.state.convo.asked_ms = 0;
+        click(&mut host, allow);
+        assert!(host.ui.state.convo.request.is_none());
+        rest(&mut host, "click-allowed");
+        assert!(find(&host, Aria::BUTTON, "Allow").is_none(), "the card goes");
+        assert_eq!(session(&host.ui.state).unwrap().status, "busy");
+        let at = find(&host, Aria::BUTTON, "Close the chat").expect("the X");
+        click(&mut host, at);
+        rest(&mut host, "click-closed");
+        assert_eq!(host.ui.state.map.side, map::Side::None);
+    }
+
     /// The chat of the demo's release agent: its request is answered by a click on Allow only.
     /// CHAT_PNG set to a folder keeps pictures; CHAT_REAL set to a transcript shows that one.
     #[test]
