@@ -9,6 +9,8 @@ mod chat;
 mod codex;
 mod convo;
 mod demo;
+#[cfg(test)]
+mod film;
 mod gallery;
 mod http;
 mod hub;

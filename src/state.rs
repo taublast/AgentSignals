@@ -525,7 +525,15 @@ pub fn editor_title_is(title: &str, cwd: &str) -> bool {
         })
 }
 
+/// The time a film is at (`film.rs`).
+#[cfg(test)]
+pub static CLOCK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 pub fn now_ms() -> u64 {
+    #[cfg(test)]
+    if let at @ 1.. = CLOCK.load(std::sync::atomic::Ordering::SeqCst) {
+        return at;
+    }
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
