@@ -197,6 +197,7 @@ pub struct State {
     pub tasks: HashMap<String, usize>,
     /// A newer release on GitHub (`update`), and the version the user put off with Later (settings.json).
     pub update: Option<crate::update::Update>,
+    pub update_check: crate::update::Check,
     pub skipped_update: String,
     /// "Update and restart" under way, or why it failed.
     pub install: crate::update::Install,

@@ -93,6 +93,7 @@ struct App {
     /// A newer release, and the version put off with Later: the banner shows the first unless it is the second.
     update: Option<update::Update>,
     skipped_update: String,
+    update_check: update::Check,
     install: update::Install,
     /// Pinned answers of every session (copy of the shared state).
     pins: Vec<state::Pin>,
@@ -912,6 +913,8 @@ fn settings_page(app: &mut App) -> Build<SkiaShape> {
                     save_settings(app);
                 },
             ),
+            check_now_row(),
+            update_banner(),
             label("", 12).text_color(hex(pal().finished)).accessibility_role(Aria::TEXT).accessibility_live(Aria::LIVE_POLITE).observe(|me, app: &App| {
                 me.set_is_visible(!app.settings_note.is_empty());
                 me.set_text(app.settings_note.clone());
@@ -1127,6 +1130,27 @@ fn update_banner() -> Build<SkiaShape> {
                 }),
             )),
         )))
+}
+
+/// "Check now" and what came of it; a newer release shows in the banner under it.
+fn check_now_row() -> Build<SkiaLayout> {
+    SkiaRow::new().fill_x().spacing(10).children((
+        button(tr("Check now"), pal().border).vertical_options(LayoutOptions::Center).on_tapped(|_me, app: &mut App, _cx| {
+            if app.update_check != update::Check::Asking && app.install != update::Install::Downloading {
+                app.update_check = update::Check::Asking;
+                app.install = update::Install::Idle;
+                update::check_now(app.shared.clone());
+            }
+        }),
+        label("", 12).fill_x().text_color(hex(pal().text_soft)).vertical_options(LayoutOptions::Center).accessibility_role(Aria::TEXT).accessibility_live(Aria::LIVE_POLITE).observe(|me, app: &App| {
+            me.set_text(match app.update_check {
+                update::Check::Asking => tr("Asking GitHub…").to_string(),
+                update::Check::NoAnswer => tr("GitHub did not answer. Try again later.").to_string(),
+                update::Check::Done if app.update.is_none() => trf("Version {version} is the newest", &[("version", env!("CARGO_PKG_VERSION"))]),
+                _ => String::new(),
+            });
+        }),
+    ))
 }
 
 /// Registers Agent Signals with the Claude Code and Codex found here, on a thread of its own; the
@@ -2452,6 +2476,7 @@ fn sync(app: &mut App, cx: &mut Cx) {
         app.unseen = st.unseen.clone();
         app.tasks = st.tasks.clone();
         app.update = st.update.clone();
+        app.update_check = st.update_check;
         app.install = st.install.clone();
         app.theme = st.theme.clone();
         app.language = st.language.clone();
@@ -2736,6 +2761,7 @@ fn open_window() {
             answers_list: Handle::default(),
             update: None,
             skipped_update: String::new(),
+            update_check: Default::default(),
             install: update::Install::Idle,
             root: Handle::default(),
             session_stack: Handle::default(),
@@ -2832,6 +2858,7 @@ mod menu_keys {
             answers_list: Handle::default(),
             update: None,
             skipped_update: String::new(),
+            update_check: Default::default(),
             install: update::Install::Idle,
             root: Handle::default(),
             session_stack: Handle::default(),
@@ -2960,6 +2987,34 @@ mod menu_keys {
         host.ui.state_changed();
         host.settle();
         assert!(has(&host, Aria::BUTTON, "Pinned. Run dev/deploy.ps1 from the repo. Question: how do I deploy?"));
+    }
+
+    /// Settings says what "Check now" found. SETTINGS_PNG keeps pictures.
+    #[test]
+    fn check_now_says_what_it_found() {
+        let mut host = host(Vec::new());
+        host.resize(520, 1900);
+        host.ui.state.size = Size::new(520.0, 1900.0);
+        open_settings(&mut host.ui.state, &mut host.ui.tree.cx());
+        let newer = update::Update { version: "9.9.9".into(), url: "https://example.invalid".into() };
+        let newest = concat!("Version ", env!("CARGO_PKG_VERSION"), " is the newest");
+        for (check, found, says) in [
+            (update::Check::Asking, None, "Asking GitHub…"),
+            (update::Check::NoAnswer, None, "GitHub did not answer. Try again later."),
+            (update::Check::Done, None, newest),
+            (update::Check::Done, Some(newer), "Agent Signals 9.9.9 is available"),
+        ] {
+            host.ui.state.update_check = check;
+            host.ui.state.update = found;
+            host.ui.state_changed();
+            host.settle();
+            let nodes = host.ui.accessibility_nodes();
+            assert!(nodes.iter().any(|n| n.role == Aria::BUTTON && n.label == "Check now" && n.can_interact));
+            assert!(nodes.iter().any(|n| n.label == says), "{says}");
+            if let Ok(folder) = std::env::var("SETTINGS_PNG") {
+                host.save_png(&format!("{folder}/check-{}.png", says.len()));
+            }
+        }
     }
 
     #[test]

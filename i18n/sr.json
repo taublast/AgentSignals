@@ -307,5 +307,9 @@
  "commands run: {n}": "izvršene komande: {n}",
  "files changed: {n}": "izmenjene datoteke: {n}",
  "files read: {n}": "pročitane datoteke: {n}",
- "other steps: {n}": "drugi koraci: {n}"
+ "other steps: {n}": "drugi koraci: {n}",
+ "Check now": "Proveri sada",
+ "Asking GitHub…": "Pitam GitHub…",
+ "GitHub did not answer. Try again later.": "GitHub nije odgovorio. Pokušaj kasnije.",
+ "Version {version} is the newest": "Verzija {version} je najnovija"
 }

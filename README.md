@@ -91,7 +91,7 @@ two minutes after a message. A card's frame has the color of the agent's status.
 - **Sessions**: **Detect questions** turns the blue "asked you something" status on or off; the
   folder that sessions started in your home folder reopen in.
 - **App**: **Keep window on top**, **Start with Windows** (on macOS **Open at login**), **Check for
-  updates**.
+  updates** and **Check now**.
 
 **Help** explains the colors, the clicks and the keys, and ends with the version and links to the
 repository and its issues.
@@ -423,7 +423,7 @@ Localhost only, no authentication: any local process can make it beep.
   until read. **Answer permissions in the chat** adds a `PermissionRequest` hook to
   `~/.claude/settings.json`; turning it off removes it. To wake an idle Codex chat it runs `codex queue`.
 - Starts a terminal only when you reopen sessions: `wt` on Windows, Terminal.app on macOS.
-- Asks GitHub for the latest release at start and once a day (`api.github.com`, through the
+- Asks GitHub for the latest release at start, once a day and when you choose Check now (`api.github.com`, through the
   system's `curl`), and downloads it from GitHub when you choose Update and restart: GitHub sees
   those requests and your IP address, nothing else is sent.
 - The API listens on 127.0.0.1 only.

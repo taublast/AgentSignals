@@ -307,5 +307,9 @@
  "other steps: {n}": "altri passaggi: {n}",
  "{name} wants to change a file": "{name} vuole modificare un file",
  "{name} wants to run a command": "{name} vuole eseguire un comando",
- "{name} wants to use {tool}": "{name} vuole usare {tool}"
+ "{name} wants to use {tool}": "{name} vuole usare {tool}",
+ "Check now": "Controlla ora",
+ "Asking GitHub…": "Chiedo a GitHub…",
+ "GitHub did not answer. Try again later.": "GitHub non ha risposto. Riprova più tardi.",
+ "Version {version} is the newest": "La versione {version} è la più recente"
 }

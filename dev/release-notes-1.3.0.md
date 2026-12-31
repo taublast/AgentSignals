@@ -6,6 +6,7 @@
 - **Allow or Deny from the app.** Turn on "Answer permissions in the chat" in Settings, and permission requests of Claude Code sessions show as a card with the whole command. Always allow is one click, too. Claude Code still asks in the terminal, and the first answer counts.
 - **Write to a session** right under its conversation.
 - **Codex chats wake up more reliably** when a message arrives for them.
+- **Check now** in Settings looks for a new version right away.
 - **Escape** empties the filter.
 
 ## Download

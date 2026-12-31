@@ -307,5 +307,9 @@
  "other steps: {n}": "других шагов: {n}",
  "{name} wants to change a file": "{name} хочет изменить файл",
  "{name} wants to run a command": "{name} хочет выполнить команду",
- "{name} wants to use {tool}": "{name} хочет использовать {tool}"
+ "{name} wants to use {tool}": "{name} хочет использовать {tool}",
+ "Check now": "Проверить сейчас",
+ "Asking GitHub…": "Запрос к GitHub…",
+ "GitHub did not answer. Try again later.": "GitHub не ответил. Попробуйте позже.",
+ "Version {version} is the newest": "Версия {version} — самая новая"
 }

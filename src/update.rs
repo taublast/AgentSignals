@@ -18,6 +18,17 @@ pub enum Install {
     Failed(String),
 }
 
+/// What "Check now" in Settings last did.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Check {
+    #[default]
+    Idle,
+    Asking,
+    /// It answered: `State::update` holds a newer release, or this one is the newest.
+    Done,
+    NoAnswer,
+}
+
 /// A release newer than this build: its version and the download for this system.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Update {
@@ -36,16 +47,14 @@ pub fn start(shared: Shared) {
         let mut last: Option<std::time::Instant> = None;
         loop {
             let on = shared.lock().unwrap().check_updates;
-            if !on {
-                last = None;
+            if !on && last.take().is_some() {
                 let mut st = shared.lock().unwrap();
                 if st.update.take().is_some() {
                     st.version += 1;
                 }
-            } else if last.is_none_or(|t| t.elapsed() >= EVERY) {
+            } else if on && last.is_none_or(|t| t.elapsed() >= EVERY) {
                 last = Some(std::time::Instant::now());
-                let found = platform::http_get(LATEST).ok().and_then(|json| newer(&json, env!("CARGO_PKG_VERSION"), platform::UPDATE_ASSET));
-                if let Some(update) = found {
+                if let Some(update) = ask().flatten() {
                     let mut st = shared.lock().unwrap();
                     if st.update.as_ref() != Some(&update) {
                         st.update = Some(update);
@@ -55,6 +64,33 @@ pub fn start(shared: Shared) {
             }
             std::thread::sleep(Duration::from_secs(60));
         }
+    });
+}
+
+/// None: GitHub did not answer. Some(None): this build is the newest.
+fn ask() -> Option<Option<Update>> {
+    let json = platform::http_get(LATEST).ok()?;
+    serde_json::from_str::<serde_json::Value>(&json).ok()?.get("tag_name")?;
+    Some(newer(&json, env!("CARGO_PKG_VERSION"), platform::UPDATE_ASSET))
+}
+
+/// "Check now": asks at once, whatever the daily check is set to. A version put off with Later is
+/// offered again.
+pub fn check_now(shared: Shared) {
+    {
+        let mut st = shared.lock().unwrap();
+        st.update_check = Check::Asking;
+        st.version += 1;
+    }
+    std::thread::spawn(move || {
+        let answer = ask();
+        let mut st = shared.lock().unwrap();
+        st.update_check = if answer.is_some() { Check::Done } else { Check::NoAnswer };
+        if let Some(found) = answer {
+            st.update = found;
+            st.skipped_update.clear();
+        }
+        st.settings_changed();
     });
 }
 
