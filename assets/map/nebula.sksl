@@ -1,13 +1,12 @@
 // A photo of a nebula comes alive: the gas flows and folds like smoke in slow motion. Opaque output.
 uniform shader iImage1;     // the photo, drawn 1:1 in the same coordinates as this shader
-uniform shader iDepth;      // nebula-depth.png stretched over the same place as the photo, linear: white stays, black travels
 uniform float  iTime;       // seconds
 uniform float2 iResolution; // size of the view, pixels
 uniform float2 iOffset;     // top left corner of the view, pixels
 uniform float  iScale;      // display scale, 1.25 at 125 %
 
-const float VEILS  = 18.0;  // how far the thin veils travel, points
-const float DUST   = 0.4;   // how far the dust cliffs travel, points
+const float VEILS  = 18.0;  // how far the gas travels, points
+const float SILK   = 0.9;   // how soft the gas is, points: fine specks would glitter while they travel
 const float SPEED  = 1.0;   // how fast everything travels
 const float SHADE  = 0.55;  // light and shade of the folds moving through the veils
 const float BREATH = 0.20;  // soft light wandering over the bright rims
@@ -37,14 +36,16 @@ half4 main(float2 fragCoord) {
     float2 inside = min(local, iResolution - local) / iScale;
     flow *= smoothstep(float2(0.0), float2(150.0), inside);
 
-    // depth: dust is warm and near and hardly moves, the veils are cool and far and ride the current.
-    // The change between them is wide and gradual, so a cliff keeps its shape and nothing folds.
-    float dust = float(iDepth.eval(fragCoord).r);
-    float3 col = float3(iImage1.eval(fragCoord + flow * mix(VEILS, DUST, dust) * iScale).rgb);
+    // three reads side by side: silky gas
+    float2 at = fragCoord + flow * VEILS * iScale;
+    float soft = SILK * iScale;
+    float3 col = float3(iImage1.eval(at + float2(0.0, -1.0) * soft).rgb
+                      + iImage1.eval(at + float2(0.866, 0.5) * soft).rgb
+                      + iImage1.eval(at + float2(-0.866, 0.5) * soft).rgb) / 3.0;
 
     // only gas that shines takes light and shade; the dark parts keep the photo's own darkness
     float bright = max(col.r, max(col.g, col.b));
-    float veil = smoothstep(0.13, 0.36, bright) * (1.0 - dust);
+    float veil = smoothstep(0.13, 0.36, bright);
     col *= 1.0 + SHADE * 0.5 * s * veil;
     float rim = smoothstep(0.35, 0.85, bright);
     float slow = sin(p.x * 0.0061 + t * 0.21 + flow.y * 0.8) * sin(p.y * 0.0083 - t * 0.17 + flow.x * 0.8);

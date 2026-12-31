@@ -444,6 +444,8 @@ pub fn refresh(app: &mut App, cx: &mut Cx) {
     let old = std::mem::replace(&mut app.map.lines, lines);
     news(app, cx, &old);
     if moved {
+        // A removed card does not say that the mouse left it.
+        app.map.hovered = None;
         cx.clear_children(app.map.graph);
         for (key, kind, middle) in &cards {
             cx.add_child(app.map.graph, card(key.clone(), *kind, *middle, skin));
@@ -714,7 +716,8 @@ fn panel(app: &mut App) -> Build<SkiaShape> {
                 })
                 .on_tapped(|_me, app: &mut App, cx| {
                     if app.button == MouseButton::Left {
-                        select(app, cx, None);
+                        // After the click: during it the map is not in the tree, and could not follow.
+                        cx.after(app.root, 1.0, |app: &mut App, cx| select(app, cx, None));
                     }
                 })
                 .assign(&mut app.map.graph),
@@ -860,6 +863,7 @@ fn card(key: String, kind: Kind, middle: bool, skin: Skin) -> Build<SkiaShape> {
         }
     };
     let (clip_key, icon) = (key.clone(), gallery::agent_icon(key.clone(), space));
+    let (point_shade, point_key) = (color.clone(), key.clone());
     let (shade, hover_key, menu_key, agent, tap_agent, name_of, counts_of, unread_of, live) = (color.clone(), key.clone(), key.clone(), find.clone(), find.clone(), find.clone(), find.clone(), find.clone(), session.clone());
     let name = SkiaGrid::new().column_definitions("Auto, Auto").column_spacing(5).horizontal_options(if space { LayoutOptions::Center } else { LayoutOptions::Start }).children((
         SkiaSvg::from_string(kind.icon()).width_request(12).height_request(12).tint_color(hex(kind.color(skin))).vertical_options(LayoutOptions::Center),
@@ -886,7 +890,8 @@ fn card(key: String, kind: Kind, middle: bool, skin: Skin) -> Build<SkiaShape> {
             me.set_text(trf("{count} unread", &[("count", &unread.to_string())]));
         }),
     ));
-    let body = SkiaStack::new().spacing(1).children((name, counts));
+    // As wide as its text: a stack takes all the width there is, and a click beside the agent would hit it.
+    let body = SkiaStack::new().spacing(1).horizontal_options(if space { LayoutOptions::Center } else { LayoutOptions::Start }).children((name, counts));
     let shape = SkiaShape::new()
         .maximum_width_request(CARD_WIDTH + 12.0)
         .use_cache(CacheType::Image)
@@ -918,13 +923,21 @@ fn card(key: String, kind: Kind, middle: bool, skin: Skin) -> Build<SkiaShape> {
             }
         })
         .on_hovered(move |me, app: &mut App, cx, on| {
-            app.map.hovered = on.then(|| hover_key.clone());
-            me.set_background_color(shade(app));
-            light(app, cx);
+            if !on && app.map.hovered.as_ref() == Some(&hover_key) {
+                app.map.hovered = None;
+                me.set_background_color(shade(app));
+                light(app, cx);
+            }
         })
-        // Every button taps: remember which one pressed.
-        .consume_gestures(|_me, app: &mut App, _cx, gesture| {
+        .consume_gestures(move |me, app: &mut App, cx, gesture| {
+            // Every button taps: remember which one pressed.
             app.button = gesture.button;
+            // Under the mouse, unless it only glides by under a still one.
+            if gesture.kind == GestureKind::Pointer && app.map.hovered.as_ref() != Some(&point_key) && app.map.scene.borrow().glide >= 1.0 {
+                app.map.hovered = Some(point_key.clone());
+                me.set_background_color(point_shade(app));
+                light(app, cx);
+            }
             false
         })
         .on_tapped(move |_me, app: &mut App, cx| {
@@ -946,7 +959,7 @@ fn card(key: String, kind: Kind, middle: bool, skin: Skin) -> Build<SkiaShape> {
     if space {
         let orb = if middle { ORB_MIDDLE } else { ORB };
         // The paperclip stands at the upper right of the planet or the flower.
-        shape.children((SkiaStack::new().spacing(0).padding((0, 0, 0, 3)).children((
+        shape.children((SkiaStack::new().horizontal_options(LayoutOptions::Start).spacing(0).padding((0, 0, 0, 3)).children((
             SkiaLayer::new().width_request(orb + 28.0).height_request(orb).horizontal_options(LayoutOptions::Center).children((
                 icon.horizontal_options(LayoutOptions::Center).vertical_options(LayoutOptions::Start).margin((orb * 0.44, if middle { 2.0 } else { 0.0 }, 0.0, 0.0)),
             )),
@@ -1216,6 +1229,44 @@ mod tests {
         assert!(host.ui.state.map.cards.iter().all(|c| !c.2) && !host.ui.state.map.scene.borrow().hub);
     }
 
+    /// An agent is as wide as what it shows, and a click right beside it chooses nobody.
+    #[test]
+    fn empty_space_chooses_nobody() {
+        let _alone = traffic::alone();
+        let mut host = eight(Skin::Nature);
+        settle(&mut host);
+        for name in ["api", "design"] {
+            let card = { let scene = host.ui.state.map.scene.borrow(); scene.cards[scene.agents.iter().position(|a| a.key == name).unwrap()] };
+            assert!(card.width() < 100.0, "{name}: {}", card.width());
+            press(&mut host, card.center());
+            settle(&mut host);
+            assert_eq!(host.ui.state.map.selected_key().as_deref(), Some(name));
+            let card = host.ui.state.map.scene.borrow().cards[0];
+            assert_eq!(host.ui.state.map.hovered, None, "nothing moved the mouse over it");
+            host.hover(card.center_x(), card.center_y());
+            assert_eq!(host.ui.state.map.hovered.as_deref(), Some(name));
+            let beside = Point::new(card.left - 8.0, card.center_y());
+            host.hover(beside.x, beside.y);
+            press(&mut host, beside);
+            settle(&mut host);
+            assert_eq!((host.ui.state.map.selected_key(), host.ui.state.map.scene.borrow().lit), (None, None));
+            assert_eq!(host.ui.state.map.cards.len(), 8, "everybody is back");
+        }
+    }
+
+    fn settle(host: &mut drawnui::testing::Headless<App>) {
+        for _ in 0..28 {
+            host.frame_after(33.0);
+        }
+    }
+
+    fn press(host: &mut drawnui::testing::Headless<App>, at: Point) {
+        for kind in [drawnui::PointerKind::Down, drawnui::PointerKind::Up] {
+            host.ui.pointer_button(kind, MouseButton::Left, at.x, at.y, host.time_ms());
+            host.frame_after(16.0);
+        }
+    }
+
     #[test]
     fn look_classic() {
         look(Skin::Classic);
@@ -1241,10 +1292,8 @@ mod tests {
         look(Skin::Circuit);
     }
 
-    /// One look with a message on its way; AGENT_MAP_PNG (a folder) keeps pictures of some seconds of it.
-    fn look(skin: Skin) {
-        let _alone = traffic::alone();
-        let folder = std::env::var("AGENT_MAP_PNG").ok();
+    /// The open map with eight agents.
+    fn eight(skin: Skin) -> drawnui::testing::Headless<App> {
         let mut host = menu_keys::host(Vec::new());
         let session = |pid: u32, name: &str, codex: bool, status: &str| Session {
             pid, id: format!("{pid:08}-0000-4000-8000-00000000100c"), name: name.into(), named: true, interactive: true, vscode: false, background: false, codex, claude_app: false,
@@ -1264,6 +1313,15 @@ mod tests {
         rest(&mut host);
         toggle(&mut host.ui.state, &mut host.ui.tree.cx());
         dress(&mut host.ui.state, &mut host.ui.tree.cx(), skin);
+        host
+    }
+
+    /// One look with a message on its way; AGENT_MAP_PNG (a folder) keeps pictures of some seconds of it.
+    fn look(skin: Skin) {
+        let _alone = traffic::alone();
+        let folder = std::env::var("AGENT_MAP_PNG").ok();
+        let id = |pid: u32| format!("{pid:08}-0000-4000-8000-00000000100c");
+        let mut host = eight(skin);
         for shot in 0..if folder.is_some() { 4 } else { 1 } {
             for _ in 0..if shot == 0 { 3 } else { 16 } {
                 host.frame_after(200.0);

@@ -196,7 +196,7 @@ pub struct Scene {
     /// Where each agent stands, and where it stood before the last change, as parts of the room.
     placed: HashMap<String, Point>,
     /// What the last layout made: the cards, what arrows go to, and each arrow's way.
-    cards: Vec<Rect>,
+    pub cards: Vec<Rect>,
     spots: Vec<Spot>,
     routes: Vec<Option<Route>>,
     left: HashMap<String, Point>,
@@ -855,7 +855,7 @@ impl Pen<'_> {
         let (rect, scale, time) = (self.rect, self.scale, self.seconds());
         let photo = include_bytes!("../assets/map/nebula.jpg");
         let gas = art.effect(include_str!("../assets/map/nebula.sksl")).and_then(|effect| {
-            let children = [self.spread(art.photo(photo)?)?, self.spread(art.photo(include_bytes!("../assets/map/nebula-depth.png"))?)?];
+            let children = [self.spread(art.photo(photo)?)?];
             shade(&effect, &[("iTime", &[time]), ("iResolution", &[rect.width(), rect.height()]), ("iOffset", &[rect.left, rect.top]), ("iScale", &[scale])], children)
         });
         match gas {
