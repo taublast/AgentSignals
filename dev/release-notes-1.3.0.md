@@ -4,7 +4,7 @@
 
 - **Chat.** Click the speech bubble in a session's row: its whole conversation opens in the app, for Claude Code and Codex.
 - **Allow or Deny right in the list.** Turn on "Answer permissions here" in Settings, and permission requests of Claude Code sessions show in their rows, with the whole command. Always allow is one click, too. Claude Code still asks in the terminal, and the first answer counts.
-- **Write to a session** right under its conversation.
+- **Write to a session** right under its conversation. Your words are typed at the prompt of an idle Claude Code session, so they reach it as your own.
 - **Groups.** Colored tabs over the list, like dividers of an organizer: one per project, for example. **+** makes a group at once. Drag sessions onto a tab to fill it, drag tabs to put them in your order, and rename or recolor a group whenever you like. A raised hand on a tab shows where somebody waits for you.
 - **Codex chats wake up more reliably** when a message arrives for them.
 - **Check now** in Settings looks for a new version right away.
