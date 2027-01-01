@@ -27,6 +27,10 @@ pub struct Tabs {
     field: Handle<SkiaEditor>,
     draft: String,
     clicked: Option<(u32, std::time::Instant)>,
+    /// The open submenu of "Move to group" and the line it belongs to.
+    submenu: Option<(PopupId, ControlId)>,
+    /// The mouse is over that line or the submenu.
+    over: bool,
 }
 
 type Built = (Vec<(u32, String)>, Option<u32>);
@@ -464,11 +468,15 @@ pub fn escape(app: &mut App, cx: &mut Cx) -> bool {
 
 /// A menu's panel: whose it is, a line, and what it offers.
 fn panel(title: &str, width: f32, body: Build<SkiaLayout>) -> Build<SkiaShape> {
-    SkiaShape::new().corner_radius(8).background_color(hex(pal().panel)).stroke_color(hex(pal().border)).stroke_width(1.55).width_request(width).padding((4, 4, 4, 4)).children(SkiaStack::new().children((
+    frame(width).children(SkiaStack::new().children((
         label(title, 12).text_color(hex(pal().text_soft)).max_lines(1).padding((12, 4, 12, 4)),
         SkiaShape::new().fill_x().height_request(1).margin((4, 0, 4, 4)).background_color(hex(pal().border)),
         body,
     )))
+}
+
+fn frame(width: f32) -> Build<SkiaShape> {
+    SkiaShape::new().corner_radius(8).background_color(hex(pal().panel)).stroke_color(hex(pal().border)).stroke_width(1.55).width_request(width).padding((4, 4, 4, 4))
 }
 
 fn open_tab_menu(app: &mut App, cx: &mut Cx, id: u32, at: Point) {
@@ -503,9 +511,60 @@ fn tab_menu(app: &App, id: u32) -> Build<SkiaShape> {
     )))
 }
 
-/// The session menu's "Move to group": the groups replace the menu, at the same place.
-pub fn choose(app: &mut App, cx: &mut Cx) {
-    let Some((name, at)) = app.menu.as_ref().map(|m| (m.name.clone(), m.at)) else { return };
+/// How long the mouse rests on the line before its submenu opens, and may be over other lines on
+/// its way into the submenu before it closes.
+const SUBMENU_MS: f32 = 200.0;
+
+/// The session menu's "Move to group": the groups open beside it, as in any menu, by the mouse
+/// resting on it, a click, Enter or the right arrow.
+pub fn move_item() -> Build<SkiaLayout> {
+    // The submenu opens below this point, the line's top right corner less the panel's own edge.
+    let mut mark = Handle::<SkiaShape>::default();
+    let corner = SkiaShape::new()
+        .width_request(1)
+        .height_request(1)
+        .horizontal_options(LayoutOptions::End)
+        .vertical_options(LayoutOptions::Start)
+        .margin((0, -6, 0, 0))
+        .input_transparent(true)
+        .accessibility_role(Aria::PRESENTATION)
+        .assign(&mut mark);
+    let line = menu_item("🗂", tr("Move to group"), |_app, _cx| {})
+        .on_tapped(move |me, app: &mut App, cx| open_submenu(app, cx, me.id(), mark))
+        .on_key_down(move |me, app: &mut App, cx, event| {
+            let right = event.key == "ArrowRight";
+            if right {
+                open_submenu(app, cx, me.id(), mark);
+            }
+            right
+        })
+        .on_hovered(move |me, app: &mut App, cx, on| {
+            app.tabs.over = on;
+            me.set_background_color(line_color(app, on));
+            let line = me.id();
+            if on {
+                cx.after(line, SUBMENU_MS, move |app: &mut App, cx| {
+                    if app.tabs.over {
+                        open_submenu(app, cx, line, mark);
+                    }
+                });
+            }
+        })
+        .observe(|me, app: &App| {
+            me.set_background_color(line_color(app, app.tabs.over));
+            me.set_accessibility_is_expanded(Some(app.tabs.submenu.is_some()));
+        });
+    let arrow = label("›", 16).text_color(hex(pal().text_soft)).horizontal_options(LayoutOptions::End).vertical_options(LayoutOptions::Center).margin((0, 0, 12, 2)).input_transparent(true).accessibility_role(Aria::PRESENTATION);
+    SkiaLayer::new().fill_x().children((line, arrow, corner))
+}
+
+/// The line stays lit while its submenu is open.
+fn line_color(app: &App, over: bool) -> Color {
+    if over || app.tabs.submenu.is_some() { hex(pal().border) } else { Color::TRANSPARENT }
+}
+
+fn open_submenu(app: &mut App, cx: &mut Cx, line: ControlId, mark: Handle<SkiaShape>) {
+    let Some(name) = app.menu.as_ref().map(|m| m.name.clone()).filter(|_| app.tabs.submenu.is_none()) else { return };
     let mine = of(app, &name);
     let mut items = vec![group_item(0, tr("General"), colors(None, true, false).0, mine == 0)];
     items.extend(app.groups.iter().map(|g| group_item(g.id, &g.name, g.color, mine == g.id)));
@@ -513,8 +572,40 @@ pub fn choose(app: &mut App, cx: &mut Cx) {
         let id = app.shared.lock().unwrap().add_group();
         put(app, cx, id);
     }));
+    let items: Vec<_> = items.into_iter().map(|i| i.on_key_down(|_me, app: &mut App, cx, event| event.key == "ArrowLeft" && close_submenu(app, cx))).collect();
     let body = SkiaStack::new().accessibility_role(Aria::MENU).accessibility_label(tr("Move to group")).children(items);
-    show_popup(app, cx, panel(&name, 230.0, body), at);
+    let panel = frame(230.0).on_hovered(|_me, app: &mut App, _cx, on| app.tabs.over = on).children((body,));
+    app.tabs.submenu = Some((cx.open_popup_window(panel, mark, menu_window()), line));
+}
+
+pub fn close_submenu(app: &mut App, cx: &mut Cx) -> bool {
+    app.tabs.over = false;
+    let Some((popup, line)) = app.tabs.submenu.take() else { return false };
+    cx.close_popup_window(popup);
+    // The menu stays: the keyboard goes back to its line.
+    if app.popup.is_some_and(|p| cx.is_popup_window_open(p)) {
+        cx.set_accessibility_focus(line);
+    }
+    true
+}
+
+/// The submenu closed by itself (Escape, a press elsewhere).
+pub fn submenu_closed(app: &mut App, id: PopupId, cx: &mut Cx) {
+    if app.tabs.submenu.is_some_and(|s| s.0 == id) {
+        close_submenu(app, cx);
+    }
+}
+
+/// The mouse is on another line of the menu: the submenu closes, unless the mouse was only on its
+/// way into it.
+pub fn leave_submenu(app: &mut App, cx: &mut Cx, line: ControlId) {
+    if app.tabs.submenu.is_some() {
+        cx.after(line, SUBMENU_MS, |app: &mut App, cx| {
+            if !app.tabs.over {
+                close_submenu(app, cx);
+            }
+        });
+    }
 }
 
 /// The menu's session goes to a group.
@@ -646,17 +737,36 @@ mod tests {
         host.ui.state.shared.lock().unwrap().remove_group(5);
         rest(&mut host, "row-gone");
         let at = find(&host, Aria::BUTTON, "search, ").unwrap();
-        host.right_click(at.0, at.1);
+        host.resize(900, 1000);
+        host.right_click(40.0, at.1);
         rest(&mut host, "menu");
-        let at = find(&host, Aria::MENU_ITEM, "Move to group").unwrap();
-        click(&mut host, at);
+        // The mouse rests on the line: the groups open beside it. Another line closes them.
+        let line = find(&host, Aria::MENU_ITEM, "Move to group").unwrap();
+        let other = find(&host, Aria::MENU_ITEM, "Chat").unwrap();
+        host.hover(line.0, line.1);
+        host.hover(other.0, other.1);
+        rest(&mut host, "passed");
+        assert!(host.ui.state.tabs.submenu.is_none(), "only passed over");
+        host.hover(line.0, line.1);
         rest(&mut host, "move");
+        let at = find(&host, Aria::MENU_ITEM_RADIO, "General").expect("the submenu");
+        assert!(at.0 > line.0 + 150.0 && (at.1 - line.1).abs() < 3.0, "beside its line: {line:?} {at:?}");
+        host.hover(other.0, other.1);
+        rest(&mut host, "left");
+        assert!(host.ui.state.tabs.submenu.is_none() && host.ui.state.popup.is_some());
+        host.hover(line.0, line.1);
+        rest(&mut host, "move");
+        host.hover(other.0, other.1);
+        host.hover(at.0, at.1);
+        rest(&mut host, "move-over");
+        assert!(host.ui.state.tabs.submenu.is_some(), "on its way into the submenu");
         let at = find(&host, Aria::MENU_ITEM_RADIO, "Group1").unwrap();
         click(&mut host, at);
         rest(&mut host, "moved");
         assert!(host.ui.state.groups[3].sessions.contains("search"));
         assert!(seen(&host).is_empty(), "moved out of General");
-        assert!(host.ui.state.popup.is_none());
+        assert!(host.ui.state.popup.is_none() && host.ui.state.tabs.submenu.is_none());
+        host.resize(600, 1000);
         // Renamed by the menu, Enter takes it; Escape does not.
         for (typed, key, name) in [("Search", "Enter", "Search"), ("Other", "Escape", "Search")] {
             let at = host.ui.accessibility_nodes().iter().filter(|n| n.role == Aria::TAB).map(|n| n.rect.center()).next_back().unwrap();

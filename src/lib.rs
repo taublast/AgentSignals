@@ -305,6 +305,8 @@ fn filter_field(app: &mut App) -> Build<SkiaShape> {
 /// The window's own keys.
 fn keys(app: &mut App, event: &KeyEvent, cx: &mut Cx) -> bool {
     match event.key {
+        // It closed the menu (`popup_closed` hears of it a frame later): no more than that.
+        "Escape" if event.handled && app.popup.is_some() => {}
         "Escape" if !app.route.is_empty() => go_back(app, cx),
         "Escape" => return groups::escape(app, cx) || map::escape(app, cx) || clear_filter(app, cx),
         "ArrowLeft" => return gallery::step(app, cx, -1),
@@ -1558,10 +1560,19 @@ fn go_back(app: &mut App, cx: &mut Cx) {
     }
 }
 
+/// A menu closed: by a choice, Escape, a press elsewhere or the mouse leaving.
+fn popup_closed(app: &mut App, id: PopupId, cx: &mut Cx) {
+    groups::submenu_closed(app, id, cx);
+    if app.popup == Some(id) {
+        close_popup(app, cx);
+    }
+}
+
 fn close_popup(app: &mut App, cx: &mut Cx) {
     if let Some(popup) = app.popup.take() {
         cx.close_popup_window(popup);
     }
+    groups::close_submenu(app, cx);
 }
 
 /// A toolbar button: small, an icon and a word (from the app's state: Pin turns into Unpin), lighter
@@ -1679,15 +1690,16 @@ fn open_palette(app: &mut App, cx: &mut Cx) {
 }
 
 fn show_popup<T: Control + 'static>(app: &mut App, cx: &mut Cx, content: Build<T>, at: Point) {
-    if let Some(open) = app.popup.take() {
-        cx.close_popup_window(open);
-    }
+    close_popup(app, cx);
+    app.popup = Some(cx.open_popup_window(content, at, menu_window()));
+}
+
+fn menu_window() -> PopupWindowOptions {
     // Drawn on the CPU: a transparent window on every GPU, so the round corners show the desktop.
     // Small popups that change only on hover: the CPU upload is cheap.
     // macOS menus stay open wherever the mouse goes; and one that opens under a resting mouse there
     // does not hear that the mouse is over it.
-    let options = PopupWindowOptions { close_on_pointer_leave: !cfg!(target_os = "macos"), cpu: true, ..Default::default() };
-    app.popup = Some(cx.open_popup_window(content, at, options));
+    PopupWindowOptions { close_on_pointer_leave: !cfg!(target_os = "macos"), cpu: true, ..Default::default() }
 }
 
 /// The palette's colors, "None" first, then by hue; every one stays readable under white text.
@@ -1835,9 +1847,7 @@ fn swatch(name: &'static str, color: Option<u32>, is: impl Fn(&App) -> bool + Co
 /// After a menu action: an action that is done with the menu (took `app.menu`) closes its popup.
 fn menu_done(app: &mut App, cx: &mut Cx) {
     if app.menu.is_none() {
-        if let Some(popup) = app.popup.take() {
-            cx.close_popup_window(popup);
-        }
+        close_popup(app, cx);
     }
 }
 
@@ -1871,7 +1881,7 @@ fn menu_panel() -> Build<SkiaShape> {
                     SkiaStack::new().children((
                         menu_item("📌", tr("Pin to top"), |app, _cx| toggle_session_pin(app)).observe(|me, app: &App| me.set_is_visible(!menu_pinned(app))),
                         menu_item("📌", tr("Unpin"), |app, _cx| toggle_session_pin(app)).observe(|me, app: &App| me.set_is_visible(menu_pinned(app))),
-                        menu_item("🗂", tr("Move to group"), groups::choose),
+                        groups::move_item(),
                     )),
                     // A background job: its main action, right after pinning.
                     menu_item("🖥", tr("Open in terminal"), |app, _cx| {
@@ -1940,7 +1950,7 @@ fn menu_panel() -> Build<SkiaShape> {
                         }
                     }),
                     menu_item("🔐", tr("Permission mode"), show_modes).observe(|me, app: &App| me.set_is_visible(!menu_is_codex(app))),
-                    menu_item("🗂", tr("Move to group"), groups::choose),
+                    groups::move_item(),
                     menu_item("🎨", tr("Tint"), open_palette),
                     menu_item("🗑", tr("Remove"), |app, _cx| {
                         if let Some(id) = app.menu.take().and_then(|m| m.closed) {
@@ -2107,7 +2117,10 @@ fn menu_item(icon: &str, text: &str, action: impl Fn(&mut App, &mut Cx) + 'stati
 }
 
 /// A menu item under the mouse takes the panel's border color.
-fn hover_item(me: &mut Mut<'_, SkiaShape>, _app: &mut App, _cx: &mut Cx, on: bool) {
+fn hover_item(me: &mut Mut<'_, SkiaShape>, app: &mut App, cx: &mut Cx, on: bool) {
+    if on {
+        groups::leave_submenu(app, cx, me.id());
+    }
     me.set_background_color(if on { hex(pal().border) } else { Color::TRANSPARENT });
 }
 
@@ -2556,7 +2569,7 @@ fn sync(app: &mut App, cx: &mut Cx) {
 /// The window. Every SkiaButton is a button for screen readers and the keyboard (the engine gives
 /// it no role of its own).
 fn ui(app: App) -> Ui<App> {
-    let mut ui = Ui::new(app, build).default_accessibility_role::<SkiaButton>(Aria::BUTTON).on_system_theme_changed(follow_system_theme).on_key_down(keys);
+    let mut ui = Ui::new(app, build).default_accessibility_role::<SkiaButton>(Aria::BUTTON).on_system_theme_changed(follow_system_theme).on_key_down(keys).on_popup_window_closed(popup_closed);
     // Bold has a face of its own: one made from the regular face is weak on macOS.
     ui.fonts.add("Default", include_bytes!("../assets/OpenSans-Regular.ttf"));
     ui.fonts.add_weight("Default", 600, include_bytes!("../assets/OpenSans-Semibold.ttf"));
@@ -3072,6 +3085,14 @@ mod menu_keys {
         open(&mut host);
         assert_eq!(focused(&host), "Pin to top", "the menu opens on its first item");
         assert_eq!(key(&mut host, "ArrowDown"), "Move to group");
+        // Its submenu opens beside it and closes alone; the filter keeps its text.
+        host.ui.state.filter = "x".into();
+        for (open, close) in [("ArrowRight", "ArrowLeft"), ("Enter", "Escape")] {
+            assert_eq!(key(&mut host, open), "General");
+            assert_eq!(key(&mut host, "ArrowDown"), "New group");
+            assert_eq!(key(&mut host, close), "Move to group", "{close}");
+        }
+        host.ui.state.filter.clear();
         assert_eq!(key(&mut host, "ArrowDown"), "Copy name");
         assert_eq!(key(&mut host, "ArrowDown"), "Chat");
         assert_eq!(key(&mut host, "ArrowUp"), "Copy name");
