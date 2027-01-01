@@ -311,5 +311,16 @@
  "Check now": "Proveri sada",
  "Asking GitHub…": "Pitam GitHub…",
  "GitHub did not answer. Try again later.": "GitHub nije odgovorio. Pokušaj kasnije.",
- "Version {version} is the newest": "Verzija {version} je najnovija"
+ "Version {version} is the newest": "Verzija {version} je najnovija",
+ "Groups": "Grupe",
+ "General": "Opšte",
+ "Group{n}": "Grupa{n}",
+ "New group": "Nova grupa",
+ "Move to group": "Premesti u grupu",
+ "Rename": "Preimenuj",
+ "Delete group": "Obriši grupu",
+ "Color": "Boja",
+ "Name of the group": "Ime grupe",
+ "No sessions here yet. Right-click one in another tab and choose Move to group.": "Ovde još nema sesija. Desni klik na jednu u drugoj kartici, pa Premesti u grupu.",
+ "Groups are the tabs over the list. Every session starts in General: + makes a group, Move to group in a row's menu fills it. Double-click a tab to rename it, right-click it for its color.": "Grupe su kartice iznad liste. Svaka sesija počinje u kartici Opšte: + pravi grupu, Premesti u grupu u meniju reda je puni. Dvoklik na karticu menja ime, desni klik boju."
 }

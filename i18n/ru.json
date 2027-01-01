@@ -311,5 +311,16 @@
  "Check now": "Проверить сейчас",
  "Asking GitHub…": "Запрос к GitHub…",
  "GitHub did not answer. Try again later.": "GitHub не ответил. Попробуйте позже.",
- "Version {version} is the newest": "Версия {version} — самая новая"
+ "Version {version} is the newest": "Версия {version} — самая новая",
+ "Groups": "Группы",
+ "General": "Общие",
+ "Group{n}": "Группа{n}",
+ "New group": "Новая группа",
+ "Move to group": "Переместить в группу",
+ "Rename": "Переименовать",
+ "Delete group": "Удалить группу",
+ "Color": "Цвет",
+ "Name of the group": "Имя группы",
+ "No sessions here yet. Right-click one in another tab and choose Move to group.": "Здесь пока нет сессий. Щёлкните правой кнопкой по сессии в другой вкладке и выберите «Переместить в группу».",
+ "Groups are the tabs over the list. Every session starts in General: + makes a group, Move to group in a row's menu fills it. Double-click a tab to rename it, right-click it for its color.": "Группы — это вкладки над списком. Каждая сессия сначала во вкладке «Общие»: + создаёт группу, «Переместить в группу» в меню строки наполняет её. Двойной щелчок по вкладке меняет имя, правый щелчок — цвет."
 }

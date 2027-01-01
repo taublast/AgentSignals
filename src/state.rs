@@ -218,6 +218,9 @@ pub struct State {
     pub show_usage: bool,
     /// Sessions pinned to the top of the list (lowercase names), saved.
     pub pinned: std::collections::BTreeSet<String>,
+    pub groups: Vec<crate::groups::Group>,
+    /// The group whose tab is open, 0 for General.
+    pub group: u32,
     /// Idle Claude Code sessions are woken through their inbox when a message waits for them.
     pub wake_claude: bool,
     /// The Agent map's look.
@@ -297,6 +300,10 @@ struct Settings {
     attachments_by_date: bool,
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pinned: std::collections::BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    groups: Vec<crate::groups::Group>,
+    #[serde(default)]
+    group: u32,
 }
 
 fn ask() -> String {
@@ -314,7 +321,7 @@ fn yes() -> bool {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { tints: Default::default(), skipped_update: String::new(), theme: dark(), language: String::new(), detect_questions: true, check_updates: true, allow_start: false, start_mode: ask(), show_usage: false, wake_codex: None, connect_seen: false, wake_claude: true, map_skin: String::new(), attachments: String::new(), attachments_by_date: false, pinned: Default::default() }
+        Settings { tints: Default::default(), skipped_update: String::new(), theme: dark(), language: String::new(), detect_questions: true, check_updates: true, allow_start: false, start_mode: ask(), show_usage: false, wake_codex: None, connect_seen: false, wake_claude: true, map_skin: String::new(), attachments: String::new(), attachments_by_date: false, pinned: Default::default(), groups: Vec::new(), group: 0 }
     }
 }
 
@@ -359,6 +366,8 @@ impl State {
             wake_codex: settings.wake_codex.unwrap_or_else(crate::hooks::codex_installed),
             connect_seen: settings.connect_seen || crate::setup::already_connected(),
             pinned: settings.pinned,
+            group: if settings.groups.iter().any(|g| g.id == settings.group) { settings.group } else { 0 },
+            groups: settings.groups,
             wake_claude: settings.wake_claude,
             map_skin: settings.map_skin,
             attachments: settings.attachments,
@@ -405,6 +414,8 @@ impl State {
             wake_codex: Some(self.wake_codex),
             connect_seen: self.connect_seen,
             pinned: self.pinned.clone(),
+            groups: self.groups.clone(),
+            group: self.group,
             wake_claude: self.wake_claude,
             map_skin: self.map_skin.clone(),
             attachments: self.attachments.clone(),

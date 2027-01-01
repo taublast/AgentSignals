@@ -311,5 +311,16 @@
  "Check now": "Verificar agora",
  "Asking GitHub…": "A perguntar ao GitHub…",
  "GitHub did not answer. Try again later.": "O GitHub não respondeu. Tenta mais tarde.",
- "Version {version} is the newest": "A versão {version} é a mais recente"
+ "Version {version} is the newest": "A versão {version} é a mais recente",
+ "Groups": "Grupos",
+ "General": "Geral",
+ "Group{n}": "Grupo{n}",
+ "New group": "Novo grupo",
+ "Move to group": "Mover para grupo",
+ "Rename": "Renomear",
+ "Delete group": "Excluir grupo",
+ "Color": "Cor",
+ "Name of the group": "Nome do grupo",
+ "No sessions here yet. Right-click one in another tab and choose Move to group.": "Ainda não há sessões aqui. Clique com o botão direito em uma de outra aba e escolha Mover para grupo.",
+ "Groups are the tabs over the list. Every session starts in General: + makes a group, Move to group in a row's menu fills it. Double-click a tab to rename it, right-click it for its color.": "Os grupos são as abas sobre a lista. Cada sessão começa em Geral: + cria um grupo, Mover para grupo no menu de uma linha o preenche. Clique duas vezes em uma aba para renomear, com o botão direito para a cor."
 }

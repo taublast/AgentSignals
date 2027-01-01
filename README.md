@@ -151,6 +151,7 @@ on top (the question asked last, the session that finished or closed last).
   - **🔐 Permission mode**: Manual, Accept edits, Plan, Auto or Bypass permissions. A running
     session restarts in its tab in that mode (a reply in progress stops); a closed one reopens in it.
     Sessions reopen in the mode they last ran in anyway.
+  - **🗂 Move to group**: puts the session in a group (see Groups), an existing or a new one.
   - **🎨 Tint**: opens a palette next to the menu; the color you pick tints the session's row (None
     takes it off). Tints are kept by session name, so a reopened session or a new one with the same
     name gets it back.
@@ -159,10 +160,17 @@ on top (the question asked last, the session that finished or closed last).
 
   Each signal item turns into "Stop ..." once it is on; choose it again to turn it off.
 
-  On a closed session the menu has **📋 Copy name**, **💬 Answers**, **🔄 Reopen**, **🔐 Permission mode**, **🎨 Tint** and **🗑 Remove** (takes it off the list;
+  On a closed session the menu has **📋 Copy name**, **💬 Answers**, **🔄 Reopen**, **🔐 Permission mode**, **🗂 Move to group**, **🎨 Tint** and **🗑 Remove** (takes it off the list;
   the conversation itself stays, `claude --resume` still finds it).
 
   Codex sessions have the same menu without Answers and Permission mode.
+
+**Groups** are colored tabs over the list, one per project for example. Every session starts in
+**General**, which is always there. **+** makes a group at once, with a name (Group1, Group2...) and a
+color of its own; **Move to group** in a session's menu fills it. Double-click a tab to rename it,
+right-click it to rename it, pick another color or delete it: its sessions go back to General. A raised
+hand on a tab says that somebody in that group waits for you. The filter searches all groups. Groups are
+kept by session name, as tints are, and a renamed session stays in its group.
 
 **Closed sessions** stay in the list when you close their terminal, until you remove them. Only
 sessions that run in a terminal are kept, and only once they have a conversation (a session closed
@@ -413,7 +421,7 @@ Localhost only, no authentication: any local process can make it beep.
   each session's transcript, its first lines (start folder), its last lines (permission mode) and,
   for a session without a name of its own, its title. The Agent map also reads the messages
   sessions sent each other there, and the attachments of the agent you click; the chat reads the conversation of its session.
-- Writes `rules.json`, `settings.json` (row tints, theme, language, the look of the map, the Settings switches, the version you chose Later for), `pins.json` (pinned answers, with their text), `sessions.json` (the terminal sessions; closed ones stay until you remove
+- Writes `rules.json`, `settings.json` (row tints, groups, theme, language, the look of the map, the Settings switches, the version you chose Later for), `pins.json` (pinned answers, with their text), `sessions.json` (the terminal sessions; closed ones stay until you remove
   them) and, after a crash, `crash.log` in its folder (`%APPDATA%\AgentSignals` on Windows,
   `~/Library/Application Support/AgentSignals` on macOS). On Windows it registers the notification
   AUMID under `HKCU\Software\Classes\AppUserModelId\AgentSignals`.

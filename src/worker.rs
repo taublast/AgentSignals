@@ -205,6 +205,7 @@ fn run(shared: Shared, rx: Receiver<Cmd>, tx: Sender<Cmd>) {
             let mut st = shared.lock().unwrap();
             let mut sessions: Vec<Session> = live.values().cloned().collect();
             state::sort_sessions(&mut sessions, &st.pinned);
+            st.follow_names(&sessions);
             st.sessions = sessions;
             st.tasks = running;
             st.version += 1;
