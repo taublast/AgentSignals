@@ -799,7 +799,7 @@ fn open_tab_menu(app: &mut App, cx: &mut Cx, id: u32, at: Point) {
 /// The tabs' menu: a new group, and for a group of the user's its name, color and end.
 fn tab_menu(app: &App, id: u32) -> Build<SkiaShape> {
     let Some(group) = app.groups.iter().find(|g| g.id == id) else {
-        let items = SkiaStack::new().accessibility_role(Aria::MENU).accessibility_label(tr("Groups")).children((menu_item("➕", tr("New group"), add),));
+        let items = SkiaStack::new().accessibility_role(Aria::MENU).accessibility_label(tr("Groups")).children((menu_item(icons::PLUS, tr("New group"), add),));
         return panel(tr("Groups"), 200.0, items);
     };
     let name = &group.name;
@@ -812,7 +812,7 @@ fn tab_menu(app: &App, id: u32) -> Build<SkiaShape> {
         })
         .collect();
     panel(name, PALETTE_WIDTH, SkiaStack::new().accessibility_role(Aria::MENU).accessibility_label(trf("Menu of {name}", &[("name", name.as_str())])).children((
-        menu_item("➕", tr("New group"), add),
+        menu_item(icons::PLUS, tr("New group"), add),
         menu_item("✏", tr("Rename"), move |app, cx| rename(app, cx, id)),
         SkiaRow::new().spacing(6).padding((12, 6, 12, 10)).accessibility_role(Aria::MENU).accessibility_label(tr("Color")).children(swatches),
         menu_item("🗑", tr("Delete group"), move |app, cx| {
@@ -879,13 +879,13 @@ fn open_submenu(app: &mut App, cx: &mut Cx, line: ControlId, mark: Handle<SkiaSh
     let mine = of(app, &name);
     let mut items = vec![group_item(0, tr("General"), colors(None, true, false).0, mine == 0)];
     items.extend(app.groups.iter().map(|g| group_item(g.id, &g.name, g.color, mine == g.id)));
-    items.push(menu_item("➕", tr("New group"), |app, cx| {
+    items.push(menu_item(icons::PLUS, tr("New group"), |app, cx| {
         let id = app.shared.lock().unwrap().add_group();
         put(app, cx, id);
     }));
     let items: Vec<_> = items.into_iter().map(|i| i.on_key_down(|_me, app: &mut App, cx, event| event.key == "ArrowLeft" && close_submenu(app, cx))).collect();
     let body = SkiaStack::new().accessibility_role(Aria::MENU).accessibility_label(tr("Move to group")).children(items);
-    let panel = frame(230.0).on_hovered(|_me, app: &mut App, _cx, on| app.tabs.over = on).children((body,));
+    let panel = frame(230.0).on_hovered(|_me, app: &mut App, _cx, on| app.tabs.over = on).children(SkiaScroll::new().content(body));
     app.tabs.submenu = Some((cx.open_popup_window(panel, mark, menu_window()), line));
 }
 
@@ -1002,7 +1002,16 @@ mod tests {
         theme::set_dark(std::env::var("GROUPS_LIGHT").is_err());
         let mut host = menu_keys::host_at(Vec::new(), 1.5);
         demo::fill(&host.ui.state.shared);
-        host.ui.state.shared.lock().unwrap().group = 0;
+        {
+            let mut st = host.ui.state.shared.lock().unwrap();
+            let group = |id: u32, name: &str, color: u32, of: &[&str]| Group { id, name: name.into(), color, sessions: of.iter().map(|s| s.to_string()).collect() };
+            st.groups = vec![
+                group(1, "Shop", 0xF97316, &["api", "web", "mobile", "design", "billing"]),
+                group(2, "Release", 0x3B82F6, &["lead", "release", "tests", "security"]),
+                group(3, "Docs", 0x22C55E, &["docs", "support", "prototype"]),
+            ];
+            st.group = 0;
+        }
         host.resize(600, 1000);
         host.ui.state.size = Size::new(400.0, 667.0);
         let rest = |host: &mut Headless<App>, name: &str| {

@@ -129,11 +129,11 @@ pub fn fill(shared: &Shared) {
     st.tints = [("design".to_string(), 0x8B5CF6), ("tests".to_string(), 0x14B8A6)].into();
     let group = |id: u32, name: &str, color: u32, of: &[&str]| crate::groups::Group { id, name: name.into(), color, sessions: of.iter().map(|s| s.to_string()).collect() };
     st.groups = vec![
-        group(1, "Shop", 0xF97316, &["api", "web", "mobile", "design", "billing"]),
-        group(2, "Release", 0x3B82F6, &["lead", "release", "tests", "security"]),
-        group(3, "Docs", 0x22C55E, &["docs", "support", "prototype"]),
+        group(1, "Shop", 0x3B82F6, &["lead", "release", "api", "web", "mobile", "tests", "design", "search", "billing"]),
+        group(2, "Website", 0xF97316, &["support", "prototype"]),
+        group(3, "Docs", 0x22C55E, &["docs"]),
     ];
-    st.group = 2;
+    st.group = 1;
     let when = |session: &str, on: &str, action: Action| Rule { session: session.into(), on: on.into(), action, id: 0, once: false, min_busy_s: 0.0 };
     st.rules = vec![
         when("lead", "finished", Action { say: Some("{name} finished".into()), ..Default::default() }),

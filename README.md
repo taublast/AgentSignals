@@ -13,6 +13,8 @@ through tabs to find out.
 - **Closed sessions come back**: closed a tab by mistake or rebooted? Each closed session stays in
   the list, and one click reopens it in its terminal, with its conversation, folder and permission
   mode. After a reboot, one click reopens them all.
+- **Groups**: colored tabs over the list, one per project for example. Drag sessions onto a tab, drag tabs
+  into your order; a raised hand on a tab shows where somebody waits for you.
 - **Know when one finishes**: right-click a session and turn on what you want: a spoken
   "api-server finished", a sound, a notification, a flashing taskbar or Dock icon.
 - **Jump to it**: click a session to bring its terminal tab to the front, or its VS Code window
@@ -134,7 +136,7 @@ on top (the question asked last, the session that finished or closed last).
   Claude Code panel: a click brings that VS Code window to the front.
 - **Right-click** a row (or the Menu key):
   - **📋 Copy name**: the session's name, to paste into a message to it or to another agent.
-  - **🗨 Chat**: the session's conversation at the right of the list.
+  - **Chat**: the session's conversation at the right of the list.
   - **📨 Send a message**: a field to write to it.
   - **💬 Answers**: every question you asked in the session with the start of Claude's answer,
     newest first, and a search over both. Click one to read the whole answer, select or copy it, or go
@@ -165,14 +167,16 @@ on top (the question asked last, the session that finished or closed last).
 
   Codex sessions have the same menu without Answers and Permission mode.
 
+<img src="docs/groups.jpg" alt="Groups in Agent Signals: colored tabs over the list, a session being dragged onto another tab" width="400">
+
 **Groups** are colored tabs over the list, one per project for example. Every session starts in
 **General**, which is always there. **+** makes a group at once, with a name (Group1, Group2...) and a
 color of its own. Drag a session onto a tab to put it in that group (onto **+** for a new one), or use
 **Move to group** in its menu. Drag a tab to another place to reorder the groups, or press Shift and an
-arrow key on it. Double-click a tab to rename it,
-right-click it to rename it, pick another color or delete it: its sessions go back to General. A raised
-hand on a tab says that somebody in that group waits for you. The filter searches all groups. Groups are
-kept by session name, as tints are, and a renamed session stays in its group.
+arrow key on it. Double-click a tab to rename it, right-click it to rename it, pick another color or
+delete it: its sessions go back to General. A raised hand on a tab says that somebody in that group waits
+for you. The filter searches all groups. Groups are kept by session name, as tints are, and a renamed
+session stays in its group.
 
 **Closed sessions** stay in the list when you close their terminal, until you remove them. Only
 sessions that run in a terminal are kept, and only once they have a conversation (a session closed

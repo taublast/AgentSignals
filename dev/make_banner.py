@@ -1,7 +1,10 @@
 """The pictures of README, repo and release notes, into docs/: banner.jpg (1280x640, also the GitHub
-social preview), map.jpg, agent.jpg, looks.jpg and sessions.jpg. All show the demo's invented agents.
+social preview), map.jpg, agent.jpg, looks.jpg, sessions.jpg, chat.jpg and groups.jpg. All show the
+demo's invented agents.
 
     REPO_PICTURES=<folder> cargo test repo_pictures -- --ignored
+    CHAT_PNG=<folder>/chat cargo test asks_and_goes_on
+    GROUPS_PNG=<folder>/groups cargo test clicks_through_the_tabs
     python dev/make_banner.py <folder>
 
 Uses icon.ico, assets/map/nebula.jpg and Windows' Segoe UI."""
@@ -88,8 +91,9 @@ def banner():
         ("All your agents in one window.", 25, TEXT),
         ("See who works, who waits for you", 21, MUTED),
         ("and who talks to whom, live.", 21, MUTED),
+        ("Group them by project, answer them here.", 21, MUTED),
     ]):
-        d.text((left, (342 + [0, 46, 75][n]) * S), words, font=font("segoeui.ttf", size), fill=color)
+        d.text((left, (342 + [0, 46, 75, 104][n]) * S), words, font=font("segoeui.ttf", size), fill=color)
     d.text((left, 530 * S), "Windows and macOS", font=font("seguisb.ttf", 18), fill=MUTED)
     img.resize((W // S, H // S), Image.LANCZOS).save(REPO / "docs" / "banner.jpg", quality=92, optimize=True, progressive=True, subsampling=0)
     print("banner.jpg", (REPO / "docs" / "banner.jpg").stat().st_size // 1024, "KB")
@@ -116,3 +120,5 @@ looks()
 save(shot("map"), "map.jpg", 1860)
 save(shot("agent"), "agent.jpg", 1860)
 save(shot("list"), "sessions.jpg", 800)
+save(shot("chat/chat-ask"), "chat.jpg", 1740)
+save(shot("groups/drag-session").crop((0, 0, 600, 480)), "groups.jpg", 600)

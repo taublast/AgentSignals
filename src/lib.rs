@@ -1866,7 +1866,8 @@ fn menu_panel() -> Build<SkiaShape> {
             .stroke_width(1.55)
             .width_request(MENU_WIDTH)
             .padding((4, 4, 4, 4))
-            .children(SkiaStack::new().children((
+            // Taller than the screen: the popup is cut to it and the lines scroll.
+            .children(SkiaScroll::new().content(SkiaStack::new().children((
                 // Title bar: whose menu this is, one line, so the wrong session is not touched.
                 label("", 12)
                     .text_color(hex(pal().text_soft))
@@ -1903,7 +1904,7 @@ fn menu_panel() -> Build<SkiaShape> {
                     }),
                     // One slot again.
                     SkiaStack::new().children((
-                        menu_item("🗨", tr("Chat"), convo::open),
+                        menu_item(icons::MESSAGE_CIRCLE, tr("Chat"), convo::open),
                         menu_item("📨", tr("Send a message"), chat::open),
                         menu_item("💬", tr("Answers"), open_answers).observe(|me, app: &App| me.set_is_visible(!menu_is_codex(app))),
                         menu_item("📎", tr("Attachments"), open_pictures),
@@ -1946,7 +1947,7 @@ fn menu_panel() -> Build<SkiaShape> {
                             cx.set_clipboard(m.name);
                         }
                     }),
-                    menu_item("🗨", tr("Chat"), convo::open),
+                    menu_item(icons::MESSAGE_CIRCLE, tr("Chat"), convo::open),
                         menu_item("📨", tr("Send a message"), chat::open),
                     menu_item("💬", tr("Answers"), open_answers).observe(|me, app: &App| me.set_is_visible(!menu_is_codex(app))),
                     menu_item("📎", tr("Attachments"), open_pictures),
@@ -2015,7 +2016,7 @@ fn menu_panel() -> Build<SkiaShape> {
                             }),
                         )),
                     )),
-            )))
+            ))))
 }
 
 /// A menu's name for screen readers: whose menu it is.
@@ -2102,7 +2103,9 @@ fn toggle_session_pin(app: &mut App) {
     }
 }
 
+/// `icon` is an emoji, or one of `icons`: macOS draws 🗨 and ➕ in dark gray, lost on a dark menu.
 fn menu_item(icon: &str, text: &str, action: impl Fn(&mut App, &mut Cx) + 'static) -> Build<SkiaShape> {
+    let drawn = icon.starts_with("<svg");
     SkiaShape::new()
         .corner_radius(6)
         .fill_x()
@@ -2117,7 +2120,10 @@ fn menu_item(icon: &str, text: &str, action: impl Fn(&mut App, &mut Cx) + 'stati
         })
         // One column for the icons: they are not equally wide.
         .children((SkiaRow::new().fill_x().spacing(6).children((
-            label(icon, 14).width_request(20).vertical_options(LayoutOptions::Center),
+            SkiaLayer::new().width_request(20).vertical_options(LayoutOptions::Center).children((
+                label(if drawn { "" } else { icon }, 14).is_visible(!drawn).vertical_options(LayoutOptions::Center),
+                SkiaSvg::from_string(if drawn { icon } else { icons::PLUS }).width_request(16).height_request(16).tint_color(hex(pal().accent)).is_visible(drawn).vertical_options(LayoutOptions::Center),
+            )),
             label(text, 14).fill_x().vertical_options(LayoutOptions::Center),
         )),))
 }
@@ -3128,5 +3134,15 @@ mod menu_keys {
         let mut host = self::host(vec![say]);
         open(&mut host);
         assert_eq!(focused(&host), "Pin to top");
+
+        // A window lower than the menu: its last line scrolls into view.
+        let mut host = self::host(Vec::new());
+        host.resize(600, 320);
+        host.settle();
+        open(&mut host);
+        let last = key(&mut host, "End");
+        assert_eq!(last, "Close session");
+        let line = host.ui.accessibility_nodes().into_iter().find(|n| n.label == last).unwrap().rect;
+        assert!(line.top >= 0.0 && line.bottom <= 320.0, "{line:?}");
     }
 }
