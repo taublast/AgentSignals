@@ -1066,6 +1066,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_message_is_typed_line_by_line() {
+        let keys = prompt_keys("say \"ok\" \\\n\nда 🙂 ").unwrap();
+        let typed: Vec<&str> = keys.lines().filter(|l| l.starts_with("do script")).collect();
+        let line = |text: &str| format!("do script {text} & (character id 27) in it");
+        assert_eq!(typed, [line(r#""say \"ok\" \\""#), line(r#""""#), line(r#""да 🙂 ""#)]);
+        // What Claude Code would take for a paste goes the old way.
+        assert!(prompt_keys(&"a".repeat(701)).is_none() && prompt_keys(&"я".repeat(501)).is_none());
+        assert!(prompt_keys(&"я".repeat(500)).is_some() && prompt_keys(&"a\n".repeat(30)).is_none());
+    }
+
+    #[test]
     fn the_window_goes_back_to_its_place() {
         let (screen, small, large) = ((0.0, 0.0, 1440.0), (380.0, 672.0), (1160.0, 869.0));
         // Room below and at the right: it stays.
@@ -1379,9 +1390,78 @@ pub fn post_to_inbox(socket: &str, lines: &str) -> Result<()> {
     s.write_all(lines.as_bytes()).map_err(|e| e.to_string())
 }
 
-/// Not typed on macOS yet: the message goes through the session's mailbox.
-pub fn type_into(_pid: u32, _text: &str) -> Result<crate::typing::Typed> {
-    Ok(crate::typing::Typed::NotNow)
+/// Types the user's message into the Terminal.app tab `pid` runs in. In another terminal, or under
+/// tmux, no tab has its tty: the message goes through the session's mailbox.
+pub fn type_into(pid: u32, text: &str) -> Result<crate::typing::Typed> {
+    let out = Command::new("/bin/ps").args(["-o", "tty=", "-p", &pid.to_string()]).output().map_err(|e| e.to_string())?;
+    let tty = format!("/dev/{}", String::from_utf8_lossy(&out.stdout).trim());
+    match tabs()?.into_iter().find(|t| t.busy && t.tty == tty) {
+        Some(tab) => crate::typing::send(&mut TerminalTab { window: tab.window_id, tab: tab.tab + 1, tty, seen: String::new() }, text),
+        None => Ok(crate::typing::Typed::NotNow),
+    }
+}
+
+/// A tab of Terminal.app, typed into with `do script`, which neither raises the window nor touches the
+/// clipboard, and always ends with Enter.
+struct TerminalTab {
+    window: i64,
+    tab: u32,
+    tty: String,
+    /// The screen as it was read last: keys go only to that one.
+    seen: String,
+}
+
+/// What Claude Code takes from one `do script` as typed: more is a paste to it (800 characters), and a
+/// terminal hands over 1024 bytes at a time.
+const LONGEST_LINE: (usize, usize) = (700, 1000);
+const MOST_LINES: usize = 30;
+
+/// The `do script` lines that put `text` into a prompt: an Escape before the Enter that `do script` adds
+/// makes it Option+Enter, a new line. None: too long for that.
+fn prompt_keys(text: &str) -> Option<String> {
+    let lines: Vec<&str> = text.split('\n').collect();
+    if lines.len() > MOST_LINES || lines.iter().any(|l| l.chars().count() > LONGEST_LINE.0 || l.len() > LONGEST_LINE.1) {
+        return None;
+    }
+    Some(lines.iter().map(|l| format!("do script {} & (character id 27) in it\ndelay 0.05\n", as_string(l))).collect())
+}
+
+impl TerminalTab {
+    /// Runs `what` in the tab, as long as it is still this session's.
+    fn tell(&self, what: &str) -> Result<String> {
+        osascript(&format!(
+            "tell application \"Terminal\" to tell tab {} of window id {}\nif tty is not {} then error \"its tab is gone\"\n{what}\nend tell",
+            self.tab,
+            self.window,
+            as_string(&self.tty)
+        ))
+    }
+
+    /// Presses keys if the screen is still the one read last. Returns whether it was.
+    fn press(&self, keys: &str) -> Result<bool> {
+        let same = format!("if contents of it does not start with {} then return \"changed\"\n{keys}return \"pressed\"", as_string(&self.seen));
+        Ok(self.tell(&same)? == "pressed")
+    }
+}
+
+impl crate::typing::Terminal for TerminalTab {
+    fn screen(&mut self) -> Result<(Vec<String>, Option<bool>)> {
+        self.seen = self.tell("return contents of it")?;
+        Ok((self.seen.lines().map(String::from).collect(), None))
+    }
+
+    fn keys(&mut self, text: &str) -> Result<()> {
+        self.write(text).map(|_| ())
+    }
+
+    /// A screen that changed since: not pressed, `send` looks again.
+    fn enter(&mut self) -> Result<()> {
+        self.press("do script \"\" in it\n").map(|_| ())
+    }
+
+    fn write(&mut self, text: &str) -> Result<bool> {
+        prompt_keys(text).map_or(Ok(false), |keys| self.press(&keys))
+    }
 }
 
 /// Nothing on macOS: Claude Code's own process does not carry its inbox there, only the processes it

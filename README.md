@@ -78,9 +78,11 @@ two minutes after a message. A card's frame has the color of the agent's status.
 
 - **Whole conversation**, for Claude Code and Codex sessions: what you wrote, the answers, messages from
   other agents. Work in between is one line, such as "Commands run: 2 · files changed: 1"; a click opens it.
-- **Write to the session** in the field below and press Enter. On Windows your words are typed at the empty
+- **Write to the session** in the field below and press Enter. Your words are typed at the empty
   prompt of an idle Claude Code session, so they reach it as your own. A line you left half-written there stays
-  as it is, and a working session gets your message when its turn ends.
+  as it is, and a working session gets your message when its turn ends. On macOS this works in Terminal.app;
+  there a message with a line over 700 characters (500 in Cyrillic) or more than 30 lines goes through the
+  session's inbox, and so does any message while Claude Code shows a suggestion in the prompt.
 - **Allow, Always allow, Deny**: with **Answer permissions here** on in Settings, a permission request of a
   Claude Code session in a terminal shows in its row in the list, with the whole command, and in its chat. Claude Code asks in the
   terminal as well, and the first answer counts. **Always allow** is there when Claude Code offers
@@ -438,7 +440,8 @@ Localhost only, no authentication: any local process can make it beep.
   and to Codex's `hooks.json`; turning them off removes them. Messages wait in `mailbox` in its folder
   until read. **Answer permissions here** adds a `PermissionRequest` hook to
   `~/.claude/settings.json`; turning it off removes it. To wake an idle Codex chat it runs `codex queue`.
-- On Windows, types what you write in a chat into that session's terminal, when its prompt is empty. It types
+- Types what you write in a chat into that session's terminal, when its prompt is empty (on macOS in
+  Terminal.app, without bringing its window to the front). It types
   only your own messages; messages of agents go through their inbox.
 - Starts a terminal only when you reopen sessions: `wt` on Windows, Terminal.app on macOS.
 - Asks GitHub for the latest release at start, once a day and when you choose Check now (`api.github.com`, through the

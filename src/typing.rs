@@ -12,6 +12,14 @@ pub trait Terminal {
     /// Presses keys: text, and `\n` for a new line in the prompt.
     fn keys(&mut self, text: &str) -> Result<(), String>;
     fn enter(&mut self) -> Result<(), String>;
+    /// Types a whole message, a few characters at a time. False: this terminal cannot, nothing was typed.
+    fn write(&mut self, text: &str) -> Result<bool, String> {
+        for part in text.chars().collect::<Vec<_>>().chunks(AT_ONCE) {
+            self.keys(&part.iter().collect::<String>())?;
+            std::thread::sleep(Duration::from_millis(12));
+        }
+        Ok(true)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,10 +92,8 @@ pub fn send(terminal: &mut impl Terminal, text: &str) -> Result<Typed, String> {
     // `!` and `?` are keys at the start of a prompt; a space at the end closes the list of files or
     // commands that Enter would pick from.
     let first = if text.starts_with(['!', '?', '#']) { " " } else { "" };
-    let keys: Vec<char> = format!("{first}{text} ").chars().collect();
-    for part in keys.chunks(AT_ONCE) {
-        terminal.keys(&part.iter().collect::<String>())?;
-        std::thread::sleep(Duration::from_millis(12));
+    if !terminal.write(&format!("{first}{text} "))? {
+        return Ok(Typed::NotNow);
     }
     if !until(terminal, Duration::from_secs(3), |p| shows(p, text))? {
         return Ok(Typed::Stands);
@@ -95,6 +101,11 @@ pub fn send(terminal: &mut impl Terminal, text: &str) -> Result<Typed, String> {
     for _ in 0..2 {
         terminal.enter()?;
         if until(terminal, Duration::from_millis(1200), |p| !shows(p, text))? {
+            return Ok(Typed::Sent);
+        }
+        // The prompt is gone: the message went, and what is open now (a permission request) is not
+        // for another Enter.
+        if !until(terminal, Duration::ZERO, |p| shows(p, text))? {
             return Ok(Typed::Sent);
         }
     }
@@ -114,6 +125,9 @@ mod tests {
         dialog: bool,
         deaf: bool,
         slow: u32,
+        /// Enter opens a question at once.
+        asks: bool,
+        enters: u32,
     }
 
     impl Terminal for Fake {
@@ -138,6 +152,8 @@ mod tests {
         }
 
         fn enter(&mut self) -> Result<(), String> {
+            self.enters += 1;
+            self.dialog = self.asks;
             if self.slow > 0 {
                 self.slow -= 1;
                 return Ok(());
@@ -159,6 +175,9 @@ mod tests {
         // Enter that the prompt did not take is pressed once more.
         let mut t = Fake { slow: 1, ..Default::default() };
         assert_eq!(send(&mut t, "да"), Ok(Typed::Sent));
+        // A question that opens right after the message gets no Enter.
+        let mut t = Fake { asks: true, ..Default::default() };
+        assert_eq!((send(&mut t, text), t.enters), (Ok(Typed::Sent), 1));
         // Half a line of the user's own, a question, a text too long: nothing is typed.
         let mut t = Fake { text: "half a li".into(), ..Default::default() };
         assert_eq!(send(&mut t, text), Ok(Typed::NotNow));
