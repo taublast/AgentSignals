@@ -267,6 +267,7 @@
  "Show in folder": "Im Ordner zeigen",
  "Copy link": "Link kopieren",
  "Sent. It wakes up and reads it now.": "Gesendet. Er wacht auf und liest sie jetzt.",
+ "It stands in the session's terminal. Press Enter there.": "Sie steht im Terminal der Sitzung. Drücke dort Enter.",
  "Sent. It reads it when you reopen the session.": "Gesendet. Er liest sie, wenn du die Sitzung wieder öffnest.",
  "Sent. It is working and reads it when its turn ends.": "Gesendet. Er arbeitet und liest sie am Ende seines Zugs.",
  "Sent. It is working and gets it now.": "Gesendet. Er arbeitet und bekommt sie jetzt.",

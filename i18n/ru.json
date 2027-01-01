@@ -267,6 +267,7 @@
  "Show in folder": "Показать в папке",
  "Copy link": "Копировать ссылку",
  "Sent. It wakes up and reads it now.": "Отправлено. Агент просыпается и читает его сейчас.",
+ "It stands in the session's terminal. Press Enter there.": "Оно в терминале сессии. Нажмите там Enter.",
  "Sent. It reads it when you reopen the session.": "Отправлено. Агент прочитает, когда вы снова откроете сессию.",
  "Sent. It is working and reads it when its turn ends.": "Отправлено. Агент работает и прочитает, когда закончит ход.",
  "Sent. It is working and gets it now.": "Отправлено. Агент работает и получает его сейчас.",

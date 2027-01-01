@@ -50,10 +50,58 @@ pub struct Convo {
     /// The first one the list shows.
     start: usize,
     ready: bool,
+    /// How many of the last pieces are messages of `app.waits`: written here, not in the conversation yet.
+    own: usize,
     /// The pieces shown whole, by their place.
     open: std::collections::HashSet<usize>,
     pub list: Handle<SkiaLayout>,
     pub scroll: Handle<SkiaScroll>,
+}
+
+/// A message written here, from Enter until the conversation has it.
+pub struct Wait {
+    piece: Piece,
+    /// Its id once it is handed over.
+    pub id: Option<String>,
+}
+
+/// The messages on their way, by session.
+pub type Waits = std::collections::HashMap<String, Vec<Wait>>;
+
+/// The user wrote `text`: it shows in the chat at once.
+pub fn wrote(app: &mut App, cx: &mut Cx, id: &str, text: &str) {
+    app.waits.entry(id.into()).or_default().push(Wait { piece: Piece { by: By::You, text: text.into(), at_ms: state::now_ms() }, id: None });
+    if app.map.side == map::Side::Chat {
+        refresh(app, cx);
+        end(app, cx, 220.0);
+    }
+}
+
+/// It was handed over (its id), or not (None): then it goes back to the field.
+pub fn handed(app: &mut App, to: &str, text: &str, id: Option<&str>) {
+    let Some(list) = app.waits.get_mut(to) else { return };
+    let Some(at) = list.iter().position(|w| w.id.is_none() && w.piece.text == text) else { return };
+    match id {
+        Some(id) => list[at].id = Some(id.into()),
+        None => drop(list.remove(at)),
+    }
+}
+
+/// Drops the messages the conversation has by now, each for one of its own.
+fn arrived(waits: &mut Vec<Wait>, pieces: &[Piece]) {
+    let plain = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut seen: Vec<(String, u64)> = pieces.iter().filter(|p| p.by == By::You).map(|p| (plain(&p.text), p.at_ms)).collect();
+    waits.retain(|w| {
+        let text = plain(&w.piece.text);
+        let found = seen.iter().position(|(t, at)| *t == text && at + 2000 >= w.piece.at_ms);
+        found.map(|i| seen.remove(i)).is_none()
+    });
+}
+
+/// The message on its way at this place of the chat.
+fn waiting(app: &App, index: usize) -> Option<&Wait> {
+    let first = app.convo.pieces.len() - app.convo.own;
+    app.waits.get(&app.convo.of.as_ref()?.0)?.get(index.checked_sub(first)?)
 }
 
 /// The reader's turn and what it read since the last look: the pieces so far, whole.
@@ -398,7 +446,20 @@ pub fn refresh(app: &mut App, cx: &mut Cx) {
         return;
     }
     chat::follow(app, cx);
-    let Some(new) = NEWS.lock().unwrap().1.take() else { return };
+    let Some(id) = app.convo.of.as_ref().map(|t| t.0.clone()) else { return };
+    let new = NEWS.lock().unwrap().1.take();
+    let own = app.convo.own;
+    let waits = app.waits.entry(id).or_default();
+    // Read, but never written down as the user's: it does not stand at the end for good.
+    waits.retain(|w| app.now.saturating_sub(w.piece.at_ms) < 60_000 || !w.id.as_ref().is_some_and(|id| app.map.has_read(id)));
+    let shown = &app.convo.pieces[app.convo.pieces.len() - own..];
+    if new.is_none() && (!app.convo.ready || shown.iter().eq(waits.iter().map(|w| &w.piece))) {
+        return;
+    }
+    let mut new = new.unwrap_or_else(|| app.convo.pieces[..app.convo.pieces.len() - own].to_vec());
+    arrived(waits, &new);
+    new.extend(waits.iter().map(|w| w.piece.clone()));
+    app.convo.own = waits.len();
     let old = std::mem::replace(&mut app.convo.pieces, new);
     let first = !std::mem::replace(&mut app.convo.ready, true);
     let now = app.convo.pieces.len();
@@ -410,8 +471,10 @@ pub fn refresh(app: &mut App, cx: &mut Cx) {
     let low = at_end(app, cx, old.len() - app.convo.start);
     // Work goes on growing in its line.
     let start = app.convo.start;
-    if let Some(last) = old.len().checked_sub(1).filter(|i| old[*i] != app.convo.pieces[*i]) {
-        cx.items_changed(app.convo.list, last - start);
+    for at in old.len().saturating_sub(own + 1).max(start)..old.len() {
+        if old[at] != app.convo.pieces[at] {
+            cx.items_changed(app.convo.list, at - start);
+        }
     }
     if now > old.len() {
         cx.items_inserted(app.convo.list, old.len() - start, now - old.len());
@@ -676,7 +739,8 @@ fn ask(row: bool, of: impl for<'a> Fn(&'a App) -> Option<&'a state::Session> + C
                 me.set_is_visible(!text.is_empty());
                 me.set_text(text);
             }),
-            SkiaRow::new().spacing(8).observe(move |me, app: &App| me.set_is_visible(request(app).is_some())).children((
+            // In a narrow list the buttons go on below.
+            SkiaWrap::new().fill_x().spacing(8).observe(move |me, app: &App| me.set_is_visible(request(app).is_some())).children((
                 act(tr("Allow"), 0x15803D, tr("Only this time"), |app, cx, of| answer(app, cx, of, true, false)),
                 act(tr("Always allow"), gray, tr("Also from now on"), |app, cx, of| answer(app, cx, of, true, true))
                     .observe(move |me, app: &App| me.set_is_visible(request(app).is_some_and(|r| !r.always.is_empty()))),
@@ -711,7 +775,7 @@ struct Handles {
 
 fn cell() -> (Build<SkiaShape>, Handles) {
     let mut h = Handles::default();
-    let (tapped, aged) = (h.at.clone(), h.at.clone());
+    let (tapped, aged, own) = (h.at.clone(), h.at.clone(), h.at.clone());
     let view = SkiaShape::new().fill_x().padding((0, 6, 0, 6)).use_cache(CacheType::Image).assign(&mut h.row).children(SkiaStack::new().fill_x().spacing(0).children((
         // You, at the right.
         SkiaShape::new()
@@ -722,6 +786,13 @@ fn cell() -> (Build<SkiaShape>, Handles) {
             .background_color(hex(mix(pal().talk, pal().accent, 0.38)))
             .assign(&mut h.you)
             .children((label("", 14).font_family(md::font()).text_color(hex(pal().text)).assign(&mut h.mine),)),
+        label("", 12).horizontal_options(LayoutOptions::End).margin((0, 0, 4, 2)).text_color(hex(pal().text_soft)).observe(move |me, app: &App| {
+            let wait = waiting(app, own.get()).filter(|w| !w.id.as_ref().is_some_and(|id| app.map.has_read(id)));
+            me.set_is_visible(wait.is_some());
+            if let Some(wait) = wait {
+                me.set_text(if wait.id.is_some() { tr("unread") } else { tr("Sending…") });
+            }
+        }),
         md::rich(14).fill_x().assign(&mut h.agent),
         // Work and other agents' messages: a line that opens.
         SkiaShape::new()
@@ -813,6 +884,19 @@ fn bind(h: &Handles, app: &App, row: usize, cx: &mut Cx) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What is written here shows at once and gives way to the conversation's own line, one for one.
+    #[test]
+    fn a_message_shows_while_it_is_on_its_way() {
+        let you = |text: &str, at_ms: u64| Piece { by: By::You, text: text.into(), at_ms };
+        let wait = |text: &str, at_ms: u64| Wait { piece: you(text, at_ms), id: None };
+        let left = |waits: &[Wait]| waits.iter().map(|w| w.piece.at_ms).collect::<Vec<_>>();
+        let mut waits = vec![wait("ok", 10_000), wait("ok", 11_000), wait("two\n lines", 12_000)];
+        arrived(&mut waits, &[you("ok", 1_000), Piece { by: By::Agent, text: "ok".into(), at_ms: 13_000 }]);
+        assert_eq!(left(&waits), [10_000, 11_000, 12_000], "an older one, or the agent's, is not it");
+        arrived(&mut waits, &[you("ok", 10_400), you("two lines", 12_500)]);
+        assert_eq!(left(&waits), [11_000]);
+    }
 
     #[test]
     fn reads_a_conversation() {
@@ -1004,6 +1088,16 @@ mod tests {
         map::pick(&mut host.ui.state, &mut host.ui.tree.cx(), of);
         rest(&mut host, "chat-api");
         assert_eq!(host.ui.state.convo.of.as_ref().unwrap().1, "api");
+        // A message shows at once, before the session has it; one that did not go out leaves.
+        let id = host.ui.state.convo.of.as_ref().unwrap().0.clone();
+        let count = host.ui.state.convo.pieces.len();
+        wrote(&mut host.ui.state, &mut host.ui.tree.cx(), &id, "Keep the old endpoint until 2.5, please");
+        rest(&mut host, "chat-sending");
+        assert_eq!((host.ui.state.convo.pieces.len(), host.ui.state.convo.own), (count + 1, 1));
+        assert!(waiting(&host.ui.state, count).is_some_and(|w| w.id.is_none()));
+        handed(&mut host.ui.state, &id, "Keep the old endpoint until 2.5, please", None);
+        rest(&mut host, "chat-not-sent");
+        assert_eq!((host.ui.state.convo.pieces.len(), host.ui.state.convo.own), (count, 0));
         map::escape(&mut host.ui.state, &mut host.ui.tree.cx());
         rest(&mut host, "map-again");
         assert_eq!((side(&host), map::chosen(&host.ui.state).unwrap().1.as_str()), (map::Side::Map, "api"));

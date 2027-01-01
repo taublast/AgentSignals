@@ -28,6 +28,7 @@ mod platform;
 mod state;
 mod theme;
 mod traffic;
+mod typing;
 mod turn;
 mod update;
 mod worker;
@@ -97,6 +98,8 @@ struct App {
     tasks: std::collections::HashMap<String, usize>,
     /// What sessions ask a yes for.
     asks: convo::Asks,
+    /// Messages written here that no conversation has yet.
+    waits: convo::Waits,
     /// A newer release, and the version put off with Later: the banner shows the first unless it is the second.
     update: Option<update::Update>,
     skipped_update: String,
@@ -2634,6 +2637,12 @@ pub fn hook(kind: &str) {
     mcp::hook(kind);
 }
 
+/// `agentsignals type <pid>`: see `platform::type_into`.
+#[cfg(windows)]
+pub fn type_here(pid: &str) -> i32 {
+    platform::type_here(pid)
+}
+
 /// `agentsignals watch-inbox`: see `mcp::watch_inbox`.
 pub fn watch_inbox(args: &[String]) {
     mcp::watch_inbox(args);
@@ -2789,6 +2798,7 @@ fn open_window() {
             unseen: Default::default(),
             tasks: Default::default(),
             asks: Default::default(),
+            waits: Default::default(),
             hovered: None,
             shell: Handle::default(),
             route: String::new(),
@@ -2890,6 +2900,7 @@ mod menu_keys {
             unseen: Default::default(),
             tasks: Default::default(),
             asks: Default::default(),
+            waits: Default::default(),
             hovered: None,
             shell: Handle::default(),
             route: String::new(),

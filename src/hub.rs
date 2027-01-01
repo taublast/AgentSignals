@@ -471,6 +471,21 @@ fn as_user(from: &str) -> bool {
 
 /// A message the user typed in the window: its id, and what happens next in the user's language.
 pub fn send_from_user(shared: &Shared, session_id: &str, text: &str) -> Result<(String, &'static str)> {
+    use crate::typing::Typed;
+    // At an empty prompt it is typed there, like anything else the user writes to the session.
+    let s = session(shared, session_id)?;
+    if s.agent == "claude" && s.place == "terminal" && matches!(s.status.as_str(), "idle" | "question" | "background") && let Some(pid) = s.pid {
+        let typed = crate::platform::type_into(pid, text).unwrap_or_else(|e| {
+            eprintln!("typing to {}: {e}", s.name);
+            Typed::NotNow
+        });
+        if typed != Typed::NotNow {
+            let now = crate::state::now_ms();
+            let id = format!("typed-{now}");
+            crate::traffic::sent(&s.session_id, &id, USER, text, now, typed == Typed::Sent);
+            return Ok((id, if typed == Typed::Sent { fate("waking it now") } else { crate::i18n::tr("It stands in the session's terminal. Press Enter there.") }));
+        }
+    }
     let v = deliver(shared, Outgoing { session_id: session_id.into(), text: text.into(), from: USER.into(), ..Default::default() })?;
     Ok((v["message_id"].as_str().unwrap_or_default().to_string(), fate(v["wake"].as_str().unwrap_or_default())))
 }

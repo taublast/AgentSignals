@@ -32,6 +32,8 @@
 //!   `cwd` running `command` (the program, then its arguments) with the `CLAUDE*` variables of
 //!   this process removed (`restore::without_claude_markers`); `group` names the terminal window
 //!   to collect tabs in, `None` = the window used last.
+//! - `type_into(pid, text) -> Result<Typed>`: types the user's own message at the session's empty prompt
+//!   and presses Enter (see `typing`).
 //! - Codex: `CODEX_PROGRAMS`, `codex_dirs()`, the same for OpenAI's Codex CLI.
 
 #[cfg(windows)]

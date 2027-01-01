@@ -51,8 +51,12 @@ pub fn follow(app: &mut App, cx: &mut Cx) {
     for (id, text, result) in handed {
         let here = app.chat.to.as_ref().is_some_and(|t| t.0 == id);
         let sent = match result {
-            Ok((message, words)) => Sent { id: message, words: words.to_string() },
+            Ok((message, words)) => {
+                convo::handed(app, &id, &text, Some(&message));
+                Sent { id: message, words: words.to_string() }
+            }
             Err(why) => {
+                convo::handed(app, &id, &text, None);
                 // Not lost: it stands in the field again, unless something new was typed.
                 let draft = app.chat.drafts.entry(id).or_insert(text).clone();
                 if here && let Some(mut field) = cx.get_mut(app.chat.field) {
@@ -147,6 +151,7 @@ fn send(app: &mut App, cx: &mut Cx, text: &str) -> bool {
         return true;
     }
     app.chat.sent = Some(Sent { id: String::new(), words: tr("Sending…").to_string() });
+    convo::wrote(app, cx, &id, &text);
     let shared = app.shared.clone();
     std::thread::spawn(move || {
         // Tests write to nobody's mailbox.

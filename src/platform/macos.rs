@@ -1379,6 +1379,11 @@ pub fn post_to_inbox(socket: &str, lines: &str) -> Result<()> {
     s.write_all(lines.as_bytes()).map_err(|e| e.to_string())
 }
 
+/// Not typed on macOS yet: the message goes through the session's mailbox.
+pub fn type_into(_pid: u32, _text: &str) -> Result<crate::typing::Typed> {
+    Ok(crate::typing::Typed::NotNow)
+}
+
 /// Nothing on macOS: Claude Code's own process does not carry its inbox there, only the processes it
 /// starts do. The session's hooks and its Agent Signals tools report it.
 pub fn process_env(_pid: u32, _names: &[&str]) -> Option<Vec<Option<String>>> {
