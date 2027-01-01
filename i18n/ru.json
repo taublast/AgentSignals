@@ -321,6 +321,6 @@
  "Delete group": "Удалить группу",
  "Color": "Цвет",
  "Name of the group": "Имя группы",
- "No sessions here yet. Right-click one in another tab and choose Move to group.": "Здесь пока нет сессий. Щёлкните правой кнопкой по сессии в другой вкладке и выберите «Переместить в группу».",
- "Groups are the tabs over the list. Every session starts in General: + makes a group, Move to group in a row's menu fills it. Double-click a tab to rename it, right-click it for its color.": "Группы — это вкладки над списком. Каждая сессия сначала во вкладке «Общие»: + создаёт группу, «Переместить в группу» в меню строки наполняет её. Двойной щелчок по вкладке меняет имя, правый щелчок — цвет."
+ "No sessions here yet. Drag one from another tab onto this one.": "Здесь пока нет сессий. Перетащите сюда сессию из другой вкладки.",
+ "Groups are the tabs over the list. Every session starts in General: + makes a group, and a session dragged onto a tab goes there (or use Move to group in its menu). Drag a tab, or press Shift and an arrow key, to reorder the groups. Double-click a tab to rename it, right-click it for its color.": "Группы — это вкладки над списком. Каждая сессия начинает в «Общие»: + создаёт группу, а сессия, перетащенная на вкладку, попадает в неё (или выберите «Переместить в группу» в её меню). Перетащите вкладку или нажмите Shift и стрелку, чтобы изменить порядок групп. Двойной щелчок по вкладке переименовывает её, правый щелчок меняет цвет."
 }

@@ -31,6 +31,23 @@ pub struct Tabs {
     submenu: Option<(PopupId, ControlId)>,
     /// The mouse is over that line or the submenu.
     over: bool,
+    /// What the mouse pressed, and what it drags since it moved away with it.
+    pressed: Option<Held>,
+    drag: Option<Drag>,
+}
+
+#[derive(Clone, PartialEq)]
+enum Held {
+    Session(String),
+    Tab(u32),
+}
+
+struct Drag {
+    what: Held,
+    /// The mouse, in points of the window.
+    at: Point,
+    /// A session: the tab under the mouse that would take it, as its place in the row.
+    target: Option<usize>,
 }
 
 type Built = (Vec<(u32, String)>, Option<u32>);
@@ -61,6 +78,17 @@ impl State {
             }
         }
         self.settings_changed();
+    }
+
+    /// The group stands at `to` among the groups.
+    pub fn place_group(&mut self, id: u32, to: usize) {
+        let Some(from) = self.groups.iter().position(|g| g.id == id) else { return };
+        let to = to.min(self.groups.len() - 1);
+        if from != to {
+            let group = self.groups.remove(from);
+            self.groups.insert(to, group);
+            self.settings_changed();
+        }
     }
 
     pub fn change_group(&mut self, id: u32, change: impl FnOnce(&mut Group)) {
@@ -158,12 +186,23 @@ struct Strip {
     looks: Vec<Option<u32>>,
     open: usize,
     over: Option<usize>,
+    /// The tab that stands out while something is dragged (`lit`).
+    target: Option<usize>,
+    /// While a tab is dragged: the children by their place, the one under the mouse with its top
+    /// left corner (pixels), and the line of tabs that stays in front.
+    order: Vec<usize>,
+    dragged: Option<(usize, Point)>,
+    front: Option<usize>,
+    /// Where the tabs were drawn last, by child, and at what scale.
+    spots: Vec<Rect>,
+    area: Rect,
+    scale: f32,
 }
 
 impl Container for Strip {}
 
-/// Which tabs stand in which row, the open tab's row last: it is the one that touches the page.
-fn rows(widths: &[f32], room: f32, overlap: f32, open: usize) -> Vec<std::ops::Range<usize>> {
+/// Which tabs stand in which row.
+fn lines(widths: &[f32], room: f32, overlap: f32) -> Vec<std::ops::Range<usize>> {
     let (mut rows, mut from, mut used) = (Vec::new(), 0, 0.0);
     for (i, w) in widths.iter().enumerate() {
         if i > from && used + w - overlap > room {
@@ -173,11 +212,73 @@ fn rows(widths: &[f32], room: f32, overlap: f32, open: usize) -> Vec<std::ops::R
         used += if i == from { *w } else { w - overlap };
     }
     rows.push(from..widths.len());
-    if let Some(at) = rows.iter().position(|r| r.contains(&open)) {
-        let front = rows.remove(at);
+    rows
+}
+
+/// The rows from back to front: the open tab's row is last, it is the one that touches the page.
+fn rows(widths: &[f32], room: f32, overlap: f32, open: usize, front: Option<usize>) -> Vec<std::ops::Range<usize>> {
+    let mut rows = lines(widths, room, overlap);
+    if let Some(at) = front.or_else(|| rows.iter().position(|r| r.contains(&open))) {
+        let front = rows.remove(at.min(rows.len() - 1));
         rows.push(front);
     }
     rows
+}
+
+/// The place for a dragged tab whose left edge is at `left` and whose middle is `row` rows down:
+/// after every tab it has passed the middle of. `widths` are the other tabs', General first and the
+/// blank one last; those two keep their places.
+fn place(widths: &[f32], room: f32, overlap: f32, front: usize, left: f32, row: usize) -> usize {
+    let rows = rows(widths, room, overlap, 0, Some(front));
+    let row = rows[row.min(rows.len() - 1)].clone();
+    let mut x = 0.0;
+    let passed = widths[row.clone()].iter().take_while(|w| {
+        let middle = x + **w / 2.0;
+        x += **w - overlap;
+        middle < left
+    });
+    (row.start + passed.count()).clamp(1, widths.len() - 1)
+}
+
+impl Strip {
+    /// The children by their place.
+    fn placed(&self, count: usize) -> Vec<usize> {
+        if self.order.len() == count { self.order.clone() } else { (0..count).collect() }
+    }
+
+    fn rows(&self, widths: &[f32], room: f32, scale: f32) -> Vec<std::ops::Range<usize>> {
+        let open = self.placed(widths.len()).iter().position(|&c| c == self.open).unwrap_or(0);
+        rows(widths, room, OVERLAP * scale, open, self.front)
+    }
+
+    /// The tab at a point of the window, in pixels.
+    fn at(&self, p: Point) -> Option<usize> {
+        let half = OVERLAP * self.scale / 2.0;
+        self.spots.iter().position(|r| p.x >= r.left + half && p.x < r.right - half && p.y >= r.top && p.y < r.bottom)
+    }
+
+    /// Takes tab `child` along, its corner at `corner`, and makes room for it where it is.
+    fn carry(&mut self, child: usize, corner: Point) {
+        let (count, scale) = (self.spots.len(), self.scale);
+        let (room, overlap) = (self.area.width() - 2.0 * SIDE * scale, OVERLAP * scale);
+        let all = self.placed(count);
+        let widths = |order: &[usize]| order.iter().map(|&c| self.spots[c].width()).collect::<Vec<_>>();
+        let front = self.front.unwrap_or_else(|| {
+            let open = all.iter().position(|&c| c == self.open).unwrap_or(0);
+            lines(&widths(&all), room, overlap).iter().position(|r| r.contains(&open)).unwrap_or(0)
+        });
+        let others: Vec<usize> = all.into_iter().filter(|&c| c != child).collect();
+        let high = self.spots[child].height();
+        let row = ((corner.y + high / 2.0 - self.area.top) / (high - LOWER * scale)).max(0.0) as usize;
+        let to = place(&widths(&others), room, overlap, front, corner.x - self.area.left - SIDE * scale, row);
+        let mut order = others;
+        order.insert(to, child);
+        (self.order, self.front, self.dragged) = (order, Some(front), Some((child, corner)));
+    }
+
+    fn let_go(&mut self) {
+        (self.order, self.front, self.dragged) = (Vec::new(), None, None);
+    }
 }
 
 impl Control for Strip {
@@ -197,26 +298,37 @@ impl Control for Strip {
             let child = cx.child(i);
             sizes.push(cx.measure_child(child, room, f32::INFINITY));
         }
-        let widths: Vec<f32> = sizes.iter().map(|s| s.width).collect();
+        let widths: Vec<f32> = self.placed(sizes.len()).into_iter().map(|c| sizes[c].width).collect();
         let high = sizes.iter().map(|s| s.height).fold(0.0, f32::max);
-        let count = rows(&widths, room, OVERLAP * cx.scale, self.open).len() as f32;
+        let count = self.rows(&widths, room, cx.scale).len() as f32;
         Size::new(width, (count * (high - LOWER * cx.scale) + (LOWER + EDGE) * cx.scale).ceil())
     }
 
     fn arrange(&mut self, cx: &mut LayoutCx) {
         let (rect, scale) = (cx.base().rect, cx.scale);
         let sizes: Vec<Size> = (0..cx.child_count()).map(|i| cx.child_base(cx.child(i)).measured).collect();
-        let widths: Vec<f32> = sizes.iter().map(|s| s.width).collect();
+        let order = self.placed(sizes.len());
+        let widths: Vec<f32> = order.iter().map(|&c| sizes[c].width).collect();
         let high = sizes.iter().map(|s| s.height).fold(0.0, f32::max);
+        (self.area, self.scale) = (rect, scale);
+        self.spots = vec![Rect::default(); order.len()];
         let mut top = rect.top;
-        for row in rows(&widths, rect.width() - 2.0 * SIDE * scale, OVERLAP * scale, self.open) {
+        for row in self.rows(&widths, rect.width() - 2.0 * SIDE * scale, scale) {
             let mut left = rect.left + SIDE * scale;
             for i in row {
-                let child = cx.child(i);
-                cx.arrange_child(child, Rect::from_xywh(left.round(), top.round(), widths[i], high));
+                self.spots[order[i]] = Rect::from_xywh(left.round(), top.round(), widths[i], high);
                 left += widths[i] - OVERLAP * scale;
             }
             top += high - LOWER * scale;
+        }
+        if let Some((child, corner)) = self.dragged.filter(|d| d.0 < order.len()) {
+            let lowest = top - 2.0 * (high - LOWER * scale);
+            let (x, y) = (corner.x.clamp(rect.left, (rect.right - sizes[child].width).max(rect.left)), corner.y.clamp(rect.top, (lowest + high - LOWER * scale).max(rect.top)));
+            self.spots[child] = Rect::from_xywh(x.round(), y.round(), sizes[child].width, high);
+        }
+        for (c, spot) in self.spots.iter().enumerate() {
+            let child = cx.child(c);
+            cx.arrange_child(child, *spot);
         }
     }
 
@@ -224,17 +336,22 @@ impl Control for Strip {
         let (rect, s) = (cx.rect, cx.scale);
         // Back rows first; in a row each tab lies over the one right of it, and the open one over all.
         let mut order: Vec<usize> = (0..cx.child_count()).collect();
-        order.sort_by_key(|&i| (i == self.open, cx.child_base(cx.child(i)).rect.top as i32, std::cmp::Reverse(i)));
+        order.sort_by_key(|&i| {
+            let spot = cx.child_base(cx.child(i)).rect;
+            (self.dragged.is_some_and(|d| d.0 == i), i == self.open, spot.top as i32, std::cmp::Reverse(spot.left as i32))
+        });
         let mut fill = Paint::default();
         fill.set_anti_alias(true);
         let mut line = fill.clone();
         line.set_style(PaintStyle::Stroke).set_stroke_width(s);
         let edge = Rect::new(rect.left, rect.bottom - EDGE * s, rect.right, rect.bottom);
         for i in order {
-            let (child, is_open) = (cx.child(i), i == self.open);
+            let child = cx.child(i);
+            // The one in the hand, or that would take the session there, comes forward as an open one.
+            let (is_open, bright) = (i == self.open, i == self.open || self.target == Some(i));
             let tab = cx.child_base(child).rect;
-            let color = colors(self.looks.get(i).copied().flatten(), is_open, self.over == Some(i)).0;
-            let top = tab.top + if is_open { 0.0 } else { LOWER * s } + 0.5 * s;
+            let color = colors(self.looks.get(i).copied().flatten(), bright, self.over == Some(i)).0;
+            let top = tab.top + if bright { 0.0 } else { LOWER * s } + 0.5 * s;
             // A back row's tabs go on behind the row in front of them.
             let bottom = if tab.bottom < edge.top - 1.0 { tab.bottom + 2.0 * LOWER * s } else { edge.top };
             let (slope, round) = (SLOPE * s, 3.5 * s);
@@ -251,9 +368,9 @@ impl Control for Strip {
             // A dark rim parts it from its neighbor, a light one along the top lifts it.
             line.set_color(hex(mix(color, 0x000000, if theme::is_dark() { 0.45 } else { 0.25 })));
             cx.canvas.draw_path(&path, &line);
-            line.set_color(hex(mix(color, 0xFFFFFF, if is_open { 0.35 } else { 0.18 })));
+            line.set_color(hex(mix(color, 0xFFFFFF, if bright { 0.35 } else { 0.18 })));
             cx.canvas.draw_line((tab.left + slope + round, top + s), (tab.right - slope - round, top + s), &line);
-            if is_open {
+            if is_open && bottom == edge.top {
                 cx.canvas.draw_rect(Rect::new(tab.left + 0.5 * s, edge.top - s, tab.right - 0.5 * s, edge.bottom), &fill);
             }
             cx.paint_child(child);
@@ -278,10 +395,15 @@ pub fn tabs(app: &mut App) -> Build<impl Control + use<>> {
         .accessibility_label(tr("Groups"))
         .observe(|me, app: &App| {
             let (looks, open) = kinds(app);
+            let target = lit(app);
             if me.control_mut().looks != looks || me.control_mut().open != open {
                 let strip = me.control_mut();
                 (strip.looks, strip.open) = (looks, open);
                 me.mark(Dirty::MEASURE);
+            }
+            if me.control_mut().target != target {
+                me.control_mut().target = target;
+                me.mark(Dirty::DRAW);
             }
         })
         // Beside the tabs too, and on the blank one.
@@ -316,6 +438,9 @@ pub fn follow(app: &mut App, cx: &mut Cx) -> bool {
         return false;
     }
     cx.clear_children(app.tabs.strip);
+    if let Some(mut strip) = cx.get_mut(app.tabs.strip) {
+        strip.control_mut().let_go();
+    }
     for tab in all_tabs(app) {
         cx.add_child(app.tabs.strip, tab);
     }
@@ -369,9 +494,30 @@ fn tab(at: usize, id: u32, name: &str, app: &mut App) -> Build<SkiaLayout> {
         me.set_accessibility_is_pressed(Some(app.group == id));
         me.set_accessibility_label(if waits { format!("{shown}, {}", tr("waiting")) } else { shown.clone() });
     })
-    .consume_gestures(|_me, app: &mut App, _cx, gesture| {
+    .consume_gestures(move |_me, app: &mut App, _cx, gesture| {
         app.button = gesture.button;
+        if gesture.kind == GestureKind::Down && id != 0 {
+            app.tabs.pressed = Some(Held::Tab(id));
+        }
         false
+    })
+    // The same by the keyboard.
+    .on_key_down(move |_me, app: &mut App, cx, event| {
+        let step = match event.key {
+            "ArrowLeft" => -1,
+            "ArrowRight" => 1,
+            _ => return false,
+        };
+        let Some(at) = app.groups.iter().position(|g| g.id == id).filter(|_| event.keyboard.is_shift_pressed()) else { return false };
+        app.shared.lock().unwrap().place_group(id, at.saturating_add_signed(step));
+        sync(app, cx);
+        follow(app, cx);
+        // The tabs are new: the keyboard stays on this one.
+        let now = app.groups.iter().position(|g| g.id == id).map_or(0, |at| at + 1);
+        if let Some(tab) = cx.app_children(app.tabs.strip).get(now).copied() {
+            cx.set_accessibility_focus(tab);
+        }
+        true
     })
     .on_tapped(move |_me, app: &mut App, cx| {
         if app.button != MouseButton::Left {
@@ -392,7 +538,7 @@ fn tab(at: usize, id: u32, name: &str, app: &mut App) -> Build<SkiaLayout> {
     .children((
         label(&name, 13).max_lines(1).maximum_width_request(150).vertical_options(LayoutOptions::Center).observe(move |me, app: &App| {
             let color = app.groups.iter().find(|g| g.id == id).map(|g| g.color);
-            me.set_text_color(hex(colors(color, app.group == id, false).1));
+            me.set_text_color(hex(colors(color, app.group == id || lit(app) == Some(at), false).1));
         }),
         // Somebody there waits for you, whichever tab is open.
         label("✋", 12).vertical_options(LayoutOptions::Center).observe(move |me, app: &App| me.set_is_visible(waiting(app, id))),
@@ -401,6 +547,171 @@ fn tab(at: usize, id: u32, name: &str, app: &mut App) -> Build<SkiaLayout> {
 
 fn waiting(app: &App, id: u32) -> bool {
     app.sessions.iter().any(|s| s.status == "waiting" && of(app, &s.name) == id)
+}
+
+/// A session row was pressed: a drag from here takes it along.
+pub fn press(app: &mut App, name: &str, gesture: &Gesture) {
+    app.button = gesture.button;
+    // A finger scrolls the list; "Move to group" is in the row's menu.
+    if gesture.kind == GestureKind::Down && !gesture.touch {
+        app.tabs.pressed = Some(Held::Session(name.to_string()));
+    }
+}
+
+/// The mouse carries this session.
+pub fn carried(app: &App, name: &str) -> bool {
+    matches!(&app.tabs.drag, Some(Drag { what: Held::Session(n), .. }) if n == name)
+}
+
+fn target(app: &App) -> Option<usize> {
+    app.tabs.drag.as_ref().and_then(|d| d.target)
+}
+
+/// The tab that stands out while something is dragged: the one in the hand, or the one that would
+/// take the session.
+fn lit(app: &App) -> Option<usize> {
+    match app.tabs.drag.as_ref()?.what {
+        Held::Tab(id) => app.groups.iter().position(|g| g.id == id).map(|at| at + 1),
+        Held::Session(_) => target(app),
+    }
+}
+
+/// How far the mouse goes with the button down before it takes something along, points.
+const TAKE: f32 = 8.0;
+
+/// Every gesture of the window comes here first: a session dragged onto a tab goes to that group
+/// (onto +, to a new one), a dragged tab takes another place. True while something is dragged.
+pub fn drag(app: &mut App, cx: &mut Cx, gesture: &Gesture) -> bool {
+    match gesture.kind {
+        GestureKind::Down => {
+            end_drag(app, cx);
+            false
+        }
+        GestureKind::Panning => {
+            let Some(what) = app.tabs.pressed.clone().filter(|_| gesture.is_primary() && app.tabs.renaming.is_none() && app.route.is_empty()) else { return false };
+            let Some(mut strip) = cx.get_mut(app.tabs.strip) else { return false };
+            let scale = strip.control_mut().scale.max(0.1);
+            if app.tabs.drag.is_none() && gesture.total.x.hypot(gesture.total.y) < TAKE * scale {
+                return false;
+            }
+            let mut target = None;
+            match &what {
+                Held::Session(name) => {
+                    // Its own group would change nothing.
+                    target = strip.control_mut().at(gesture.location).filter(|&i| (i != 0 || of(app, name) != 0) && app.groups.get(i.wrapping_sub(1)).is_none_or(|g| g.id != of(app, name)));
+                }
+                Held::Tab(id) => {
+                    let Some(child) = app.groups.iter().position(|g| g.id == *id).map(|at| at + 1) else { return false };
+                    let strip = strip.control_mut();
+                    // The mouse keeps the point it took the tab by.
+                    let corner = match (strip.dragged, strip.spots.get(child)) {
+                        (Some((_, corner)), _) => corner + gesture.delta,
+                        (None, Some(spot)) => Point::new(spot.left, spot.top) + gesture.total,
+                        _ => return false,
+                    };
+                    strip.carry(child, corner);
+                }
+            }
+            if matches!(what, Held::Tab(_)) {
+                strip.mark(Dirty::MEASURE);
+            }
+            drop(strip);
+            let at = Point::new(gesture.location.x / scale, gesture.location.y / scale);
+            app.tabs.drag = Some(Drag { what, at, target });
+            true
+        }
+        // A click of an unsteady hand stays a click.
+        GestureKind::Tapped if app.tabs.drag.is_some() && !changes(app, cx) => {
+            end_drag(app, cx);
+            false
+        }
+        GestureKind::Tapped => app.tabs.drag.is_some(),
+        GestureKind::Up => {
+            let dropped = app.tabs.drag.is_some();
+            if dropped && !gesture.cancelled {
+                put_down(app, cx);
+            }
+            end_drag(app, cx);
+            dropped
+        }
+        _ => false,
+    }
+}
+
+/// The dragged tab's place among the groups.
+fn new_place(app: &App, cx: &mut Cx) -> Option<(u32, usize)> {
+    let Some(Drag { what: Held::Tab(id), .. }) = app.tabs.drag else { return None };
+    let mut strip = cx.get_mut(app.tabs.strip)?;
+    let (child, _) = strip.control_mut().dragged?;
+    Some((id, strip.control_mut().order.iter().position(|&c| c == child)?.saturating_sub(1)))
+}
+
+fn changes(app: &App, cx: &mut Cx) -> bool {
+    target(app).is_some() || new_place(app, cx).is_some_and(|(id, to)| app.groups.get(to).is_none_or(|g| g.id != id))
+}
+
+fn put_down(app: &mut App, cx: &mut Cx) {
+    let place = new_place(app, cx);
+    let Some(drag) = &app.tabs.drag else { return };
+    {
+        let mut st = app.shared.lock().unwrap();
+        if let Some((id, to)) = place {
+            st.place_group(id, to);
+        }
+        if let (Held::Session(name), Some(at)) = (&drag.what, drag.target) {
+            let group = match at {
+                0 => 0,
+                at => app.groups.get(at - 1).map(|g| g.id).unwrap_or_else(|| st.add_group()),
+            };
+            st.move_to_group(name, Some(group));
+        }
+    }
+    sync(app, cx);
+    follow(app, cx);
+}
+
+/// Nothing is dragged any more. True when something was.
+pub fn end_drag(app: &mut App, cx: &mut Cx) -> bool {
+    app.tabs.pressed = None;
+    let was = app.tabs.drag.take().is_some();
+    if was && let Some(mut strip) = cx.get_mut(app.tabs.strip) {
+        strip.control_mut().let_go();
+        strip.mark(Dirty::MEASURE);
+    }
+    was
+}
+
+/// The session under the mouse while it is dragged: its name on a small card.
+pub fn ghost() -> Build<SkiaShape> {
+    SkiaShape::new()
+        .corner_radius(8)
+        .stroke_width(1.55)
+        .padding((12, 8, 12, 8))
+        .input_transparent(true)
+        .accessibility_role(Aria::PRESENTATION)
+        .observe(|me, app: &App| {
+            let held = match &app.tabs.drag {
+                Some(Drag { what: Held::Session(name), at, target }) => Some((name, *at, *target)),
+                _ => None,
+            };
+            me.set_is_visible(held.is_some());
+            let Some((name, at, target)) = held else { return };
+            // Beside the pointer, so the tab under it stays readable; inside the window.
+            me.set_translation_x((at.x + 12.0).min(app.size.width - 120.0));
+            me.set_translation_y(at.y + 14.0);
+            me.set_background_color(hex(app.tint(name).map_or(pal().panel, |t| mix(pal().panel, t, 0.35))));
+            let color = match target {
+                Some(0) => pal().text_soft,
+                Some(at) => app.groups.get(at - 1).map_or(pal().accent, |g| g.color),
+                None => pal().border,
+            };
+            me.set_stroke_color(hex(color));
+        })
+        .children((label("", 13).max_lines(1).maximum_width_request(200).text_color(hex(pal().text)).observe(|me, app: &App| {
+            if let Some(Drag { what: Held::Session(name), .. }) = &app.tabs.drag {
+                me.set_text(name.clone());
+            }
+        }),))
 }
 
 /// The blank divider at the end: a click writes the next group on it.
@@ -645,10 +956,20 @@ mod tests {
     #[test]
     fn the_open_tab_s_row_stands_in_front() {
         let w = [50.0; 6];
-        assert_eq!(rows(&w, 400.0, 10.0, 3), vec![0..6]);
-        assert_eq!(rows(&w, 130.0, 10.0, 5), vec![0..3, 3..6]);
-        assert_eq!(rows(&w, 130.0, 10.0, 1), vec![3..6, 0..3]);
-        assert_eq!(rows(&[300.0, 50.0], 100.0, 10.0, 0), vec![1..2, 0..1], "one wider than the window has a row of its own");
+        assert_eq!(rows(&w, 400.0, 10.0, 3, None), vec![0..6]);
+        assert_eq!(rows(&w, 130.0, 10.0, 5, None), vec![0..3, 3..6]);
+        assert_eq!(rows(&w, 130.0, 10.0, 1, None), vec![3..6, 0..3]);
+        assert_eq!(rows(&[300.0, 50.0], 100.0, 10.0, 0, None), vec![1..2, 0..1], "one wider than the window has a row of its own");
+    }
+
+    #[test]
+    fn a_dragged_tab_goes_past_the_middles() {
+        let w = [50.0; 4]; // the others: General, two groups, the blank one; 40 apart
+        let at = |left, row| place(&w, 400.0, 10.0, 0, left, row);
+        assert_eq!([at(-20.0, 0), at(30.0, 0), at(64.0, 0), at(66.0, 0), at(106.0, 0), at(300.0, 9)], [1, 1, 1, 2, 3, 3]);
+        // Two rows, the first one in front (drawn below).
+        let at = |left, row| place(&w, 100.0, 10.0, 0, left, row);
+        assert_eq!([at(0.0, 0), at(30.0, 0), at(0.0, 1), at(66.0, 1)], [2, 3, 1, 2]);
     }
 
     #[test]
@@ -791,6 +1112,63 @@ mod tests {
         click(&mut host, at);
         rest(&mut host, "pink");
         assert_eq!(host.ui.state.groups[3].color, 0xEC4899);
+        // A dragged tab takes another place; Escape and a drop outside leave everything as it was.
+        let names = |host: &Headless<App>| host.ui.state.groups.iter().map(|g| g.name.clone()).collect::<Vec<_>>().join(" ");
+        let carry = |host: &mut Headless<App>, from: (f32, f32), to: (f32, f32)| {
+            host.ui.pointer(drawnui::PointerKind::Down, from.0, from.1, host.time_ms());
+            host.frame_after(30.0);
+            for i in 1..=10 {
+                let t = i as f32 / 10.0;
+                host.ui.pointer(drawnui::PointerKind::Move, from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t, host.time_ms());
+                host.frame_after(30.0);
+            }
+        };
+        let drop = |host: &mut Headless<App>, at: (f32, f32)| {
+            host.ui.pointer(drawnui::PointerKind::Up, at.0, at.1, host.time_ms());
+            host.frame_after(30.0);
+        };
+        assert_eq!(names(&host), "Shop Release Docs Search");
+        let (docs, shop) = (find(&host, Aria::TAB, "Docs").unwrap(), find(&host, Aria::TAB, "Shop").unwrap());
+        carry(&mut host, docs, (shop.0, shop.1));
+        rest(&mut host, "drag-tab");
+        drop(&mut host, shop);
+        rest(&mut host, "dropped-tab");
+        assert_eq!(names(&host), "Docs Shop Release Search");
+        assert_eq!(host.ui.state.group, 4, "a drag opens nothing");
+        let (docs, last) = (find(&host, Aria::TAB, "Docs").unwrap(), find(&host, Aria::TAB, "Search").unwrap());
+        carry(&mut host, docs, (last.0 + 60.0, last.1));
+        host.press_key("Escape");
+        drop(&mut host, last);
+        rest(&mut host, "escaped");
+        assert_eq!(names(&host), "Docs Shop Release Search");
+        carry(&mut host, docs, (docs.0 + 14.0, docs.1));
+        drop(&mut host, (docs.0 + 14.0, docs.1));
+        rest(&mut host, "unsteady");
+        assert_eq!((host.ui.state.group, names(&host).as_str()), (3, "Docs Shop Release Search"), "an unsteady click opens the tab");
+        // A session dragged onto a tab, then one onto +.
+        let shop = find(&host, Aria::TAB, "Shop").unwrap();
+        click(&mut host, shop);
+        rest(&mut host, "shop-again");
+        let (web, docs) = (find(&host, Aria::BUTTON, "web, ").unwrap(), find(&host, Aria::TAB, "Docs").unwrap());
+        carry(&mut host, web, docs);
+        rest(&mut host, "drag-session");
+        drop(&mut host, docs);
+        rest(&mut host, "dropped-session");
+        assert_eq!(of(&host.ui.state, "web"), 3);
+        assert_eq!(seen(&host), ["api", "mobile", "design", "billing"]);
+        let api = find(&host, Aria::BUTTON, "api, ").unwrap();
+        carry(&mut host, api, (api.0, api.1 + 200.0));
+        rest(&mut host, "drag-nowhere");
+        drop(&mut host, (api.0, api.1 + 200.0));
+        assert_eq!(of(&host.ui.state, "api"), 1);
+        let plus = find(&host, Aria::BUTTON, "New group").unwrap();
+        carry(&mut host, api, plus);
+        drop(&mut host, plus);
+        rest(&mut host, "dropped-plus");
+        assert_eq!((of(&host.ui.state, "api"), host.ui.state.groups.len()), (5, 5));
+        host.ui.state.shared.lock().unwrap().remove_group(5);
+        let general = find(&host, Aria::TAB, "General").unwrap();
+        click(&mut host, general);
         // Many: a second row, and the open tab's row in front.
         for name in ["Website", "Customers", "Experiments", "Videos"] {
             let mut st = host.ui.state.shared.lock().unwrap();
@@ -798,6 +1176,13 @@ mod tests {
             st.change_group(id, |g| g.name = name.into());
         }
         rest(&mut host, "many");
+        // From one row to the other.
+        let (videos, shop) = (find(&host, Aria::TAB, "Videos").unwrap(), find(&host, Aria::TAB, "Shop").unwrap());
+        carry(&mut host, videos, shop);
+        rest(&mut host, "drag-rows");
+        drop(&mut host, shop);
+        rest(&mut host, "dropped-rows");
+        assert!(names(&host).starts_with("Docs Videos ") || names(&host).starts_with("Docs Shop Videos "), "{}", names(&host));
         let at = find(&host, Aria::TAB, "Experiments").unwrap();
         click(&mut host, at);
         rest(&mut host, "many-open");

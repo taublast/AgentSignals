@@ -210,7 +210,11 @@ impl App {
 }
 
 fn build(app: &mut App) -> Build<SkiaLayout> {
-    SkiaLayer::new().fill().assign(&mut app.root).children((content(app),))
+    SkiaLayer::new()
+        .fill()
+        .assign(&mut app.root)
+        .consume_gestures(|_me, app: &mut App, cx, gesture| groups::drag(app, cx, gesture))
+        .children((content(app), groups::ghost()))
 }
 
 /// Builds the window's content again under the same root, for a new theme (or language): the old
@@ -224,6 +228,7 @@ fn rebuild(app: &mut App, cx: &mut Cx) {
     let content = content(app);
     app.answers = keep;
     cx.add_child(app.root, content);
+    cx.add_child(app.root, groups::ghost());
     // The rows come with the next tick's sync, once the shell has put the new list in the window.
     app.session_key = (Vec::new(), Vec::new());
     app.seen = u64::MAX;
@@ -287,7 +292,7 @@ fn main_page(app: &mut App) -> Build<SkiaLayout> {
                     let filtered = !app.filter.trim().is_empty();
                     let none = (filtered || app.group != 0) && !app.sessions.iter().any(|s| shows(app, s)) && !app.inactive.iter().any(|s| shows_closed(app, s));
                     me.set_is_visible(none);
-                    me.set_text(if filtered { tr("No session matches.") } else { tr("No sessions here yet. Right-click one in another tab and choose Move to group.") });
+                    me.set_text(if filtered { tr("No session matches.") } else { tr("No sessions here yet. Drag one from another tab onto this one.") });
                 }),
                 section(tr("Recent")),
                 label("", 12).text_color(hex(pal().text_soft)).accessibility_role(Aria::TEXT).observe(|me, app: &App| me.set_text(recent(app))),
@@ -307,6 +312,7 @@ fn keys(app: &mut App, event: &KeyEvent, cx: &mut Cx) -> bool {
     match event.key {
         // It closed the menu (`popup_closed` hears of it a frame later): no more than that.
         "Escape" if event.handled && app.popup.is_some() => {}
+        "Escape" if groups::end_drag(app, cx) => {}
         "Escape" if !app.route.is_empty() => go_back(app, cx),
         "Escape" => return groups::escape(app, cx) || map::escape(app, cx) || clear_filter(app, cx),
         "ArrowLeft" => return gallery::step(app, cx, -1),
@@ -983,7 +989,7 @@ fn help_page() -> Build<SkiaScroll> {
             text(tr("Click a row to bring its terminal tab, or its VS Code window, to the front. Click a closed row to reopen it.")),
             text(tr("The session you clicked last stays chosen, with a bar at its left edge in the list: the map and the attachments open with it. Double-click a row to open the map for it.")),
             text(tr("Right-click a row (or the Menu key) for its menu: copy its name, its Answers, signals for when it finishes, a tint, closing it.")),
-            text(tr("Groups are the tabs over the list. Every session starts in General: + makes a group, Move to group in a row's menu fills it. Double-click a tab to rename it, right-click it for its color.")),
+            text(tr("Groups are the tabs over the list. Every session starts in General: + makes a group, and a session dragged onto a tab goes there (or use Move to group in its menu). Drag a tab, or press Shift and an arrow key, to reorder the groups. Double-click a tab to rename it, right-click it for its color.")),
             )),
             SkiaStack::new().spacing(6).children((
             heading(tr("Answers")),
@@ -2163,6 +2169,7 @@ fn status_words(s: &state::Session, unseen: bool) -> String {
 /// One session: status dot, name, note / what it waits for / folder, status and for how long.
 /// Left click: select its terminal tab. Right click / Menu key: copy its name, close it.
 fn session_row(pid: u32, name: String) -> Build<SkiaShape> {
+    let held = name.clone();
     let (focus, menu, tint) = (name.clone(), name.clone(), name.clone());
     let key = format!("p{pid}");
     let color = move |app: &App| {
@@ -2179,6 +2186,7 @@ fn session_row(pid: u32, name: String) -> Build<SkiaShape> {
             // Read out: the name, what it does now, where it runs.
             let Some(s) = app.session(pid) else { return };
             me.set_is_visible(shows(app, s));
+            me.set_opacity(if groups::carried(app, &s.name) { 0.45 } else { 1.0 });
             me.set_accessibility_is_pressed(Some(is_chosen(app, s.transcript_id(), &s.name)));
             let status = status_words(s, app.unseen.contains(&s.id));
             let place = if s.vscode {
@@ -2213,8 +2221,8 @@ fn session_row(pid: u32, name: String) -> Build<SkiaShape> {
         .accessibility_label(name.clone())
         .animation_tapped(SkiaTouchAnimation::Ripple)
         // Every button taps: remember which one pressed.
-        .consume_gestures(|_me, app: &mut App, _cx, gesture| {
-            app.button = gesture.button;
+        .consume_gestures(move |_me, app: &mut App, _cx, gesture| {
+            groups::press(app, &held, gesture);
             false
         })
         .on_tapped(move |_me, app: &mut App, cx| {
@@ -2321,6 +2329,7 @@ const AGENT_MARK: f32 = 12.33;
 
 /// A terminal session that is not running: gray, a click reopens it in a terminal tab.
 fn closed_row(id: String, name: String) -> Build<SkiaShape> {
+    let held = name.clone();
     let (reopen, menu, folder, tint, filter_id) = (id.clone(), id.clone(), id.clone(), name.clone(), id.clone());
     let (agent_id, codex_id, bar_id) = (id.clone(), id.clone(), id.clone());
     let key = format!("c{id}");
@@ -2333,6 +2342,7 @@ fn closed_row(id: String, name: String) -> Build<SkiaShape> {
         .observe(move |me, app: &App| {
             me.set_background_color(color(app));
             me.set_is_visible(app.inactive(&filter_id).is_some_and(|s| shows_closed(app, s)));
+            me.set_opacity(if app.inactive(&filter_id).is_some_and(|s| groups::carried(app, &s.label)) { 0.45 } else { 1.0 });
             me.set_accessibility_is_pressed(Some(app.inactive(&filter_id).is_some_and(|s| is_chosen(app, &s.id, &s.label))));
         })
         .on_hovered(move |me, app: &mut App, _cx, on| {
@@ -2345,8 +2355,8 @@ fn closed_row(id: String, name: String) -> Build<SkiaShape> {
         .accessibility_label(format!("{name}, {}", tr("closed")))
         .accessibility_hint(tr("Reopens it in a terminal"))
         .animation_tapped(SkiaTouchAnimation::Ripple)
-        .consume_gestures(|_me, app: &mut App, _cx, gesture| {
-            app.button = gesture.button;
+        .consume_gestures(move |_me, app: &mut App, _cx, gesture| {
+            groups::press(app, &held, gesture);
             false
         })
         .on_tapped(move |_me, app: &mut App, cx| {

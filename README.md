@@ -167,7 +167,9 @@ on top (the question asked last, the session that finished or closed last).
 
 **Groups** are colored tabs over the list, one per project for example. Every session starts in
 **General**, which is always there. **+** makes a group at once, with a name (Group1, Group2...) and a
-color of its own; **Move to group** in a session's menu fills it. Double-click a tab to rename it,
+color of its own. Drag a session onto a tab to put it in that group (onto **+** for a new one), or use
+**Move to group** in its menu. Drag a tab to another place to reorder the groups, or press Shift and an
+arrow key on it. Double-click a tab to rename it,
 right-click it to rename it, pick another color or delete it: its sessions go back to General. A raised
 hand on a tab says that somebody in that group waits for you. The filter searches all groups. Groups are
 kept by session name, as tints are, and a renamed session stays in its group.

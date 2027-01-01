@@ -297,7 +297,8 @@ fn clip(size: f32, bright: bool, session: impl Fn(&App) -> Option<Talk> + Clone 
     let mut icon = Handle::<SkiaSvg>::default();
     // The square and the icon, at rest and under the mouse.
     let look = move |on: bool| match (bright, on) {
-        (true, false) => (hex(0xF8FAFC), hex(0x1F2937)),
+        // The map shows through: the icon is there without drawing the eye.
+        (true, false) => (Color::from_argb(110, 0xF8, 0xFA, 0xFC), hex(0x111827)),
         (true, true) => (hex(pal().accent), Color::WHITE),
         (false, false) => (Color::TRANSPARENT, hex(pal().text_soft)),
         (false, true) => (hex(mix(pal().row_active, pal().hover_toward, pal().hover_control)), hex(pal().text)),

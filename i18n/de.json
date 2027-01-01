@@ -321,6 +321,6 @@
  "Delete group": "Gruppe löschen",
  "Color": "Farbe",
  "Name of the group": "Name der Gruppe",
- "No sessions here yet. Right-click one in another tab and choose Move to group.": "Noch keine Sitzungen hier. Rechtsklick auf eine in einem anderen Reiter, dann In Gruppe verschieben.",
- "Groups are the tabs over the list. Every session starts in General: + makes a group, Move to group in a row's menu fills it. Double-click a tab to rename it, right-click it for its color.": "Gruppen sind die Reiter über der Liste. Jede Sitzung beginnt in Allgemein: + legt eine Gruppe an, In Gruppe verschieben im Menü einer Zeile füllt sie. Doppelklick auf einen Reiter benennt ihn um, Rechtsklick ändert seine Farbe."
+ "No sessions here yet. Drag one from another tab onto this one.": "Noch keine Sitzungen hier. Zieh eine aus einem anderen Reiter auf diesen.",
+ "Groups are the tabs over the list. Every session starts in General: + makes a group, and a session dragged onto a tab goes there (or use Move to group in its menu). Drag a tab, or press Shift and an arrow key, to reorder the groups. Double-click a tab to rename it, right-click it for its color.": "Gruppen sind die Reiter über der Liste. Jede Sitzung beginnt in Allgemein: + legt eine Gruppe an, und eine auf einen Reiter gezogene Sitzung kommt dorthin (oder mit In Gruppe verschieben in ihrem Menü). Zieh einen Reiter oder drücke Umschalt und eine Pfeiltaste, um die Gruppen zu ordnen. Doppelklick auf einen Reiter benennt ihn um, Rechtsklick ändert seine Farbe."
 }
