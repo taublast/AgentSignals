@@ -829,7 +829,8 @@ const SUBMENU_MS: f32 = 200.0;
 /// The session menu's "Move to group": the groups open beside it, as in any menu, by the mouse
 /// resting on it, a click, Enter or the right arrow.
 pub fn move_item() -> Build<SkiaLayout> {
-    // The submenu opens below this point, the line's top right corner less the panel's own edge.
+    // The submenu opens beside the menu, its top level with this point: the line's top less the
+    // panel's own edge, so its first line is level with this one.
     let mut mark = Handle::<SkiaShape>::default();
     let corner = SkiaShape::new()
         .width_request(1)
@@ -886,7 +887,7 @@ fn open_submenu(app: &mut App, cx: &mut Cx, line: ControlId, mark: Handle<SkiaSh
     let items: Vec<_> = items.into_iter().map(|i| i.on_key_down(|_me, app: &mut App, cx, event| event.key == "ArrowLeft" && close_submenu(app, cx))).collect();
     let body = SkiaStack::new().accessibility_role(Aria::MENU).accessibility_label(tr("Move to group")).children(items);
     let panel = frame(230.0).on_hovered(|_me, app: &mut App, _cx, on| app.tabs.over = on).children(SkiaScroll::new().content(body));
-    app.tabs.submenu = Some((cx.open_popup_window(panel, mark, menu_window()), line));
+    app.tabs.submenu = Some((cx.open_popup_window(panel, mark, PopupWindowOptions { beside: true, ..menu_window() }), line));
 }
 
 pub fn close_submenu(app: &mut App, cx: &mut Cx) -> bool {
