@@ -72,17 +72,17 @@ two minutes after a message. A card's frame has the color of the agent's status.
 
 <img src="docs/looks.jpg" alt="Agent map in its five looks: Classic, Space, Pond, Nature and Circuit">
 
-**Chat** opens at the right of the list, too: right-click a session and choose **Chat**.
+**Chat** opens at the right of the list, too: click the speech bubble in a session's row.
 
-<img src="docs/chat.jpg" alt="Chat in Agent Signals: conversation of a session at the right of the list, with a permission card: Allow, Always allow and Deny">
+<img src="docs/chat.jpg" alt="Chat in Agent Signals: conversation of a session at the right of the list, with a permission request in its row: Allow, Always allow and Deny">
 
 - **Whole conversation**, for Claude Code and Codex sessions: what you wrote, the answers, messages from
   other agents. Work in between is one line, such as "Commands run: 2 · files changed: 1"; a click opens it.
 - **Write to the session** in the field below and press Enter.
-- **Allow, Always allow, Deny**: with **Answer permissions in the chat** on in Settings, a permission request of a
-  Claude Code session in a terminal shows as a card with the whole command. Claude Code asks in the
+- **Allow, Always allow, Deny**: with **Answer permissions here** on in Settings, a permission request of a
+  Claude Code session in a terminal shows in its row in the list, with the whole command, and in its chat. Claude Code asks in the
   terminal as well, and the first answer counts. **Always allow** is there when Claude Code offers
-  a rule, and the card says what the rule covers. Only your click in the app answers: agents cannot answer for you. Codex
+  a rule, and you see what the rule covers. Only your click in the app answers: agents cannot answer for you. Codex
   asks in its own window.
 
 **Settings**
@@ -434,7 +434,7 @@ Localhost only, no authentication: any local process can make it beep.
 - With **Connect agents**: adds an `agent-signals` MCP server to `~/.claude.json` and to Codex's
   `config.toml`. The **Hand sessions their messages** switches add hooks to `~/.claude/settings.json`
   and to Codex's `hooks.json`; turning them off removes them. Messages wait in `mailbox` in its folder
-  until read. **Answer permissions in the chat** adds a `PermissionRequest` hook to
+  until read. **Answer permissions here** adds a `PermissionRequest` hook to
   `~/.claude/settings.json`; turning it off removes it. To wake an idle Codex chat it runs `codex queue`.
 - Starts a terminal only when you reopen sessions: `wt` on Windows, Terminal.app on macOS.
 - Asks GitHub for the latest release at start, once a day and when you choose Check now (`api.github.com`, through the
@@ -444,5 +444,5 @@ Localhost only, no authentication: any local process can make it beep.
 
 ## License
 
-MIT, see [LICENSE](LICENSE). Open Sans (`assets/OpenSans-Regular.ttf`, `assets/OpenSans-Semibold.ttf`) is under the Apache License 2.0,
+MIT, see [LICENSE](LICENSE). Open Sans (`assets/OpenSans-Light.ttf`, `assets/OpenSans-Regular.ttf`, `assets/OpenSans-Semibold.ttf`) is under the Apache License 2.0,
 see [assets/OpenSans-LICENSE.txt](assets/OpenSans-LICENSE.txt).

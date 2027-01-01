@@ -52,9 +52,6 @@ pub struct Convo {
     ready: bool,
     /// The pieces shown whole, by their place.
     open: std::collections::HashSet<usize>,
-    pub request: Option<Request>,
-    /// When the card began to show this request.
-    asked_ms: u64,
     pub list: Handle<SkiaLayout>,
     pub scroll: Handle<SkiaScroll>,
 }
@@ -346,7 +343,7 @@ pub fn open(app: &mut App, cx: &mut Cx) {
 
 fn begin(app: &mut App, of: Talk) {
     read(Some(&of));
-    app.convo = Convo { request: if state::DEMO.load(Relaxed) { demo::request(&of.0) } else { None }, of: Some(of), ..Default::default() };
+    app.convo = Convo { of: Some(of), ..Default::default() };
 }
 
 /// The open chat shows this session's.
@@ -374,19 +371,33 @@ pub fn leave(app: &mut App, cx: &mut Cx) {
     map::show(app, cx, side);
 }
 
+/// The open requests, by their session, each with the time it began to show.
+pub type Asks = std::collections::HashMap<String, (Request, u64)>;
+
+/// Looks for new requests and drops the answered ones.
+pub fn look(app: &mut App) {
+    let demo = state::DEMO.load(Relaxed);
+    let mut asks = Asks::new();
+    for s in &app.sessions {
+        let found = if demo { demo::request(&s.id).filter(|_| s.status == "waiting") } else { ask::of(&s.id) };
+        if let Some(request) = found {
+            let since = app.asks.get(&s.id).filter(|a| a.0 == request).map_or_else(state::now_ms, |a| a.1);
+            asks.insert(s.id.clone(), (request, since));
+        }
+    }
+    app.asks = asks;
+}
+
+pub fn request<'a>(app: &'a App, s: &state::Session) -> Option<&'a Request> {
+    app.asks.get(&s.id).map(|a| &a.0)
+}
+
 /// Shows what came. Who reads the end stays at the end; who reads further up is not moved.
 pub fn refresh(app: &mut App, cx: &mut Cx) {
     if app.map.side != map::Side::Chat {
         return;
     }
     chat::follow(app, cx);
-    if !state::DEMO.load(Relaxed) {
-        let request = session(app).and_then(|s| ask::of(&s.id));
-        if request != app.convo.request {
-            app.convo.request = request;
-            app.convo.asked_ms = state::now_ms();
-        }
-    }
     let Some(new) = NEWS.lock().unwrap().1.take() else { return };
     let old = std::mem::replace(&mut app.convo.pieces, new);
     let first = !std::mem::replace(&mut app.convo.ready, true);
@@ -437,23 +448,25 @@ pub fn put(app: &mut App, cx: &mut Cx, by: By, text: &str) {
     end(app, cx, 220.0);
 }
 
-/// Only this: a real click on a button of the card. Nothing else answers a request.
-fn answer(app: &mut App, cx: &mut Cx, yes: bool, always: bool) {
+/// Only this: a real click on a button of a card. Nothing else answers a request.
+fn answer(app: &mut App, cx: &mut Cx, of: Talk, yes: bool, always: bool) {
     // A click meant for what was there a moment ago does not count for a request that just came in its place.
-    if state::now_ms().saturating_sub(app.convo.asked_ms) < 600 {
+    if app.asks.get(&of.0).is_none_or(|a| state::now_ms().saturating_sub(a.1) < 600) {
         return;
     }
-    let Some(request) = app.convo.request.take() else { return };
+    let Some((request, _)) = app.asks.remove(&of.0) else { return };
     if !state::DEMO.load(Relaxed) {
         ask::answer(request.id, yes, always);
         return;
     }
-    put(app, cx, By::You, match (yes, always) {
-        (true, false) => "Allowed once",
-        (true, true) => "Allowed, also from now on",
-        _ => "Denied",
-    });
-    let id = app.convo.of.as_ref().map(|t| t.0.clone());
+    let id = Some(of.0);
+    if app.convo.of.as_ref().map(|t| t.0.clone()) == id {
+        put(app, cx, By::You, match (yes, always) {
+            (true, false) => "Allowed once",
+            (true, true) => "Allowed, also from now on",
+            _ => "Denied",
+        });
+    }
     // The demo's agent goes on working.
     let mut st = app.shared.lock().unwrap();
     if let Some(s) = st.sessions.iter_mut().find(|s| Some(&s.id) == id.as_ref()) {
@@ -479,11 +492,6 @@ fn answer(app: &mut App, cx: &mut Cx, yes: bool, always: bool) {
 fn session(app: &App) -> Option<&state::Session> {
     let id = &app.convo.of.as_ref()?.0;
     app.sessions.iter().find(|s| s.transcript_id() == id)
-}
-
-/// Whether a real session waits for its user in its terminal.
-fn waits(app: &App) -> bool {
-    app.convo.request.is_none() && session(app).is_some_and(|s| s.status == "waiting")
 }
 
 pub fn panel(app: &mut App) -> Build<SkiaShape> {
@@ -573,8 +581,8 @@ fn terminal(app: &mut App) {
     }
 }
 
-fn wants(app: &App, r: &Request) -> String {
-    let name = app.convo.of.as_ref().map_or("", |t| t.1.as_str());
+/// What it asks for, in a few words.
+pub fn wants(name: &str, r: &Request) -> String {
     match r.tool.as_str() {
         "Bash" | "PowerShell" | "Monitor" => trf("{name} wants to run a command", &[("name", name)]),
         "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => trf("{name} wants to change a file", &[("name", name)]),
@@ -582,7 +590,16 @@ fn wants(app: &App, r: &Request) -> String {
     }
 }
 
-/// The switch in Settings and the card's offer.
+/// The same under its name.
+pub fn wants_to(r: &Request) -> String {
+    match r.tool.as_str() {
+        "Bash" | "PowerShell" | "Monitor" => tr("Wants to run a command").into(),
+        "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => tr("Wants to change a file").into(),
+        tool => trf("Wants to use {tool}", &[("tool", tool)]),
+    }
+}
+
+/// The switch in Settings and the cards' offer.
 pub fn permission_hook(app: &mut App, on: bool) {
     match hooks::set_permission(on) {
         Ok(()) => {
@@ -593,67 +610,87 @@ pub fn permission_hook(app: &mut App, on: bool) {
     }
 }
 
-/// What it needs from you: the request with its buttons, or the way to the terminal that asks.
+/// What a session needs from you, in the chat: the request with its buttons, or the way to the terminal that asks.
 fn card() -> Build<SkiaShape> {
-    let act = |text: &str, color: u32, hint: &str, tap: fn(&mut App, &mut Cx)| {
-        button(text, color).text_color(if color == pal().border { hex(pal().text) } else { Color::WHITE }).accessibility_role(Aria::BUTTON).accessibility_hint(hint).on_tapped(move |_me, app: &mut App, cx| tap(app, cx))
-    };
-    SkiaShape::new()
-        .fill_x()
+    ask(false, session)
         .margin((12, 10, 14, 0))
         .padding((14, 11, 14, 13))
-        .corner_radius(10)
         .background_color(hex(pal().row))
         .stroke_color(hex(pal().waiting))
         .stroke_width(1.55)
+}
+
+/// The same under its name in the list, where it is seen first. The row says what it wants and a click on it
+/// goes to the terminal: here are only the request and its buttons.
+pub fn row_card(pid: u32) -> Build<SkiaShape> {
+    ask(true, move |app: &App| app.session(pid)).margin((22, 9, 0, 2))
+}
+
+fn ask(row: bool, of: impl for<'a> Fn(&'a App) -> Option<&'a state::Session> + Copy + 'static) -> Build<SkiaShape> {
+    // A row has the color of these buttons, or a tint: they stand out from both.
+    let gray = if row { mix(pal().border, pal().text, 0.16) } else { pal().border };
+    let act = |text: &str, color: u32, hint: &str, tap: fn(&mut App, &mut Cx, Talk)| {
+        button(text, color).text_color(if color == gray { hex(pal().text) } else { Color::WHITE }).accessibility_role(Aria::BUTTON).accessibility_hint(hint).on_tapped(move |_me, app: &mut App, cx| {
+            if let Some(talk) = of(app).map(|s| (s.id.clone(), s.name.clone(), s.codex)) {
+                tap(app, cx, talk);
+            }
+        })
+    };
+    let request = move |app: &App| of(app).and_then(|s| request(app, s)).cloned();
+    let waits = move |app: &App| of(app).is_some_and(|s| self::request(app, s).is_none() && s.status == "waiting");
+    // Its requests can show here, and do not yet.
+    let offers = move |app: &App| waits(app) && !app.permission_hook && of(app).is_some_and(|s| s.interactive && !s.codex);
+    SkiaShape::new()
+        .fill_x()
+        .corner_radius(10)
         .accessibility_role(Aria::GROUP)
         .accessibility_live(Aria::LIVE_POLITE)
-        .observe(|me, app: &App| {
-            me.set_is_visible(app.convo.request.is_some() || waits(app));
-            me.set_accessibility_label(app.convo.request.as_ref().map_or(tr("Answer it in its terminal.").to_string(), |r| format!("{}: {}", wants(app, r), r.detail)));
+        .observe(move |me, app: &App| {
+            let (Some(s), asked) = (of(app), request(app)) else { return me.set_is_visible(false) };
+            me.set_is_visible(asked.is_some() || if row { offers(app) } else { waits(app) });
+            me.set_accessibility_label(asked.map_or(tr("Answer it in its terminal.").to_string(), |r| format!("{}: {}", wants(&s.name, &r), r.detail)));
         })
         .children((SkiaStack::new().fill_x().spacing(8).children((
-            SkiaRow::new().fill_x().spacing(8).children((
+            SkiaRow::new().fill_x().spacing(8).is_visible(!row).children((
                 label("✋", 15).vertical_options(LayoutOptions::Center),
-                label("", 14).fill_x().text_color(hex(pal().text)).vertical_options(LayoutOptions::Center).observe(|me, app: &App| {
-                    me.set_text(match (&app.convo.request, session(app)) {
-                        (Some(r), _) => wants(app, r),
-                        (_, Some(s)) if !s.waiting_for.is_empty() => format!("{}: {}", s.name, status_words(s, false)),
+                label("", 14).fill_x().text_color(hex(pal().text)).vertical_options(LayoutOptions::Center).observe(move |me, app: &App| {
+                    me.set_text(match (request(app), of(app)) {
+                        (Some(r), Some(s)) => wants(&s.name, &r),
                         (_, Some(s)) => format!("{}: {}", s.name, status_words(s, false)),
                         _ => String::new(),
                     });
                 }),
             )),
-            SkiaShape::new().fill_x().corner_radius(6).background_color(hex(mix(pal().row, 0x000000, if pal().bg > 0x808080 { 0.06 } else { 0.45 }))).padding((10, 8, 10, 8)).observe(|me, app: &App| me.set_is_visible(app.convo.request.is_some())).children((
+            SkiaShape::new().fill_x().corner_radius(6).background_color(hex(mix(pal().row, 0x000000, if pal().bg > 0x808080 { 0.06 } else { 0.45 }))).padding((10, 8, 10, 8)).observe(move |me, app: &App| me.set_is_visible(request(app).is_some())).children((
                 // The whole of it: nothing is allowed that cannot be read here.
                 SkiaScroll::new()
                     .fill_x()
-                    .maximum_height_request(170)
+                    .maximum_height_request(if row { 110 } else { 170 })
                     .scroll_bar(SkiaScrollBar::new().is_draggable(true).thickness(6))
                     .scroll_bar_thumb_color(hex(pal().scroll_thumb))
                     .scroll_bar_track_color(Color::new(pal().scroll_track))
-                    .content(label("", 13).fill_x().padding((0, 0, 10, 0)).text_color(hex(pal().answer)).observe(|me, app: &App| if let Some(r) = &app.convo.request { me.set_text(r.detail.clone()) })),
+                    .content(label("", 13).fill_x().padding((0, 0, 10, 0)).text_color(hex(pal().answer)).observe(move |me, app: &App| if let Some(r) = request(app) { me.set_text(r.detail) })),
             )),
-            label("", 12).fill_x().text_color(hex(pal().text_soft)).observe(|me, app: &App| {
-                let text = app.convo.request.as_ref().map_or(tr("Answer it in its terminal.").to_string(), |r| r.why.clone());
+            label("", 12).fill_x().text_color(hex(pal().text_soft)).observe(move |me, app: &App| {
+                let text = request(app).map_or(if row { String::new() } else { tr("Answer it in its terminal.").to_string() }, |r| r.why);
                 me.set_is_visible(!text.is_empty());
                 me.set_text(text);
             }),
-            SkiaRow::new().spacing(8).observe(|me, app: &App| me.set_is_visible(app.convo.request.is_some())).children((
-                act(tr("Allow"), 0x15803D, tr("Only this time"), |app, cx| answer(app, cx, true, false)),
-                act(tr("Always allow"), pal().border, tr("Also from now on"), |app, cx| answer(app, cx, true, true))
-                    .observe(|me, app: &App| me.set_is_visible(app.convo.request.as_ref().is_some_and(|r| !r.always.is_empty()))),
-                act(tr("Deny"), pal().border, tr("It goes on without it"), |app, cx| answer(app, cx, false, false)),
+            SkiaRow::new().spacing(8).observe(move |me, app: &App| me.set_is_visible(request(app).is_some())).children((
+                act(tr("Allow"), 0x15803D, tr("Only this time"), |app, cx, of| answer(app, cx, of, true, false)),
+                act(tr("Always allow"), gray, tr("Also from now on"), |app, cx, of| answer(app, cx, of, true, true))
+                    .observe(move |me, app: &App| me.set_is_visible(request(app).is_some_and(|r| !r.always.is_empty()))),
+                act(tr("Deny"), gray, tr("It goes on without it"), |app, cx, of| answer(app, cx, of, false, false)),
             )),
-            label("", 12).fill_x().text_color(hex(pal().text_soft)).observe(|me, app: &App| {
-                let rule = app.convo.request.as_ref().map_or("", |r| r.always.as_str());
+            label("", 12).fill_x().text_color(hex(pal().text_soft)).observe(move |me, app: &App| {
+                let rule = request(app).map_or(String::new(), |r| r.always);
                 me.set_is_visible(!rule.is_empty());
-                me.set_text(trf("Always allow covers: {rule}", &[("rule", rule)]));
+                me.set_text(trf("Always allow covers: {rule}", &[("rule", &rule)]));
             }),
-            SkiaRow::new().spacing(8).observe(|me, app: &App| me.set_is_visible(waits(app))).children((
-                act(tr("Open terminal"), pal().accent, "", |app, _cx| terminal(app)),
-                act(tr("Answer here from now on"), pal().border, tr("Adds a hook to Claude Code: its permission requests also show in the chat"), |app, _cx| permission_hook(app, true))
-                    .observe(|me, app: &App| me.set_is_visible(!app.permission_hook && session(app).is_some_and(|s| s.interactive && !s.codex))),
+            SkiaRow::new().spacing(8).observe(move |me, app: &App| me.set_is_visible(waits(app))).children((
+                act(tr("Open terminal"), pal().accent, "", |app, _cx, _of| terminal(app)).is_visible(!row),
+                act(tr("Answer here from now on"), gray, tr("Adds a hook to Claude Code: its permission requests also show here"), |app, _cx, _of| permission_hook(app, true))
+                    .observe(move |me, app: &App| me.set_is_visible(offers(app))),
             )),
         )),))
 }
@@ -684,7 +721,7 @@ fn cell() -> (Build<SkiaShape>, Handles) {
             .corner_radius(13)
             .background_color(hex(mix(pal().talk, pal().accent, 0.38)))
             .assign(&mut h.you)
-            .children((label("", 14).text_color(hex(pal().text)).assign(&mut h.mine),)),
+            .children((label("", 14).font_family(md::font()).text_color(hex(pal().text)).assign(&mut h.mine),)),
         md::rich(14).fill_x().assign(&mut h.agent),
         // Work and other agents' messages: a line that opens.
         SkiaShape::new()
@@ -712,7 +749,7 @@ fn cell() -> (Build<SkiaShape>, Handles) {
                         }
                     }),
                 )),
-                label("", 13).fill_x().max_lines(2).text_color(hex(pal().answer)).assign(&mut h.gist),
+                label("", 13).font_family(md::font()).fill_x().max_lines(2).text_color(hex(pal().answer)).assign(&mut h.gist),
                 md::rich(13).fill_x().assign(&mut h.whole),
             )),)),
     )));
@@ -863,6 +900,31 @@ mod tests {
             }
         };
         rest(&mut host, "click-list");
+        // The request is in its row already: answered there, no chat opened. Too early does not count.
+        let allow = find(&host, Aria::BUTTON, "Allow").expect("Allow in the row");
+        host.ui.state.asks.values_mut().for_each(|a| a.1 = state::now_ms());
+        click(&mut host, allow);
+        assert!(!host.ui.state.asks.is_empty());
+        host.ui.state.asks.values_mut().for_each(|a| a.1 = 0);
+        click(&mut host, allow);
+        rest(&mut host, "click-row-allowed");
+        assert!(host.ui.state.asks.is_empty() && find(&host, Aria::BUTTON, "Allow").is_none());
+        assert_eq!((host.ui.state.map.side, host.ui.state.sessions.iter().find(|s| s.name == "release").unwrap().status.as_str()), (map::Side::None, "busy"));
+        // Its chat button opens the chat, and closes it.
+        for side in [map::Side::Chat, map::Side::None] {
+            let at = find(&host, Aria::BUTTON, "Chat with release").expect("the chat button");
+            click(&mut host, at);
+            rest(&mut host, "click-button");
+            assert_eq!(host.ui.state.map.side, side);
+        }
+        // It asks again.
+        {
+            let mut st = host.ui.state.shared.lock().unwrap();
+            let s = st.sessions.iter_mut().find(|s| s.name == "release").unwrap();
+            (s.status, s.waiting_for) = ("waiting".into(), "Permission to tag 2.4".into());
+            st.version += 1;
+        }
+        rest(&mut host, "click-asks-again");
         let row = host.ui.accessibility_nodes().iter().find(|n| n.label.starts_with("release, ")).map(|n| n.rect.center()).expect("its row");
         host.right_click(row.x * 1.5, row.y * 1.5);
         rest(&mut host, "click-menu");
@@ -871,12 +933,12 @@ mod tests {
         rest(&mut host, "click-chat");
         // A click right after the card came does not count.
         let allow = find(&host, Aria::BUTTON, "Allow").expect("Allow");
-        host.ui.state.convo.asked_ms = state::now_ms();
+        host.ui.state.asks.values_mut().for_each(|a| a.1 = state::now_ms());
         click(&mut host, allow);
-        assert!(host.ui.state.convo.request.is_some());
-        host.ui.state.convo.asked_ms = 0;
+        assert!(!host.ui.state.asks.is_empty());
+        host.ui.state.asks.values_mut().for_each(|a| a.1 = 0);
         click(&mut host, allow);
-        assert!(host.ui.state.convo.request.is_none());
+        assert!(host.ui.state.asks.is_empty());
         rest(&mut host, "click-allowed");
         assert!(find(&host, Aria::BUTTON, "Allow").is_none(), "the card goes");
         assert_eq!(session(&host.ui.state).unwrap().status, "busy");
@@ -918,10 +980,12 @@ mod tests {
         };
         rest(&mut host, "chat-ask");
         let before = host.ui.state.convo.pieces.len();
-        assert!(before > 3 && host.ui.state.convo.request.is_some());
-        answer(&mut host.ui.state, &mut host.ui.tree.cx(), true, false);
+        assert!(before > 3 && !host.ui.state.asks.is_empty());
+        host.ui.state.asks.values_mut().for_each(|a| a.1 = 0);
+        let of = host.ui.state.convo.of.clone().unwrap();
+        answer(&mut host.ui.state, &mut host.ui.tree.cx(), of, true, false);
         rest(&mut host, "chat-allowed");
-        assert!(host.ui.state.convo.request.is_none());
+        assert!(host.ui.state.asks.is_empty());
         assert_eq!(host.ui.state.convo.pieces.len(), before + 3);
         assert_eq!(host.ui.state.convo.pieces[before].by, By::You);
         sync(&mut host.ui.state, &mut host.ui.tree.cx());

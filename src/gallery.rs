@@ -285,15 +285,20 @@ pub fn shrink(app: &mut App) {
 
 /// A session row's icon: it has pictures, and a click shows them.
 pub fn row_icon(pid: u32) -> Build<SkiaShape> {
-    clip(26.0, false, move |app| app.session(pid).map(|s| (s.transcript_id().to_string(), s.name.clone(), s.codex)))
+    clip(26.0, false, false, move |app| app.session(pid).map(|s| (s.transcript_id().to_string(), s.name.clone(), s.codex)))
+}
+
+/// Beside it: a click opens the session's chat, a second one closes it.
+pub fn chat_icon(pid: u32) -> Build<SkiaShape> {
+    clip(26.0, false, true, move |app| app.session(pid).map(|s| (s.transcript_id().to_string(), s.name.clone(), s.codex)))
 }
 
 /// The same on an agent of the map; `bright` on a planet or a flower.
 pub fn agent_icon(key: String, bright: bool) -> Build<SkiaShape> {
-    clip(22.0, bright, move |app| talk(app, &key))
+    clip(22.0, bright, false, move |app| talk(app, &key))
 }
 
-fn clip(size: f32, bright: bool, session: impl Fn(&App) -> Option<Talk> + Clone + 'static) -> Build<SkiaShape> {
+fn clip(size: f32, bright: bool, chat: bool, session: impl Fn(&App) -> Option<Talk> + Clone + 'static) -> Build<SkiaShape> {
     let mut icon = Handle::<SkiaSvg>::default();
     // The square and the icon, at rest and under the mouse.
     let look = move |on: bool| match (bright, on) {
@@ -303,7 +308,7 @@ fn clip(size: f32, bright: bool, session: impl Fn(&App) -> Option<Talk> + Clone 
         (false, false) => (Color::TRANSPARENT, hex(pal().text_soft)),
         (false, true) => (hex(mix(pal().row_active, pal().hover_toward, pal().hover_control)), hex(pal().text)),
     };
-    let picture = SkiaSvg::from_string(icons::PAPERCLIP).width_request(size * 0.58).height_request(size * 0.58).tint_color(look(false).1).center().assign(&mut icon);
+    let picture = SkiaSvg::from_string(if chat { icons::MESSAGE_CIRCLE } else { icons::PAPERCLIP }).width_request(size * 0.58).height_request(size * 0.58).tint_color(look(false).1).center().assign(&mut icon);
     let of = session.clone();
     SkiaShape::new()
         .corner_radius(if bright { size / 2.0 } else { 6.0 })
@@ -312,14 +317,14 @@ fn clip(size: f32, bright: bool, session: impl Fn(&App) -> Option<Talk> + Clone 
         .background_color(look(false).0)
         .vertical_options(LayoutOptions::Center)
         .accessibility_role(Aria::BUTTON)
-        .tooltip(tr("Attachments"))
+        .tooltip(if chat { tr("Chat") } else { tr("Attachments") })
         .observe(move |me, app: &App| {
             let Some((id, name, _)) = of(app) else {
                 me.set_is_visible(false);
                 return;
             };
-            me.set_is_visible(pictures::holds(&id));
-            me.set_accessibility_label(trf("Attachments of {name}", &[("name", &name)]));
+            me.set_is_visible(chat || pictures::holds(&id));
+            me.set_accessibility_label(if chat { trf("Chat with {name}", &[("name", &name)]) } else { trf("Attachments of {name}", &[("name", &name)]) });
         })
         .on_hovered(move |me, _app: &mut App, cx, on| {
             me.set_background_color(look(on).0);
@@ -336,8 +341,13 @@ fn clip(size: f32, bright: bool, session: impl Fn(&App) -> Option<Talk> + Clone 
             if app.button != MouseButton::Left {
                 return;
             }
-            if let Some((id, name, codex)) = session(app) {
-                show(app, cx, id, name, codex);
+            let Some(of) = session(app) else { return };
+            if !chat {
+                show(app, cx, of.0, of.1, of.2);
+            } else if app.map.side == map::Side::Chat && app.convo.of.as_ref().is_some_and(|t| t.0 == of.0) {
+                convo::leave(app, cx);
+            } else {
+                convo::show(app, cx, of);
             }
         })
         .children((picture,))

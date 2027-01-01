@@ -1,9 +1,9 @@
-<img src="https://raw.githubusercontent.com/taublast/AgentSignals/v1.3.0/docs/chat.jpg" alt="Chat: conversation of a session, with a permission card: Allow, Always allow and Deny">
+<img src="https://raw.githubusercontent.com/taublast/AgentSignals/v1.3.0/docs/chat.jpg" alt="Chat: conversation of a session, with a permission request in its row: Allow, Always allow and Deny">
 
 ## What's new
 
-- **Chat.** Right-click a session and choose Chat: its whole conversation opens in the app, for Claude Code and Codex.
-- **Allow or Deny from the app.** Turn on "Answer permissions in the chat" in Settings, and permission requests of Claude Code sessions show as a card with the whole command. Always allow is one click, too. Claude Code still asks in the terminal, and the first answer counts.
+- **Chat.** Click the speech bubble in a session's row: its whole conversation opens in the app, for Claude Code and Codex.
+- **Allow or Deny right in the list.** Turn on "Answer permissions here" in Settings, and permission requests of Claude Code sessions show in their rows, with the whole command. Always allow is one click, too. Claude Code still asks in the terminal, and the first answer counts.
 - **Write to a session** right under its conversation.
 - **Groups.** Colored tabs over the list, like dividers of an organizer: one per project, for example. **+** makes a group at once. Drag sessions onto a tab to fill it, drag tabs to put them in your order, and rename or recolor a group whenever you like. A raised hand on a tab shows where somebody waits for you.
 - **Codex chats wake up more reliably** when a message arrives for them.

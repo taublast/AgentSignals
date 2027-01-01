@@ -95,6 +95,8 @@ struct App {
     unseen: std::collections::HashSet<String>,
     /// Background tasks still running per session id (only sessions with some).
     tasks: std::collections::HashMap<String, usize>,
+    /// What sessions ask a yes for.
+    asks: convo::Asks,
     /// A newer release, and the version put off with Later: the banner shows the first unless it is the second.
     update: Option<update::Update>,
     skipped_update: String,
@@ -128,7 +130,7 @@ struct App {
     deliver_hooks: bool,
     /// The same hooks in Codex's settings.
     deliver_codex_hooks: bool,
-    /// The hook that brings permission requests to the chat, also in those settings.
+    /// The hook that brings permission requests here, also in those settings.
     permission_hook: bool,
     wake_codex: bool,
     wake_claude: bool,
@@ -882,8 +884,8 @@ fn settings_page(app: &mut App) -> Build<SkiaShape> {
                 },
             ),
             setting_switch(
-                tr("Answer permissions in the chat"),
-                tr("Adds a hook to Claude Code: when a session in a terminal asks for a permission, its chat here shows what it wants with Allow and Deny. The terminal asks too, the first answer counts, and only your click answers."),
+                tr("Answer permissions here"),
+                tr("Adds a hook to Claude Code: when a session in a terminal asks for a permission, its row in the list shows what it wants with Allow and Deny. The terminal asks too, the first answer counts, and only your click answers."),
                 |app| app.permission_hook,
                 |app, _cx, on| convo::permission_hook(app, on),
             ),
@@ -2241,7 +2243,7 @@ fn session_row(pid: u32, name: String) -> Build<SkiaShape> {
             open_menu(app, cx, Menu { name: menu.clone(), pid, closed: None, at: at.location, confirm: false, modes: false });
             true
         })
-        .children((
+        .children((SkiaStack::new().fill_x().spacing(0).children((SkiaLayer::new().fill_x().children((
             chosen_bar(move |app| app.session(pid).is_some_and(|s| is_chosen(app, s.transcript_id(), &s.name))),
             SkiaShape::new()
                 .corner_radius(5)
@@ -2254,7 +2256,7 @@ fn session_row(pid: u32, name: String) -> Build<SkiaShape> {
                     let unseen = app.unseen.contains(&s.id) && s.status != "question";
                     me.set_background_color(if unseen { hex(pal().finished) } else { status_color(&s.status) });
                 }),
-            SkiaStack::new().margin((22, 0, 84, 0)).spacing(2).children((
+            SkiaStack::new().margin((22, 0, 112, 0)).spacing(2).children((
                 SkiaRow::new().spacing(6).children((
                     agent_mark(false).observe(move |me, app: &App| me.set_is_visible(app.session(pid).is_some_and(|s| !s.codex))),
                     agent_mark(true).observe(move |me, app: &App| me.set_is_visible(app.session(pid).is_some_and(|s| s.codex))),
@@ -2282,7 +2284,9 @@ fn session_row(pid: u32, name: String) -> Build<SkiaShape> {
                     let Some(s) = app.session(pid) else { return };
                     let note = app.notes.get(&s.name.to_lowercase()).map_or("", |n| n.as_str());
                     let tasks = app.tasks.get(s.transcript_id()).copied().unwrap_or(0);
-                    let text = if !note.is_empty() {
+                    let text = if let Some(r) = convo::request(app, s) {
+                        convo::wants_to(r)
+                    } else if !note.is_empty() {
                         note.to_string()
                     } else if tasks > 0 && s.status == "background" {
                         trf("{count} background tasks running", &[("count", &tasks.to_string())])
@@ -2300,6 +2304,7 @@ fn session_row(pid: u32, name: String) -> Build<SkiaShape> {
             )),
             // Left of the status, at the same place in every row.
             gallery::row_icon(pid).horizontal_options(LayoutOptions::End).margin((0, 0, 54, 0)),
+            gallery::chat_icon(pid).horizontal_options(LayoutOptions::End).margin((0, 0, 82, 0)),
             SkiaRow::new().spacing(4).horizontal_options(LayoutOptions::End).vertical_options(LayoutOptions::Center).children((
                 // A question: a speech bubble with a question mark, in the question's blue.
                 SkiaSvg::from_string(icons::MESSAGE_CIRCLE_QUESTION)
@@ -2320,7 +2325,7 @@ fn session_row(pid: u32, name: String) -> Build<SkiaShape> {
                     me.set_text(format!("{icon}{}", state::age(app.now.saturating_sub(s.since_ms))));
                 }),
             )),
-        ))
+        )), convo::row_card(pid))),))
 }
 
 /// Which program a row's session runs in: Claude Code (an asterisk in Claude's orange) or Codex (a
@@ -2580,6 +2585,7 @@ fn sync(app: &mut App, cx: &mut Cx) {
             app.seen = u64::MAX;
         }
     }
+    convo::look(app);
 }
 
 /// The window. Every SkiaButton is a button for screen readers and the keyboard (the engine gives
@@ -2589,6 +2595,9 @@ fn ui(app: App) -> Ui<App> {
     // Bold has a face of its own: one made from the regular face is weak on macOS.
     ui.fonts.add("Default", include_bytes!("../assets/OpenSans-Regular.ttf"));
     ui.fonts.add_weight("Default", 600, include_bytes!("../assets/OpenSans-Semibold.ttf"));
+    // What people and agents write is lighter than the window's own words.
+    ui.fonts.add("Chat", include_bytes!("../assets/OpenSans-Light.ttf"));
+    ui.fonts.add_weight("Chat", 600, include_bytes!("../assets/OpenSans-Semibold.ttf"));
     ui
 }
 
@@ -2779,6 +2788,7 @@ fn open_window() {
             tabs: Default::default(),
             unseen: Default::default(),
             tasks: Default::default(),
+            asks: Default::default(),
             hovered: None,
             shell: Handle::default(),
             route: String::new(),
@@ -2879,6 +2889,7 @@ mod menu_keys {
             tabs: Default::default(),
             unseen: Default::default(),
             tasks: Default::default(),
+            asks: Default::default(),
             hovered: None,
             shell: Handle::default(),
             route: String::new(),
