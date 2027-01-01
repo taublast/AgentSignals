@@ -14,7 +14,7 @@
 
 **Windows:** `agentsignals-1.3.0-windows-x64.exe` (most PCs) or `agentsignals-1.3.0-windows-arm64.exe` (ARM laptops such as Snapdragon) is a single file with no installer: run it from any folder. It is not code-signed, so Windows SmartScreen asks once. Click **More info**, then **Run anyway**.
 
-**macOS:** the easiest way is **Update and restart** inside Agent Signals: it installs this version with no extra steps. For a fresh download, unzip `AgentSignals-1.3.0-macos-universal.zip` and move **Agent Signals** to Applications. When asked, allow it to control Terminal and to show notifications; to bring VS Code windows forward, switch Agent Signals on under **System Settings > Privacy & Security > Accessibility**. It runs on Apple Silicon and Intel Macs.
+**macOS:** the easiest way is **Update and restart** inside Agent Signals: it installs this version with no extra steps. For a fresh download, unzip `AgentSignals-1.3.0-macos-universal.zip` and move **Agent Signals** to Applications. When asked, allow it to control Terminal and to show notifications; to bring VS Code windows forward, and to write to a session while Claude Code shows a suggestion, switch Agent Signals on under **System Settings > Privacy & Security > Accessibility**. It runs on Apple Silicon and Intel Macs.
 
 Both need Claude Code or the Codex CLI installed. Selecting, closing and reopening terminal tabs needs Windows Terminal on Windows and Terminal.app on macOS.
 
