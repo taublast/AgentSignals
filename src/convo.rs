@@ -104,6 +104,12 @@ fn waiting(app: &App, index: usize) -> Option<&Wait> {
     app.waits.get(&app.convo.of.as_ref()?.0)?.get(index.checked_sub(first)?)
 }
 
+/// What stands below a message on its way.
+fn way(app: &App, index: usize) -> Option<&'static str> {
+    let wait = waiting(app, index).filter(|w| !w.id.as_ref().is_some_and(|id| app.map.has_read(id)))?;
+    Some(if wait.id.is_some() { tr("unread") } else { tr("Sending…") })
+}
+
 /// The reader's turn and what it read since the last look: the pieces so far, whole.
 static NEWS: Mutex<(u64, Option<Vec<Piece>>)> = Mutex::new((0, None));
 
@@ -701,8 +707,9 @@ fn ask(row: bool, of: impl for<'a> Fn(&'a App) -> Option<&'a state::Session> + C
     };
     let request = move |app: &App| of(app).and_then(|s| request(app, s)).cloned();
     let waits = move |app: &App| of(app).is_some_and(|s| self::request(app, s).is_none() && s.status == "waiting");
-    // Its requests can show here, and do not yet.
-    let offers = move |app: &App| waits(app) && !app.permission_hook && of(app).is_some_and(|s| s.interactive && !s.codex);
+    // A permission only its terminal asks for: it began before the requests showed here.
+    let elsewhere = move |app: &App| waits(app) && of(app).is_some_and(|s| s.interactive && !s.codex && s.waiting_for.to_lowercase().contains("permission"));
+    let offers = move |app: &App| elsewhere(app) && !app.permission_hook;
     SkiaShape::new()
         .fill_x()
         .corner_radius(10)
@@ -710,7 +717,7 @@ fn ask(row: bool, of: impl for<'a> Fn(&'a App) -> Option<&'a state::Session> + C
         .accessibility_live(Aria::LIVE_POLITE)
         .observe(move |me, app: &App| {
             let (Some(s), asked) = (of(app), request(app)) else { return me.set_is_visible(false) };
-            me.set_is_visible(asked.is_some() || if row { offers(app) } else { waits(app) });
+            me.set_is_visible(asked.is_some() || if row { elsewhere(app) } else { waits(app) });
             me.set_accessibility_label(asked.map_or(tr("Answer it in its terminal.").to_string(), |r| format!("{}: {}", wants(&s.name, &r), r.detail)));
         })
         .children((SkiaStack::new().fill_x().spacing(8).children((
@@ -735,7 +742,15 @@ fn ask(row: bool, of: impl for<'a> Fn(&'a App) -> Option<&'a state::Session> + C
                     .content(label("", 13).fill_x().padding((0, 0, 10, 0)).text_color(hex(pal().answer)).observe(move |me, app: &App| if let Some(r) = request(app) { me.set_text(r.detail) })),
             )),
             label("", 12).fill_x().text_color(hex(pal().text_soft)).observe(move |me, app: &App| {
-                let text = request(app).map_or(if row { String::new() } else { tr("Answer it in its terminal.").to_string() }, |r| r.why);
+                let text = request(app).map_or_else(
+                    || match (elsewhere(app), app.permission_hook) {
+                        (true, false) => tr("Answer this one in its terminal. The next ones can show Allow and Deny here."),
+                        (true, true) => tr("Answer this one in its terminal. The next ones show Allow and Deny here."),
+                        _ => tr("Answer it in its terminal."),
+                    }
+                    .to_string(),
+                    |r| r.why,
+                );
                 me.set_is_visible(!text.is_empty());
                 me.set_text(text);
             }),
@@ -751,9 +766,9 @@ fn ask(row: bool, of: impl for<'a> Fn(&'a App) -> Option<&'a state::Session> + C
                 me.set_is_visible(!rule.is_empty());
                 me.set_text(trf("Always allow covers: {rule}", &[("rule", &rule)]));
             }),
-            SkiaRow::new().spacing(8).observe(move |me, app: &App| me.set_is_visible(waits(app))).children((
-                act(tr("Open terminal"), pal().accent, "", |app, _cx, _of| terminal(app)).is_visible(!row),
-                act(tr("Answer here from now on"), gray, tr("Adds a hook to Claude Code: its permission requests also show here"), |app, _cx, _of| permission_hook(app, true))
+            SkiaWrap::new().fill_x().spacing(8).observe(move |me, app: &App| me.set_is_visible(waits(app))).children((
+                act(tr("Open terminal"), pal().accent, "", |app, _cx, of| drop(app.tx.send(Cmd::Focus(of.1)))),
+                act(tr("Ask me here next time"), gray, tr("Adds a hook to Claude Code: its permission requests also show here"), |app, _cx, _of| permission_hook(app, true))
                     .observe(move |me, app: &App| me.set_is_visible(offers(app))),
             )),
         )),))
@@ -765,6 +780,7 @@ struct Handles {
     row: Handle<SkiaShape>,
     you: Handle<SkiaShape>,
     mine: Handle<SkiaLabel>,
+    way: Handle<SkiaLabel>,
     agent: Handle<SkiaRichLabel>,
     fold: Handle<SkiaShape>,
     mark: Handle<SkiaSvg>,
@@ -787,12 +803,10 @@ fn cell() -> (Build<SkiaShape>, Handles) {
             .assign(&mut h.you)
             .children((label("", 14).font_family(md::font()).text_color(hex(pal().text)).assign(&mut h.mine),)),
         label("", 12).horizontal_options(LayoutOptions::End).margin((0, 0, 4, 2)).text_color(hex(pal().text_soft)).observe(move |me, app: &App| {
-            let wait = waiting(app, own.get()).filter(|w| !w.id.as_ref().is_some_and(|id| app.map.has_read(id)));
-            me.set_is_visible(wait.is_some());
-            if let Some(wait) = wait {
-                me.set_text(if wait.id.is_some() { tr("unread") } else { tr("Sending…") });
-            }
-        }),
+            let way = way(app, own.get());
+            me.set_is_visible(way.is_some());
+            me.set_text(way.unwrap_or_default());
+        }).assign(&mut h.way),
         md::rich(14).fill_x().assign(&mut h.agent),
         // Work and other agents' messages: a line that opens.
         SkiaShape::new()
@@ -844,6 +858,12 @@ fn bind(h: &Handles, app: &App, row: usize, cx: &mut Cx) {
     }
     if let Some(mut me) = cx.get_mut(h.mine) {
         me.set_text(if piece.by == By::You { piece.text.clone() } else { String::new() });
+    }
+    // Here too: the row has its full height before the chat scrolls to it.
+    if let Some(mut me) = cx.get_mut(h.way) {
+        let way = way(app, index);
+        me.set_is_visible(way.is_some());
+        me.set_text(way.unwrap_or_default());
     }
     if let Some(mut me) = cx.get_mut(h.agent) {
         me.set_is_visible(piece.by == By::Agent);
@@ -1001,6 +1021,21 @@ mod tests {
             rest(&mut host, "click-button");
             assert_eq!(host.ui.state.map.side, side);
         }
+        // A permission only the terminal asks for: the row says so and leads there.
+        let mobile = |host: &drawnui::testing::Headless<App>, status: &str, what: &str| {
+            let mut st = host.ui.state.shared.lock().unwrap();
+            let s = st.sessions.iter_mut().find(|s| s.name == "mobile").unwrap();
+            (s.status, s.waiting_for) = (status.into(), what.into());
+            st.version += 1;
+        };
+        mobile(&host, "waiting", "permission prompt");
+        for on in [false, true] {
+            host.ui.state.permission_hook = on;
+            rest(&mut host, if on { "click-elsewhere-on" } else { "click-elsewhere" });
+            assert!(find(&host, Aria::BUTTON, "Open terminal").is_some());
+            assert_eq!(find(&host, Aria::BUTTON, "Ask me here next time").is_none(), on);
+        }
+        mobile(&host, "busy", "");
         // It asks again.
         {
             let mut st = host.ui.state.shared.lock().unwrap();
@@ -1120,6 +1155,11 @@ mod tests {
             assert!((offset + all - high).abs() < 2.0, "{name}: at {offset} of {all}, {high} high");
         }
         assert_eq!(host.ui.state.convo.start, 299 - PAGE);
+        // A message on its way shows whole, with the line below it.
+        wrote(&mut host.ui.state, &mut host.ui.tree.cx(), &id, "And one more");
+        rest(&mut host, "chat-long-sending");
+        let (offset, all, high) = gap(&mut host);
+        assert!((offset + all - high).abs() < 2.0, "sending: at {offset} of {all}, {high} high");
         if let Ok(path) = std::env::var("CHAT_REAL") {
             let (mut from, mut pieces) = (None, Vec::new());
             let begun = std::time::Instant::now();
