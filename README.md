@@ -13,6 +13,8 @@ through tabs to find out.
 - **Closed sessions come back**: closed a tab by mistake or rebooted? Each closed session stays in
   the list, and one click reopens it in its terminal, with its conversation, folder and permission
   mode. After a reboot, one click reopens them all.
+- **Groups**: colored tabs over the list, one per project for example. Drag sessions onto a tab, drag tabs
+  into your order; a raised hand on a tab shows where somebody waits for you.
 - **Know when one finishes**: right-click a session and turn on what you want: a spoken
   "api-server finished", a sound, a notification, a flashing taskbar or Dock icon.
 - **Jump to it**: click a session to bring its terminal tab to the front, or its VS Code window
@@ -70,17 +72,23 @@ two minutes after a message. A card's frame has the color of the agent's status.
 
 <img src="docs/looks.jpg" alt="Agent map in its five looks: Classic, Space, Pond, Nature and Circuit">
 
-**Chat** opens at the right of the list, too: right-click a session and choose **Chat**.
+**Chat** opens at the right of the list, too: click the speech bubble in a session's row.
 
-<img src="docs/chat.jpg" alt="Chat in Agent Signals: conversation of a session at the right of the list, with a permission card: Allow, Always allow and Deny">
+<img src="docs/chat.jpg" alt="Chat in Agent Signals: conversation of a session at the right of the list, with a permission request in its row: Allow, Always allow and Deny">
 
 - **Whole conversation**, for Claude Code and Codex sessions: what you wrote, the answers, messages from
   other agents. Work in between is one line, such as "Commands run: 2 · files changed: 1"; a click opens it.
-- **Write to the session** in the field below and press Enter.
-- **Allow, Always allow, Deny**: with **Answer permissions in the chat** on in Settings, a permission request of a
-  Claude Code session in a terminal shows as a card with the whole command. Claude Code asks in the
+- **Write to the session** in the field below and press Enter. Your words are typed at the empty
+  prompt of an idle Claude Code session, so they reach it as your own. A line you left half-written there stays
+  as it is, and a working session gets your message when its turn ends. On macOS this works in Terminal.app;
+  there a message with a line over 700 characters (500 in Cyrillic) or more than 30 lines goes through the
+  session's inbox. So does a message while Claude Code shows a suggestion in the prompt, unless Agent
+  Signals has the [Accessibility permission](#macos) and the window is on the desktop you see: only then
+  it can tell a suggestion from a line you wrote.
+- **Allow, Always allow, Deny**: with **Answer permissions here** on in Settings, a permission request of a
+  Claude Code session in a terminal shows in its row in the list, with the whole command, and in its chat. Claude Code asks in the
   terminal as well, and the first answer counts. **Always allow** is there when Claude Code offers
-  a rule, and the card says what the rule covers. Only your click in the app answers: agents cannot answer for you. Codex
+  a rule, and you see what the rule covers. Only your click in the app answers: agents cannot answer for you. Codex
   asks in its own window.
 
 **Settings**
@@ -134,7 +142,7 @@ on top (the question asked last, the session that finished or closed last).
   Claude Code panel: a click brings that VS Code window to the front.
 - **Right-click** a row (or the Menu key):
   - **📋 Copy name**: the session's name, to paste into a message to it or to another agent.
-  - **🗨 Chat**: the session's conversation at the right of the list.
+  - **Chat**: the session's conversation at the right of the list.
   - **📨 Send a message**: a field to write to it.
   - **💬 Answers**: every question you asked in the session with the start of Claude's answer,
     newest first, and a search over both. Click one to read the whole answer, select or copy it, or go
@@ -151,6 +159,7 @@ on top (the question asked last, the session that finished or closed last).
   - **🔐 Permission mode**: Manual, Accept edits, Plan, Auto or Bypass permissions. A running
     session restarts in its tab in that mode (a reply in progress stops); a closed one reopens in it.
     Sessions reopen in the mode they last ran in anyway.
+  - **🗂 Move to group**: puts the session in a group (see Groups), an existing or a new one.
   - **🎨 Tint**: opens a palette next to the menu; the color you pick tints the session's row (None
     takes it off). Tints are kept by session name, so a reopened session or a new one with the same
     name gets it back.
@@ -159,10 +168,21 @@ on top (the question asked last, the session that finished or closed last).
 
   Each signal item turns into "Stop ..." once it is on; choose it again to turn it off.
 
-  On a closed session the menu has **📋 Copy name**, **💬 Answers**, **🔄 Reopen**, **🔐 Permission mode**, **🎨 Tint** and **🗑 Remove** (takes it off the list;
+  On a closed session the menu has **📋 Copy name**, **💬 Answers**, **🔄 Reopen**, **🔐 Permission mode**, **🗂 Move to group**, **🎨 Tint** and **🗑 Remove** (takes it off the list;
   the conversation itself stays, `claude --resume` still finds it).
 
   Codex sessions have the same menu without Answers and Permission mode.
+
+<img src="docs/groups.jpg" alt="Groups in Agent Signals: colored tabs over the list, a session being dragged onto another tab" width="400">
+
+**Groups** are colored tabs over the list, one per project for example. Every session starts in
+**General**, which is always there. **+** makes a group at once, with a name (Group1, Group2...) and a
+color of its own. Drag a session onto a tab to put it in that group (onto **+** for a new one), or use
+**Move to group** in its menu. Drag a tab to another place to reorder the groups, or press Shift and an
+arrow key on it. Double-click a tab to rename it, right-click it to rename it, pick another color or
+delete it: its sessions go back to General. A raised hand on a tab says that somebody in that group waits
+for you. The filter searches all groups. Groups are kept by session name, as tints are, and a renamed
+session stays in its group.
 
 **Closed sessions** stay in the list when you close their terminal, until you remove them. Only
 sessions that run in a terminal are kept, and only once they have a conversation (a session closed
@@ -321,10 +341,13 @@ under **System Settings > Privacy & Security**:
 - **Automation > Terminal** — for clicking a row (focus its tab), Close session, and reopening a
   session. Refused, those say so under Recent instead of failing quietly; the list and every signal
   keep working. You can grant it later.
-- **Accessibility** — only for clicking a VS Code session's row, to bring its window to the front.
+- **Accessibility** — for clicking a VS Code session's row, to bring its window to the front.
   VS Code is not scriptable and no other permission can both find the window with that folder open
   and raise it. Asked for the first time such a row is clicked; refused, the row says so under
-  Recent and nothing else changes.
+  Recent and nothing else changes. The same permission lets a message from a chat be typed while
+  Claude Code shows a suggestion in the prompt: Agent Signals then reads where the cursor stands in
+  that Terminal.app window. It never asks for the permission for that; switch it on in System
+  Settings if you want it.
 - **Notifications** — for the notification signal; they show under Agent Signals' name.
 
 What differs from Windows:
@@ -413,15 +436,18 @@ Localhost only, no authentication: any local process can make it beep.
   each session's transcript, its first lines (start folder), its last lines (permission mode) and,
   for a session without a name of its own, its title. The Agent map also reads the messages
   sessions sent each other there, and the attachments of the agent you click; the chat reads the conversation of its session.
-- Writes `rules.json`, `settings.json` (row tints, theme, language, the look of the map, the Settings switches, the version you chose Later for), `pins.json` (pinned answers, with their text), `sessions.json` (the terminal sessions; closed ones stay until you remove
+- Writes `rules.json`, `settings.json` (row tints, groups, theme, language, the look of the map, the Settings switches, the version you chose Later for), `pins.json` (pinned answers, with their text), `sessions.json` (the terminal sessions; closed ones stay until you remove
   them) and, after a crash, `crash.log` in its folder (`%APPDATA%\AgentSignals` on Windows,
   `~/Library/Application Support/AgentSignals` on macOS). On Windows it registers the notification
   AUMID under `HKCU\Software\Classes\AppUserModelId\AgentSignals`.
 - With **Connect agents**: adds an `agent-signals` MCP server to `~/.claude.json` and to Codex's
   `config.toml`. The **Hand sessions their messages** switches add hooks to `~/.claude/settings.json`
   and to Codex's `hooks.json`; turning them off removes them. Messages wait in `mailbox` in its folder
-  until read. **Answer permissions in the chat** adds a `PermissionRequest` hook to
+  until read. **Answer permissions here** adds a `PermissionRequest` hook to
   `~/.claude/settings.json`; turning it off removes it. To wake an idle Codex chat it runs `codex queue`.
+- Types what you write in a chat into that session's terminal, when its prompt is empty (on macOS in
+  Terminal.app, without bringing its window to the front). It types
+  only your own messages; messages of agents go through their inbox.
 - Starts a terminal only when you reopen sessions: `wt` on Windows, Terminal.app on macOS.
 - Asks GitHub for the latest release at start, once a day and when you choose Check now (`api.github.com`, through the
   system's `curl`), and downloads it from GitHub when you choose Update and restart: GitHub sees
@@ -430,5 +456,5 @@ Localhost only, no authentication: any local process can make it beep.
 
 ## License
 
-MIT, see [LICENSE](LICENSE). Open Sans (`assets/OpenSans-Regular.ttf`, `assets/OpenSans-Semibold.ttf`) is under the Apache License 2.0,
+MIT, see [LICENSE](LICENSE). Open Sans (`assets/OpenSans-Light.ttf`, `assets/OpenSans-Regular.ttf`, `assets/OpenSans-Semibold.ttf`) is under the Apache License 2.0,
 see [assets/OpenSans-LICENSE.txt](assets/OpenSans-LICENSE.txt).

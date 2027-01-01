@@ -2,9 +2,16 @@
 
 use super::*;
 
+/// What people and agents write is lighter than the window's own words. Dark text on a light page is
+/// thinner already: there it stays as it is.
+pub fn font() -> &'static str {
+    if theme::is_dark() { "Chat" } else { "Default" }
+}
+
 /// A formatted text in the window's colors; its web links open in the browser.
 pub fn rich(size: i32) -> Build<SkiaRichLabel> {
     SkiaRichLabel::new("")
+        .font_family(font())
         .font_size(size)
         .text_color(hex(pal().answer))
         .paragraph_spacing(0.45)

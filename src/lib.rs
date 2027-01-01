@@ -17,6 +17,7 @@ mod http;
 mod hub;
 mod graph;
 mod map;
+mod groups;
 mod md;
 mod mcp;
 mod i18n;
@@ -27,6 +28,7 @@ mod platform;
 mod state;
 mod theme;
 mod traffic;
+mod typing;
 mod turn;
 mod update;
 mod worker;
@@ -86,10 +88,18 @@ struct App {
     tints: HashMap<String, u32>,
     /// Sessions pinned to the top (lowercase names).
     pinned: std::collections::BTreeSet<String>,
+    groups: Vec<groups::Group>,
+    /// The open tab: a group's id, 0 for General.
+    group: u32,
+    tabs: groups::Tabs,
     /// Ids of sessions that finished and were not clicked since: their dots are red.
     unseen: std::collections::HashSet<String>,
     /// Background tasks still running per session id (only sessions with some).
     tasks: std::collections::HashMap<String, usize>,
+    /// What sessions ask a yes for.
+    asks: convo::Asks,
+    /// Messages written here that no conversation has yet.
+    waits: convo::Waits,
     /// A newer release, and the version put off with Later: the banner shows the first unless it is the second.
     update: Option<update::Update>,
     skipped_update: String,
@@ -123,7 +133,7 @@ struct App {
     deliver_hooks: bool,
     /// The same hooks in Codex's settings.
     deliver_codex_hooks: bool,
-    /// The hook that brings permission requests to the chat, also in those settings.
+    /// The hook that brings permission requests here, also in those settings.
     permission_hook: bool,
     wake_codex: bool,
     wake_claude: bool,
@@ -205,7 +215,11 @@ impl App {
 }
 
 fn build(app: &mut App) -> Build<SkiaLayout> {
-    SkiaLayer::new().fill().assign(&mut app.root).children((content(app),))
+    SkiaLayer::new()
+        .fill()
+        .assign(&mut app.root)
+        .consume_gestures(|_me, app: &mut App, cx, gesture| groups::drag(app, cx, gesture))
+        .children((content(app), groups::ghost()))
 }
 
 /// Builds the window's content again under the same root, for a new theme (or language): the old
@@ -219,6 +233,7 @@ fn rebuild(app: &mut App, cx: &mut Cx) {
     let content = content(app);
     app.answers = keep;
     cx.add_child(app.root, content);
+    cx.add_child(app.root, groups::ghost());
     // The rows come with the next tick's sync, once the shell has put the new list in the window.
     app.session_key = (Vec::new(), Vec::new());
     app.seen = u64::MAX;
@@ -253,7 +268,7 @@ fn content(app: &mut App) -> Build<SkiaLayout> {
 
 /// The list: the filter and the header icons, the sessions, the status bar.
 fn main_page(app: &mut App) -> Build<SkiaLayout> {
-    SkiaGrid::new().fill().column_definitions("*").row_definitions("Auto, *, Auto").row_spacing(0).children((
+    SkiaGrid::new().fill().column_definitions("*").row_definitions("Auto, Auto, *, Auto").row_spacing(0).children((
         SkiaGrid::new().row(0).fill_x().column_definitions("*, Auto").column_spacing(8).padding((12, 12, 10, 8)).children((
             filter_field(app),
             SkiaRow::new().column(1).spacing(2).vertical_options(LayoutOptions::Center).accessibility_role(Aria::TOOLBAR).children((
@@ -262,31 +277,33 @@ fn main_page(app: &mut App) -> Build<SkiaLayout> {
                 icon_button(icons::CIRCLE_QUESTION_MARK, tr("Help"), tr("Shows the help beside the list"), open_help),
             )),
         )),
-        status_bar().row(2),
-        SkiaScroll::new()
+        groups::tabs(app).row(1),
+        status_bar().row(3),
+        // The open tab's page.
+        SkiaShape::new().fill().row(2).observe(|me, app: &App| me.set_background_color(groups::page_color(app))).children((SkiaScroll::new()
             .fill()
-            .row(1)
             // A vertical bar that stays visible, in the 12 pt right padding of the rows.
             .scroll_bar(SkiaScrollBar::new().is_draggable(true).thickness(6))
             .scroll_bar_thumb_color(hex(pal().scroll_thumb))
             .scroll_bar_track_color(Color::new(pal().scroll_track))
             .keep_scroll_bars_visible(true)
-            .content(SkiaStack::new().padding((12, 0, 12, 16)).spacing(8).children((
+            .content(SkiaStack::new().padding((12, 8, 12, 16)).spacing(8).children((
                 reopen_banner(),
                 connect_banner(),
                 update_banner(),
                 // One Tab stop: the arrow keys move between the rows.
                 SkiaStack::new().spacing(6).accessibility_role(Aria::LIST).accessibility_label(tr("Sessions")).assign(&mut app.session_stack),
                 label("", 13).text_color(hex(pal().text_soft)).accessibility_role(Aria::TEXT).observe(|me, app: &App| {
-                    let none = !app.filter.trim().is_empty() && !app.sessions.iter().any(|s| shows(app, s)) && !app.inactive.iter().any(|s| shows_closed(app, s));
+                    let filtered = !app.filter.trim().is_empty();
+                    let none = (filtered || app.group != 0) && !app.sessions.iter().any(|s| shows(app, s)) && !app.inactive.iter().any(|s| shows_closed(app, s));
                     me.set_is_visible(none);
-                    me.set_text(tr("No session matches."));
+                    me.set_text(if filtered { tr("No session matches.") } else { tr("No sessions here yet. Drag one from another tab onto this one.") });
                 }),
                 section(tr("Recent")),
                 label("", 12).text_color(hex(pal().text_soft)).accessibility_role(Aria::TEXT).observe(|me, app: &App| me.set_text(recent(app))),
                 // Which build this is, at the very bottom of the list.
                 label(&trf("Version {version}", &[("version", env!("CARGO_PKG_VERSION"))]), 12).text_color(hex(pal().muted)).margin((4, 8, 0, 0)).accessibility_role(Aria::TEXT),
-            ))),
+            ))),)),
     ))
 }
 
@@ -298,8 +315,11 @@ fn filter_field(app: &mut App) -> Build<SkiaShape> {
 /// The window's own keys.
 fn keys(app: &mut App, event: &KeyEvent, cx: &mut Cx) -> bool {
     match event.key {
+        // It closed the menu (`popup_closed` hears of it a frame later): no more than that.
+        "Escape" if event.handled && app.popup.is_some() => {}
+        "Escape" if groups::end_drag(app, cx) => {}
         "Escape" if !app.route.is_empty() => go_back(app, cx),
-        "Escape" => return map::escape(app, cx) || clear_filter(app, cx),
+        "Escape" => return groups::escape(app, cx) || map::escape(app, cx) || clear_filter(app, cx),
         "ArrowLeft" => return gallery::step(app, cx, -1),
         "ArrowRight" => return gallery::step(app, cx, 1),
         "Comma" if event.keyboard.is_control_pressed() => open_settings(app, cx),
@@ -381,11 +401,11 @@ fn search_field(placeholder: &'static str, editor: &mut Handle<SkiaEditor>, valu
 /// it waits for or asked, folder); never in the chat.
 fn shows(app: &App, s: &Session) -> bool {
     let note = app.notes.get(&s.name.to_lowercase()).map_or("", String::as_str);
-    matches_filter(&app.filter, &[&s.name, &s.title, &s.remote, &s.waiting_for, note, &s.cwd])
+    groups::holds(app, &s.name) && matches_filter(&app.filter, &[&s.name, &s.title, &s.remote, &s.waiting_for, note, &s.cwd])
 }
 
 fn shows_closed(app: &App, s: &Saved) -> bool {
-    matches_filter(&app.filter, &[&s.label, &s.cwd, &s.id])
+    groups::holds(app, &s.label) && matches_filter(&app.filter, &[&s.label, &s.cwd, &s.id])
 }
 
 fn matches_filter(filter: &str, fields: &[&str]) -> bool {
@@ -867,8 +887,8 @@ fn settings_page(app: &mut App) -> Build<SkiaShape> {
                 },
             ),
             setting_switch(
-                tr("Answer permissions in the chat"),
-                tr("Adds a hook to Claude Code: when a session in a terminal asks for a permission, its chat here shows what it wants with Allow and Deny. The terminal asks too, the first answer counts, and only your click answers."),
+                tr("Answer permissions here"),
+                tr("Adds a hook to Claude Code: when a session in a terminal asks for a permission, its row in the list shows what it wants with Allow and Deny. The terminal asks too, the first answer counts, and only your click answers."),
                 |app| app.permission_hook,
                 |app, _cx, on| convo::permission_hook(app, on),
             ),
@@ -974,6 +994,7 @@ fn help_page() -> Build<SkiaScroll> {
             text(tr("Click a row to bring its terminal tab, or its VS Code window, to the front. Click a closed row to reopen it.")),
             text(tr("The session you clicked last stays chosen, with a bar at its left edge in the list: the map and the attachments open with it. Double-click a row to open the map for it.")),
             text(tr("Right-click a row (or the Menu key) for its menu: copy its name, its Answers, signals for when it finishes, a tint, closing it.")),
+            text(tr("Groups are the tabs over the list. Every session starts in General: + makes a group, and a session dragged onto a tab goes there (or use Move to group in its menu). Drag a tab, or press Shift and an arrow key, to reorder the groups. Double-click a tab to rename it, right-click it for its color.")),
             )),
             SkiaStack::new().spacing(6).children((
             heading(tr("Answers")),
@@ -1550,10 +1571,19 @@ fn go_back(app: &mut App, cx: &mut Cx) {
     }
 }
 
+/// A menu closed: by a choice, Escape, a press elsewhere or the mouse leaving.
+fn popup_closed(app: &mut App, id: PopupId, cx: &mut Cx) {
+    groups::submenu_closed(app, id, cx);
+    if app.popup == Some(id) {
+        close_popup(app, cx);
+    }
+}
+
 fn close_popup(app: &mut App, cx: &mut Cx) {
     if let Some(popup) = app.popup.take() {
         cx.close_popup_window(popup);
     }
+    groups::close_submenu(app, cx);
 }
 
 /// A toolbar button: small, an icon and a word (from the app's state: Pin turns into Unpin), lighter
@@ -1671,15 +1701,16 @@ fn open_palette(app: &mut App, cx: &mut Cx) {
 }
 
 fn show_popup<T: Control + 'static>(app: &mut App, cx: &mut Cx, content: Build<T>, at: Point) {
-    if let Some(open) = app.popup.take() {
-        cx.close_popup_window(open);
-    }
+    close_popup(app, cx);
+    app.popup = Some(cx.open_popup_window(content, at, menu_window()));
+}
+
+fn menu_window() -> PopupWindowOptions {
     // Drawn on the CPU: a transparent window on every GPU, so the round corners show the desktop.
     // Small popups that change only on hover: the CPU upload is cheap.
     // macOS menus stay open wherever the mouse goes; and one that opens under a resting mouse there
     // does not hear that the mouse is over it.
-    let options = PopupWindowOptions { close_on_pointer_leave: !cfg!(target_os = "macos"), cpu: true, ..Default::default() };
-    app.popup = Some(cx.open_popup_window(content, at, options));
+    PopupWindowOptions { close_on_pointer_leave: !cfg!(target_os = "macos"), cpu: true, ..Default::default() }
 }
 
 /// The palette's colors, "None" first, then by hue; every one stays readable under white text.
@@ -1765,11 +1796,18 @@ fn palette_panel() -> Build<SkiaShape> {
                         me.set_accessibility_label(trf("Tint of {name}", &[("name", &m.name)]));
                     }
                 })
-                .children(TINTS.iter().map(|&(name, color)| swatch(name, color)).collect::<Vec<_>>()),
+                .children(TINTS.iter().map(|&(name, color)| {
+                    let is = move |app: &App| app.menu.as_ref().is_some_and(|m| app.tint(&m.name) == color);
+                    swatch(name, color, is, move |app| {
+                        if let Some(m) = app.menu.take() {
+                            app.shared.lock().unwrap().set_tint(&m.name, color);
+                        }
+                    })
+                }).collect::<Vec<_>>()),
         )))
 }
 
-/// One color of the palette; a ring marks the session's current tint, a gray one the color under the mouse.
+/// One color of a palette; a ring marks the current one (`is`), a gray one the color under the mouse.
 /// A tint's name in the current language.
 fn tint_name(name: &str) -> &'static str {
     match name {
@@ -1785,10 +1823,9 @@ fn tint_name(name: &str) -> &'static str {
     }
 }
 
-fn swatch(name: &'static str, color: Option<u32>) -> Build<SkiaShape> {
+fn swatch(name: &'static str, color: Option<u32>, is: impl Fn(&App) -> bool + Copy + 'static, pick: impl Fn(&mut App) + 'static) -> Build<SkiaShape> {
     let ring = move |app: &App, hovered: bool| {
-        let current = app.menu.as_ref().is_some_and(|m| app.tint(&m.name) == color);
-        if current {
+        if is(app) {
             hex(pal().text)
         } else if hovered {
             hex(pal().text_soft)
@@ -1806,14 +1843,12 @@ fn swatch(name: &'static str, color: Option<u32>) -> Build<SkiaShape> {
         .accessibility_label(tint_name(name))
         .observe(move |me, app: &App| {
             me.set_stroke_color(ring(app, false));
-            me.set_accessibility_is_pressed(Some(app.menu.as_ref().is_some_and(|m| app.tint(&m.name) == color)));
+            me.set_accessibility_is_pressed(Some(is(app)));
         })
         .on_hovered(move |me, app: &mut App, _cx, on| me.set_stroke_color(ring(app, on)))
         .on_tapped(move |_me, app: &mut App, cx| {
-            if let Some(m) = app.menu.take() {
-                app.shared.lock().unwrap().set_tint(&m.name, color);
-                sync(app, cx);
-            }
+            pick(app);
+            sync(app, cx);
             menu_done(app, cx);
         })
         // "None" is the plain row with a cross on it.
@@ -1823,9 +1858,7 @@ fn swatch(name: &'static str, color: Option<u32>) -> Build<SkiaShape> {
 /// After a menu action: an action that is done with the menu (took `app.menu`) closes its popup.
 fn menu_done(app: &mut App, cx: &mut Cx) {
     if app.menu.is_none() {
-        if let Some(popup) = app.popup.take() {
-            cx.close_popup_window(popup);
-        }
+        close_popup(app, cx);
     }
 }
 
@@ -1838,7 +1871,8 @@ fn menu_panel() -> Build<SkiaShape> {
             .stroke_width(1.55)
             .width_request(MENU_WIDTH)
             .padding((4, 4, 4, 4))
-            .children(SkiaStack::new().children((
+            // Taller than the screen: the popup is cut to it and the lines scroll.
+            .children(SkiaScroll::new().content(SkiaStack::new().children((
                 // Title bar: whose menu this is, one line, so the wrong session is not touched.
                 label("", 12)
                     .text_color(hex(pal().text_soft))
@@ -1859,6 +1893,7 @@ fn menu_panel() -> Build<SkiaShape> {
                     SkiaStack::new().children((
                         menu_item("📌", tr("Pin to top"), |app, _cx| toggle_session_pin(app)).observe(|me, app: &App| me.set_is_visible(!menu_pinned(app))),
                         menu_item("📌", tr("Unpin"), |app, _cx| toggle_session_pin(app)).observe(|me, app: &App| me.set_is_visible(menu_pinned(app))),
+                        groups::move_item(),
                     )),
                     // A background job: its main action, right after pinning.
                     menu_item("🖥", tr("Open in terminal"), |app, _cx| {
@@ -1874,7 +1909,7 @@ fn menu_panel() -> Build<SkiaShape> {
                     }),
                     // One slot again.
                     SkiaStack::new().children((
-                        menu_item("🗨", tr("Chat"), convo::open),
+                        menu_item(icons::MESSAGE_CIRCLE, tr("Chat"), convo::open),
                         menu_item("📨", tr("Send a message"), chat::open),
                         menu_item("💬", tr("Answers"), open_answers).observe(|me, app: &App| me.set_is_visible(!menu_is_codex(app))),
                         menu_item("📎", tr("Attachments"), open_pictures),
@@ -1917,7 +1952,7 @@ fn menu_panel() -> Build<SkiaShape> {
                             cx.set_clipboard(m.name);
                         }
                     }),
-                    menu_item("🗨", tr("Chat"), convo::open),
+                    menu_item(icons::MESSAGE_CIRCLE, tr("Chat"), convo::open),
                         menu_item("📨", tr("Send a message"), chat::open),
                     menu_item("💬", tr("Answers"), open_answers).observe(|me, app: &App| me.set_is_visible(!menu_is_codex(app))),
                     menu_item("📎", tr("Attachments"), open_pictures),
@@ -1927,6 +1962,7 @@ fn menu_panel() -> Build<SkiaShape> {
                         }
                     }),
                     menu_item("🔐", tr("Permission mode"), show_modes).observe(|me, app: &App| me.set_is_visible(!menu_is_codex(app))),
+                    groups::move_item(),
                     menu_item("🎨", tr("Tint"), open_palette),
                     menu_item("🗑", tr("Remove"), |app, _cx| {
                         if let Some(id) = app.menu.take().and_then(|m| m.closed) {
@@ -1985,7 +2021,7 @@ fn menu_panel() -> Build<SkiaShape> {
                             }),
                         )),
                     )),
-            )))
+            ))))
 }
 
 /// A menu's name for screen readers: whose menu it is.
@@ -2072,7 +2108,9 @@ fn toggle_session_pin(app: &mut App) {
     }
 }
 
-fn menu_item(icon: &str, text: &str, action: fn(&mut App, &mut Cx)) -> Build<SkiaShape> {
+/// `icon` is an emoji, or one of `icons`: macOS draws 🗨 and ➕ in dark gray, lost on a dark menu.
+fn menu_item(icon: &str, text: &str, action: impl Fn(&mut App, &mut Cx) + 'static) -> Build<SkiaShape> {
+    let drawn = icon.starts_with("<svg");
     SkiaShape::new()
         .corner_radius(6)
         .fill_x()
@@ -2087,13 +2125,19 @@ fn menu_item(icon: &str, text: &str, action: fn(&mut App, &mut Cx)) -> Build<Ski
         })
         // One column for the icons: they are not equally wide.
         .children((SkiaRow::new().fill_x().spacing(6).children((
-            label(icon, 14).width_request(20).vertical_options(LayoutOptions::Center),
+            SkiaLayer::new().width_request(20).vertical_options(LayoutOptions::Center).children((
+                label(if drawn { "" } else { icon }, 14).is_visible(!drawn).vertical_options(LayoutOptions::Center),
+                SkiaSvg::from_string(if drawn { icon } else { icons::PLUS }).width_request(16).height_request(16).tint_color(hex(pal().accent)).is_visible(drawn).vertical_options(LayoutOptions::Center),
+            )),
             label(text, 14).fill_x().vertical_options(LayoutOptions::Center),
         )),))
 }
 
 /// A menu item under the mouse takes the panel's border color.
-fn hover_item(me: &mut Mut<'_, SkiaShape>, _app: &mut App, _cx: &mut Cx, on: bool) {
+fn hover_item(me: &mut Mut<'_, SkiaShape>, app: &mut App, cx: &mut Cx, on: bool) {
+    if on {
+        groups::leave_submenu(app, cx, me.id());
+    }
     me.set_background_color(if on { hex(pal().border) } else { Color::TRANSPARENT });
 }
 
@@ -2136,6 +2180,7 @@ fn status_words(s: &state::Session, unseen: bool) -> String {
 /// One session: status dot, name, note / what it waits for / folder, status and for how long.
 /// Left click: select its terminal tab. Right click / Menu key: copy its name, close it.
 fn session_row(pid: u32, name: String) -> Build<SkiaShape> {
+    let held = name.clone();
     let (focus, menu, tint) = (name.clone(), name.clone(), name.clone());
     let key = format!("p{pid}");
     let color = move |app: &App| {
@@ -2152,6 +2197,7 @@ fn session_row(pid: u32, name: String) -> Build<SkiaShape> {
             // Read out: the name, what it does now, where it runs.
             let Some(s) = app.session(pid) else { return };
             me.set_is_visible(shows(app, s));
+            me.set_opacity(if groups::carried(app, &s.name) { 0.45 } else { 1.0 });
             me.set_accessibility_is_pressed(Some(is_chosen(app, s.transcript_id(), &s.name)));
             let status = status_words(s, app.unseen.contains(&s.id));
             let place = if s.vscode {
@@ -2186,8 +2232,8 @@ fn session_row(pid: u32, name: String) -> Build<SkiaShape> {
         .accessibility_label(name.clone())
         .animation_tapped(SkiaTouchAnimation::Ripple)
         // Every button taps: remember which one pressed.
-        .consume_gestures(|_me, app: &mut App, _cx, gesture| {
-            app.button = gesture.button;
+        .consume_gestures(move |_me, app: &mut App, _cx, gesture| {
+            groups::press(app, &held, gesture);
             false
         })
         .on_tapped(move |_me, app: &mut App, cx| {
@@ -2200,7 +2246,7 @@ fn session_row(pid: u32, name: String) -> Build<SkiaShape> {
             open_menu(app, cx, Menu { name: menu.clone(), pid, closed: None, at: at.location, confirm: false, modes: false });
             true
         })
-        .children((
+        .children((SkiaStack::new().fill_x().spacing(0).children((SkiaLayer::new().fill_x().children((
             chosen_bar(move |app| app.session(pid).is_some_and(|s| is_chosen(app, s.transcript_id(), &s.name))),
             SkiaShape::new()
                 .corner_radius(5)
@@ -2213,7 +2259,7 @@ fn session_row(pid: u32, name: String) -> Build<SkiaShape> {
                     let unseen = app.unseen.contains(&s.id) && s.status != "question";
                     me.set_background_color(if unseen { hex(pal().finished) } else { status_color(&s.status) });
                 }),
-            SkiaStack::new().margin((22, 0, 84, 0)).spacing(2).children((
+            SkiaStack::new().margin((22, 0, 112, 0)).spacing(2).children((
                 SkiaRow::new().spacing(6).children((
                     agent_mark(false).observe(move |me, app: &App| me.set_is_visible(app.session(pid).is_some_and(|s| !s.codex))),
                     agent_mark(true).observe(move |me, app: &App| me.set_is_visible(app.session(pid).is_some_and(|s| s.codex))),
@@ -2241,7 +2287,9 @@ fn session_row(pid: u32, name: String) -> Build<SkiaShape> {
                     let Some(s) = app.session(pid) else { return };
                     let note = app.notes.get(&s.name.to_lowercase()).map_or("", |n| n.as_str());
                     let tasks = app.tasks.get(s.transcript_id()).copied().unwrap_or(0);
-                    let text = if !note.is_empty() {
+                    let text = if let Some(r) = convo::request(app, s) {
+                        convo::wants_to(r)
+                    } else if !note.is_empty() {
                         note.to_string()
                     } else if tasks > 0 && s.status == "background" {
                         trf("{count} background tasks running", &[("count", &tasks.to_string())])
@@ -2259,6 +2307,7 @@ fn session_row(pid: u32, name: String) -> Build<SkiaShape> {
             )),
             // Left of the status, at the same place in every row.
             gallery::row_icon(pid).horizontal_options(LayoutOptions::End).margin((0, 0, 54, 0)),
+            gallery::chat_icon(pid).horizontal_options(LayoutOptions::End).margin((0, 0, 82, 0)),
             SkiaRow::new().spacing(4).horizontal_options(LayoutOptions::End).vertical_options(LayoutOptions::Center).children((
                 // A question: a speech bubble with a question mark, in the question's blue.
                 SkiaSvg::from_string(icons::MESSAGE_CIRCLE_QUESTION)
@@ -2279,7 +2328,7 @@ fn session_row(pid: u32, name: String) -> Build<SkiaShape> {
                     me.set_text(format!("{icon}{}", state::age(app.now.saturating_sub(s.since_ms))));
                 }),
             )),
-        ))
+        )), convo::row_card(pid))),))
 }
 
 /// Which program a row's session runs in: Claude Code (an asterisk in Claude's orange) or Codex (a
@@ -2294,6 +2343,7 @@ const AGENT_MARK: f32 = 12.33;
 
 /// A terminal session that is not running: gray, a click reopens it in a terminal tab.
 fn closed_row(id: String, name: String) -> Build<SkiaShape> {
+    let held = name.clone();
     let (reopen, menu, folder, tint, filter_id) = (id.clone(), id.clone(), id.clone(), name.clone(), id.clone());
     let (agent_id, codex_id, bar_id) = (id.clone(), id.clone(), id.clone());
     let key = format!("c{id}");
@@ -2306,6 +2356,7 @@ fn closed_row(id: String, name: String) -> Build<SkiaShape> {
         .observe(move |me, app: &App| {
             me.set_background_color(color(app));
             me.set_is_visible(app.inactive(&filter_id).is_some_and(|s| shows_closed(app, s)));
+            me.set_opacity(if app.inactive(&filter_id).is_some_and(|s| groups::carried(app, &s.label)) { 0.45 } else { 1.0 });
             me.set_accessibility_is_pressed(Some(app.inactive(&filter_id).is_some_and(|s| is_chosen(app, &s.id, &s.label))));
         })
         .on_hovered(move |me, app: &mut App, _cx, on| {
@@ -2318,8 +2369,8 @@ fn closed_row(id: String, name: String) -> Build<SkiaShape> {
         .accessibility_label(format!("{name}, {}", tr("closed")))
         .accessibility_hint(tr("Reopens it in a terminal"))
         .animation_tapped(SkiaTouchAnimation::Ripple)
-        .consume_gestures(|_me, app: &mut App, _cx, gesture| {
-            app.button = gesture.button;
+        .consume_gestures(move |_me, app: &mut App, _cx, gesture| {
+            groups::press(app, &held, gesture);
             false
         })
         .on_tapped(move |_me, app: &mut App, cx| {
@@ -2473,6 +2524,8 @@ fn sync(app: &mut App, cx: &mut Cx) {
         app.inactive = st.inactive.clone();
         app.tints = st.tints.clone();
         app.pinned = st.pinned.clone();
+        app.groups = st.groups.clone();
+        app.group = st.group;
         app.unseen = st.unseen.clone();
         app.tasks = st.tasks.clone();
         app.update = st.update.clone();
@@ -2531,16 +2584,23 @@ fn sync(app: &mut App, cx: &mut Cx) {
             // Not in the window yet: copy the state again at the next tick.
             app.seen = u64::MAX;
         }
+        if !groups::follow(app, cx) {
+            app.seen = u64::MAX;
+        }
     }
+    convo::look(app);
 }
 
 /// The window. Every SkiaButton is a button for screen readers and the keyboard (the engine gives
 /// it no role of its own).
 fn ui(app: App) -> Ui<App> {
-    let mut ui = Ui::new(app, build).default_accessibility_role::<SkiaButton>(Aria::BUTTON).on_system_theme_changed(follow_system_theme).on_key_down(keys);
+    let mut ui = Ui::new(app, build).default_accessibility_role::<SkiaButton>(Aria::BUTTON).on_system_theme_changed(follow_system_theme).on_key_down(keys).on_popup_window_closed(popup_closed);
     // Bold has a face of its own: one made from the regular face is weak on macOS.
     ui.fonts.add("Default", include_bytes!("../assets/OpenSans-Regular.ttf"));
     ui.fonts.add_weight("Default", 600, include_bytes!("../assets/OpenSans-Semibold.ttf"));
+    // What people and agents write is lighter than the window's own words.
+    ui.fonts.add("Chat", include_bytes!("../assets/OpenSans-Light.ttf"));
+    ui.fonts.add_weight("Chat", 600, include_bytes!("../assets/OpenSans-Semibold.ttf"));
     ui
 }
 
@@ -2575,6 +2635,12 @@ pub fn mcp_bridge() {
 /// `agentsignals hook`: see `mcp::hook`.
 pub fn hook(kind: &str) {
     mcp::hook(kind);
+}
+
+/// `agentsignals type <pid>`: see `platform::type_into`.
+#[cfg(windows)]
+pub fn type_here(pid: &str) -> i32 {
+    platform::type_here(pid)
 }
 
 /// `agentsignals watch-inbox`: see `mcp::watch_inbox`.
@@ -2726,8 +2792,13 @@ fn open_window() {
             inactive: Vec::new(),
             tints: HashMap::new(),
             pinned: Default::default(),
+            groups: Vec::new(),
+            group: 0,
+            tabs: Default::default(),
             unseen: Default::default(),
             tasks: Default::default(),
+            asks: Default::default(),
+            waits: Default::default(),
             hovered: None,
             shell: Handle::default(),
             route: String::new(),
@@ -2823,8 +2894,13 @@ mod menu_keys {
             inactive: Vec::new(),
             tints: HashMap::new(),
             pinned: Default::default(),
+            groups: Vec::new(),
+            group: 0,
+            tabs: Default::default(),
             unseen: Default::default(),
             tasks: Default::default(),
+            asks: Default::default(),
+            waits: Default::default(),
             hovered: None,
             shell: Handle::default(),
             route: String::new(),
@@ -3046,6 +3122,15 @@ mod menu_keys {
         let mut host = host(Vec::new());
         open(&mut host);
         assert_eq!(focused(&host), "Pin to top", "the menu opens on its first item");
+        assert_eq!(key(&mut host, "ArrowDown"), "Move to group");
+        // Its submenu opens beside it and closes alone; the filter keeps its text.
+        host.ui.state.filter = "x".into();
+        for (open, close) in [("ArrowRight", "ArrowLeft"), ("Enter", "Escape")] {
+            assert_eq!(key(&mut host, open), "General");
+            assert_eq!(key(&mut host, "ArrowDown"), "New group");
+            assert_eq!(key(&mut host, close), "Move to group", "{close}");
+        }
+        host.ui.state.filter.clear();
         assert_eq!(key(&mut host, "ArrowDown"), "Copy name");
         assert_eq!(key(&mut host, "ArrowDown"), "Chat");
         assert_eq!(key(&mut host, "ArrowUp"), "Copy name");
@@ -3071,5 +3156,15 @@ mod menu_keys {
         let mut host = self::host(vec![say]);
         open(&mut host);
         assert_eq!(focused(&host), "Pin to top");
+
+        // A window lower than the menu: its last line scrolls into view.
+        let mut host = self::host(Vec::new());
+        host.resize(600, 320);
+        host.settle();
+        open(&mut host);
+        let last = key(&mut host, "End");
+        assert_eq!(last, "Close session");
+        let line = host.ui.accessibility_nodes().into_iter().find(|n| n.label == last).unwrap().rect;
+        assert!(line.top >= 0.0 && line.bottom <= 320.0, "{line:?}");
     }
 }

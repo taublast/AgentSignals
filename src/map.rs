@@ -746,7 +746,7 @@ fn panel(app: &mut App) -> Build<SkiaShape> {
                     me.set_text(app.map.selected.as_ref().map_or(tr("All messages").to_string(), |s| trf("Messages of {name}", &[("name", &s.1)])));
                 }),
                 icon_button(icons::X, tr("Show all agents"), "", |app, cx| select(app, cx, None)).height_request(20).observe(|me, app: &App| me.set_is_visible(app.map.selected.is_some())),
-                tool_button(|_| ("🗨", tr("Whole chat"))).padding((8, 1, 8, 1)).vertical_options(LayoutOptions::Center).observe(|me, app: &App| me.set_is_visible(chosen(app).is_some())).on_tapped(|_me, app: &mut App, cx| {
+                tool_button(|_| ("💬", tr("Whole chat"))).padding((8, 1, 8, 1)).vertical_options(LayoutOptions::Center).observe(|me, app: &App| me.set_is_visible(chosen(app).is_some())).on_tapped(|_me, app: &mut App, cx| {
                     if let Some(of) = chosen(app) {
                         convo::show(app, cx, of);
                     }

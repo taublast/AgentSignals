@@ -973,6 +973,143 @@ pub fn post_to_inbox(socket: &str, lines: &str) -> Result<()> {
     pipe.write_all(lines.as_bytes()).map_err(|e| e.to_string())
 }
 
+/// Types the user's message into the console `pid` runs in. A short-lived copy of this program does it
+/// (`agentsignals type <pid>`, the text on its standard input): a process has one console at a time,
+/// and closing that console ends every process in it.
+pub fn type_into(pid: u32, text: &str) -> Result<crate::typing::Typed> {
+    use crate::typing::Typed;
+    use std::io::Write;
+    use std::os::windows::process::CommandExt;
+    const DETACHED_PROCESS: u32 = 8;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut child = std::process::Command::new(exe)
+        .args(["type", &pid.to_string()])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(DETACHED_PROCESS)
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    child.stdin.take().ok_or("no standard input")?.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+    match child.wait().map_err(|e| e.to_string())?.code() {
+        Some(0) => Ok(Typed::Sent),
+        Some(2) => Ok(Typed::NotNow),
+        Some(3) => Ok(Typed::Stands),
+        code => Err(format!("its console did not take the text ({code:?})")),
+    }
+}
+
+/// The copy `type_into` starts: 0 sent, 2 not now, 3 typed and left standing, 1 failed. Only for
+/// the app itself: what it types counts as the user's own words, so no agent may start it.
+pub fn type_here(pid: &str) -> i32 {
+    use std::io::Read;
+    let parent = parent_pid(unsafe { GetCurrentProcessId() }).and_then(program);
+    if parent.is_none() || parent != program(unsafe { GetCurrentProcessId() }) {
+        return 1;
+    }
+    let mut text = String::new();
+    let (Ok(pid), Ok(_)) = (pid.parse(), std::io::stdin().read_to_string(&mut text)) else { return 1 };
+    match type_to(pid, &text) {
+        Ok(crate::typing::Typed::Sent) => 0,
+        Ok(crate::typing::Typed::NotNow) => 2,
+        Ok(crate::typing::Typed::Stands) => 3,
+        Err(_) => 1,
+    }
+}
+
+/// The file a process runs.
+fn program(pid: u32) -> Option<String> {
+    use windows::Win32::System::Threading::{PROCESS_NAME_WIN32, QueryFullProcessImageNameW};
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let read = QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, windows::core::PWSTR(buf.as_mut_ptr()), &mut len);
+        let _ = CloseHandle(handle);
+        read.ok()?;
+    }
+    Some(String::from_utf16_lossy(&buf[..len as usize]).to_lowercase())
+}
+
+/// Joins the console of `pid` and types there.
+fn type_to(pid: u32, text: &str) -> Result<crate::typing::Typed> {
+    use windows::Win32::System::Console::{AttachConsole, FreeConsole, SetConsoleCtrlHandler};
+    unsafe {
+        let _ = FreeConsole();
+        AttachConsole(pid).map_err(msg)?;
+        // Ctrl+C in that terminal is not for this process.
+        let _ = SetConsoleCtrlHandler(None, true);
+    }
+    let open = |name: &str| std::fs::OpenOptions::new().read(true).write(true).open(name).map_err(|e| format!("{name}: {e}"));
+    let typed = (|| crate::typing::send(&mut Console { input: open("CONIN$")?, output: open("CONOUT$")? }, text))();
+    let _ = unsafe { FreeConsole() };
+    typed
+}
+
+struct Console {
+    input: std::fs::File,
+    output: std::fs::File,
+}
+
+impl Console {
+    fn press(&mut self, keys: &[(u16, u16, u32)]) -> Result<()> {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::Console::{INPUT_RECORD, INPUT_RECORD_0, KEY_EVENT, KEY_EVENT_RECORD, KEY_EVENT_RECORD_0, WriteConsoleInputW};
+        let records: Vec<INPUT_RECORD> = keys
+            .iter()
+            .flat_map(|key| [(key, true), (key, false)])
+            .map(|(&(code, unit, state), down)| INPUT_RECORD {
+                EventType: KEY_EVENT as u16,
+                Event: INPUT_RECORD_0 {
+                    KeyEvent: KEY_EVENT_RECORD { bKeyDown: down.into(), wRepeatCount: 1, wVirtualKeyCode: code, wVirtualScanCode: 0, uChar: KEY_EVENT_RECORD_0 { UnicodeChar: unit }, dwControlKeyState: state },
+                },
+            })
+            .collect();
+        let mut written = 0;
+        unsafe { WriteConsoleInputW(HANDLE(self.input.as_raw_handle()), &records, &mut written) }.map_err(msg)
+    }
+}
+
+impl crate::typing::Terminal for Console {
+    fn screen(&mut self) -> Result<(Vec<String>, Option<bool>)> {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::Console::{CONSOLE_SCREEN_BUFFER_INFO, COORD, GetConsoleScreenBufferInfo, ReadConsoleOutputCharacterW};
+        let handle = HANDLE(self.output.as_raw_handle());
+        let mut info = CONSOLE_SCREEN_BUFFER_INFO::default();
+        unsafe { GetConsoleScreenBufferInfo(handle, &mut info) }.map_err(msg)?;
+        let mut rows = Vec::new();
+        for y in info.srWindow.Top..=info.srWindow.Bottom {
+            let mut row = vec![0u16; info.dwSize.X.max(0) as usize];
+            let mut read = 0;
+            unsafe { ReadConsoleOutputCharacterW(handle, &mut row, COORD { X: 0, Y: y }, &mut read) }.map_err(msg)?;
+            rows.push(String::from_utf16_lossy(&row[..read as usize]).trim_end().to_string());
+        }
+        let line = rows.get((info.dwCursorPosition.Y - info.srWindow.Top).max(0) as usize);
+        let at_start = info.dwCursorPosition.X == 2 && line.is_some_and(|l| l.starts_with('❯'));
+        Ok((rows, Some(at_start)))
+    }
+
+    fn keys(&mut self, text: &str) -> Result<()> {
+        // A new line in the prompt is Ctrl+J.
+        let keys: Vec<(u16, u16, u32)> = text.encode_utf16().map(|u| if u == 10 { (b'J' as u16, 10, 8) } else { (0, u, 0) }).collect();
+        self.press(&keys)
+    }
+
+    fn enter(&mut self) -> Result<()> {
+        self.press(&[(13, 13, 0)])
+    }
+
+    fn erase(&mut self, count: usize) -> Result<bool> {
+        for _ in 0..count.div_ceil(12) {
+            self.press(&[(8, 8, 0); 12])?;
+            std::thread::sleep(std::time::Duration::from_millis(12));
+        }
+        Ok(true)
+    }
+}
+
 /// Values of `names` in another process's environment (one of this user's processes), read-only:
 /// its process block, as Process Explorer shows it. None when it cannot be read.
 pub fn process_env(pid: u32, names: &[&str]) -> Option<Vec<Option<String>>> {
@@ -1026,6 +1163,15 @@ mod env_tests {
         let path = std::path::PathBuf::from(path.to_string_lossy().trim_start_matches(r"\\?\"));
         let image = drawnui::skia::Image::from_encoded(drawnui::skia::Data::new_copy(&std::fs::read(&path).unwrap()));
         super::copy_file(&path, image.as_ref()).unwrap();
+    }
+
+    /// Types `AS_TEXT` into the console of `AS_PID`. It leaves its own console: start it on its own.
+    #[test]
+    #[ignore]
+    fn types_to_a_console() {
+        let pid: u32 = std::env::var("AS_PID").unwrap().parse().unwrap();
+        let typed = super::type_to(pid, &std::env::var("AS_TEXT").unwrap());
+        std::fs::write(std::env::var("AS_OUT").unwrap(), format!("{typed:?}")).unwrap();
     }
 
     #[test]
