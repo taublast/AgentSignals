@@ -82,7 +82,9 @@ two minutes after a message. A card's frame has the color of the agent's status.
   prompt of an idle Claude Code session, so they reach it as your own. A line you left half-written there stays
   as it is, and a working session gets your message when its turn ends. On macOS this works in Terminal.app;
   there a message with a line over 700 characters (500 in Cyrillic) or more than 30 lines goes through the
-  session's inbox, and so does any message while Claude Code shows a suggestion in the prompt.
+  session's inbox. So does a message while Claude Code shows a suggestion in the prompt, unless Agent
+  Signals has the [Accessibility permission](#macos) and the window is on the desktop you see: only then
+  it can tell a suggestion from a line you wrote.
 - **Allow, Always allow, Deny**: with **Answer permissions here** on in Settings, a permission request of a
   Claude Code session in a terminal shows in its row in the list, with the whole command, and in its chat. Claude Code asks in the
   terminal as well, and the first answer counts. **Always allow** is there when Claude Code offers
@@ -339,10 +341,13 @@ under **System Settings > Privacy & Security**:
 - **Automation > Terminal** — for clicking a row (focus its tab), Close session, and reopening a
   session. Refused, those say so under Recent instead of failing quietly; the list and every signal
   keep working. You can grant it later.
-- **Accessibility** — only for clicking a VS Code session's row, to bring its window to the front.
+- **Accessibility** — for clicking a VS Code session's row, to bring its window to the front.
   VS Code is not scriptable and no other permission can both find the window with that folder open
   and raise it. Asked for the first time such a row is clicked; refused, the row says so under
-  Recent and nothing else changes.
+  Recent and nothing else changes. The same permission lets a message from a chat be typed while
+  Claude Code shows a suggestion in the prompt: Agent Signals then reads where the cursor stands in
+  that Terminal.app window. It never asks for the permission for that; switch it on in System
+  Settings if you want it.
 - **Notifications** — for the notification signal; they show under Agent Signals' name.
 
 What differs from Windows:

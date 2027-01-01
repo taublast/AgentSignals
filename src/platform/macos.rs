@@ -907,6 +907,9 @@ mod ax {
         fn AXUIElementCopyAttributeValue(element: CFTypeRef, attribute: CFTypeRef, value: *mut CFTypeRef) -> i32;
         fn AXUIElementSetAttributeValue(element: CFTypeRef, attribute: CFTypeRef, value: CFTypeRef) -> i32;
         fn AXUIElementPerformAction(element: CFTypeRef, action: CFTypeRef) -> i32;
+        fn AXUIElementCopyParameterizedAttributeValue(element: CFTypeRef, attribute: CFTypeRef, parameter: CFTypeRef, value: *mut CFTypeRef) -> i32;
+        fn AXValueCreate(kind: u32, value: *const c_void) -> CFTypeRef;
+        fn AXValueGetValue(value: CFTypeRef, kind: u32, out: *mut c_void) -> u8;
     }
 
     #[link(name = "CoreFoundation", kind = "framework")]
@@ -934,7 +937,17 @@ mod ax {
         unsafe { AXIsProcessTrustedWithOptions(Retained::as_ptr(&options) as CFTypeRef) != 0 }
     }
 
-    /// An accessibility element: an application, or one of its windows.
+    /// The same without asking: false until the user gave the permission.
+    pub fn allowed() -> bool {
+        unsafe { AXIsProcessTrustedWithOptions(std::ptr::null()) != 0 }
+    }
+
+    /// The kinds of AXValue read here, by their numbers in AXValue.h, each two 8-byte numbers.
+    const POINT: u32 = 1;
+    const SIZE: u32 = 2;
+    const RANGE: u32 = 4;
+
+    /// An accessibility element: an application, one of its windows, or a part of a window.
     pub struct Element(CFTypeRef);
 
     impl Element {
@@ -946,19 +959,73 @@ mod ax {
         /// The application's windows, in the order it keeps them; empty for a process that has none
         /// and for one that does not answer at all, a helper or an app still starting up.
         pub fn windows(&self) -> Vec<Element> {
-            let Some(array) = self.copy("AXWindows") else { return Vec::new() };
+            self.list("AXWindows")
+        }
+
+        fn list(&self, attribute: &str) -> Vec<Element> {
+            let Some(array) = self.copy(attribute) else { return Vec::new() };
             let count = unsafe { CFArrayGetCount(array.0) };
             (0..count)
                 .filter_map(|i| {
-                    let window = unsafe { CFArrayGetValueAtIndex(array.0, i) };
-                    (!window.is_null()).then(|| Element(unsafe { CFRetain(window) }))
+                    let item = unsafe { CFArrayGetValueAtIndex(array.0, i) };
+                    (!item.is_null()).then(|| Element(unsafe { CFRetain(item) }))
                 })
                 .collect()
         }
 
+        /// The text areas in it, `deep` levels down.
+        pub fn text_areas(&self, deep: u32) -> Vec<Element> {
+            self.list("AXChildren")
+                .into_iter()
+                .flat_map(|part| match part.string("AXRole").as_deref() {
+                    Some("AXTextArea") => vec![part],
+                    _ if deep > 1 => part.text_areas(deep - 1),
+                    _ => Vec::new(),
+                })
+                .collect()
+        }
+
+        /// Left, top, right and bottom, in points from the top left corner of the main screen.
+        pub fn bounds(&self) -> Option<[i64; 4]> {
+            let ([x, y], [w, h]) = (self.pair::<f64>("AXPosition", POINT)?, self.pair::<f64>("AXSize", SIZE)?);
+            Some([x, y, x + w, y + h].map(|v| v.round() as i64))
+        }
+
+        /// Where the selection starts and how long it is (0: that is the cursor), in UTF-16 units.
+        pub fn selection(&self) -> Option<[isize; 2]> {
+            self.pair("AXSelectedTextRange", RANGE)
+        }
+
+        /// How much text it holds, in UTF-16 units.
+        pub fn length(&self) -> Option<isize> {
+            let value = self.copy("AXNumberOfCharacters")?;
+            Some(unsafe { &*(value.0 as *const NSNumber) }.integerValue())
+        }
+
+        /// A piece of its text, in UTF-16 units.
+        pub fn text(&self, start: isize, length: isize) -> Option<String> {
+            let range = [start, length];
+            let range = Element(unsafe { AXValueCreate(RANGE, range.as_ptr().cast()) });
+            let (_name, attribute) = cf("AXStringForRange");
+            let mut value: CFTypeRef = std::ptr::null();
+            let error = unsafe { AXUIElementCopyParameterizedAttributeValue(self.0, attribute, range.0, &mut value) };
+            let value = (error == SUCCESS && !value.is_null()).then_some(Element(value))?;
+            Some(unsafe { &*(value.0 as *const NSString) }.to_string())
+        }
+
+        fn pair<T: Copy + Default>(&self, attribute: &str, kind: u32) -> Option<[T; 2]> {
+            const { assert!(size_of::<T>() == 8) };
+            let (value, mut pair) = (self.copy(attribute)?, [T::default(); 2]);
+            (unsafe { AXValueGetValue(value.0, kind, pair.as_mut_ptr().cast()) } != 0).then_some(pair)
+        }
+
         /// A window's title, the text shown in its title bar.
         pub fn title(&self) -> Option<String> {
-            let value = self.copy("AXTitle")?;
+            self.string("AXTitle")
+        }
+
+        fn string(&self, attribute: &str) -> Option<String> {
+            let value = self.copy(attribute)?;
             Some(unsafe { &*(value.0 as *const NSString) }.to_string())
         }
 
@@ -1074,6 +1141,15 @@ mod tests {
         // What Claude Code would take for a paste goes the old way.
         assert!(prompt_keys(&"a".repeat(701)).is_none() && prompt_keys(&"я".repeat(501)).is_none());
         assert!(prompt_keys(&"я".repeat(500)).is_some() && prompt_keys(&"a\n".repeat(30)).is_none());
+    }
+
+    #[test]
+    fn tells_a_suggestion_from_a_half_written_line() {
+        // What stands before the cursor; Claude Code puts a no-break space after the sign.
+        assert_eq!(after_sign("● Done 🙂\n────\n❯\u{a0}", 0), Some(true));
+        assert_eq!(after_sign("────\n❯\u{a0}run the te", 0), Some(false));
+        assert_eq!(after_sign("────\n❯\u{a0}да 🙂\n  ", 0), Some(false));
+        assert_eq!(after_sign("────\n❯\u{a0}", 3), None);
     }
 
     #[test]
@@ -1426,6 +1502,30 @@ fn prompt_keys(text: &str) -> Option<String> {
     Some(lines.iter().map(|l| format!("do script {} & (character id 27) in it\ndelay 0.05\n", as_string(l))).collect())
 }
 
+/// Whether the cursor stands right after the prompt sign in the Terminal.app window with these bounds
+/// and this text on its screen. AppleScript does not tell where the cursor is, Accessibility does. None
+/// when not exactly one window is that one, or text is selected in it. Also None while the screen is
+/// locked and for a window on another desktop (Space): Accessibility lists neither.
+fn cursor_at_start(bounds: &[i64], seen: &str) -> Option<bool> {
+    // `-a`: also when this runs inside Terminal.app.
+    let out = Command::new("/usr/bin/pgrep").args(["-a", "-x", "Terminal"]).output().ok()?;
+    let app = ax::Element::app(String::from_utf8_lossy(&out.stdout).trim().parse().ok()?);
+    let size = seen.encode_utf16().count() as isize;
+    let mut same = app.windows().into_iter().filter(|w| w.bounds().is_some_and(|b| b == bounds)).flat_map(|w| w.text_areas(6)).filter(|area| {
+        // Its text ends with what the screen shows.
+        area.length().and_then(|all| area.text((all - size).max(0), size.min(all))).is_some_and(|t| t.trim_end() == seen.trim_end())
+    });
+    let (Some(area), None) = (same.next(), same.next()) else { return None };
+    let [at, selected] = area.selection()?;
+    let from = (at - 2000).max(0);
+    after_sign(&area.text(from, at - from)?, selected)
+}
+
+/// The same for the text before the cursor: only the prompt sign stands before it in its line.
+fn after_sign(before: &str, selected: isize) -> Option<bool> {
+    (selected == 0).then(|| before.rsplit('\n').next().is_some_and(|line| line.trim() == "❯"))
+}
+
 impl TerminalTab {
     /// Runs `what` in the tab, as long as it is still this session's.
     fn tell(&self, what: &str) -> Result<String> {
@@ -1446,8 +1546,16 @@ impl TerminalTab {
 
 impl crate::typing::Terminal for TerminalTab {
     fn screen(&mut self) -> Result<(Vec<String>, Option<bool>)> {
-        self.seen = self.tell("return contents of it")?;
-        Ok((self.seen.lines().map(String::from).collect(), None))
+        let all = self.tell(&format!(
+            "set b to bounds of window id {} of application \"Terminal\"\nreturn (selected of it as text) & \" \" & (item 1 of b) & \" \" & (item 2 of b) & \" \" & (item 3 of b) & \" \" & (item 4 of b) & linefeed & (contents of it)",
+            self.window
+        ))?;
+        let (head, seen) = all.split_once('\n').unwrap_or((&all, ""));
+        self.seen = seen.to_string();
+        // A tab behind another one is not in what Accessibility shows.
+        let bounds: Vec<i64> = head.split(' ').filter_map(|n| n.parse().ok()).collect();
+        let at_start = (head.starts_with("true ") && ax::allowed()).then(|| cursor_at_start(&bounds, seen)).flatten();
+        Ok((seen.lines().map(String::from).collect(), at_start))
     }
 
     fn keys(&mut self, text: &str) -> Result<()> {
