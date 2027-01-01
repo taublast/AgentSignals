@@ -1100,6 +1100,14 @@ impl crate::typing::Terminal for Console {
     fn enter(&mut self) -> Result<()> {
         self.press(&[(13, 13, 0)])
     }
+
+    fn erase(&mut self, count: usize) -> Result<bool> {
+        for _ in 0..count.div_ceil(12) {
+            self.press(&[(8, 8, 0); 12])?;
+            std::thread::sleep(std::time::Duration::from_millis(12));
+        }
+        Ok(true)
+    }
 }
 
 /// Values of `names` in another process's environment (one of this user's processes), read-only:

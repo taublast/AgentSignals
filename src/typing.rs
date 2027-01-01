@@ -20,6 +20,11 @@ pub trait Terminal {
         }
         Ok(true)
     }
+
+    /// Takes the last `count` characters before the cursor out again. False: this terminal cannot.
+    fn erase(&mut self, _count: usize) -> Result<bool, String> {
+        Ok(false)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +69,13 @@ fn shows(prompt: &str, text: &str) -> bool {
     shown.ends_with(&tail) && typed.ends_with(&shown)
 }
 
+/// Whether the prompt shows `text` with `old` still behind it: that was no suggestion but a line of the
+/// user's, with the cursor at its start.
+fn before(prompt: &str, text: &str, old: &str) -> bool {
+    let (shown, old) = (plain(prompt), plain(old));
+    !old.is_empty() && shown.strip_suffix(&old).is_some_and(|rest| !rest.is_empty() && shows(rest, text))
+}
+
 fn until(terminal: &mut impl Terminal, wait: Duration, done: impl Fn(&str) -> bool) -> Result<bool, String> {
     let end = Instant::now() + wait;
     loop {
@@ -86,17 +98,20 @@ pub fn send(terminal: &mut impl Terminal, text: &str) -> Result<Typed, String> {
     }
     let (rows, at_start) = terminal.screen()?;
     // A grey suggestion stands in an empty prompt too, the cursor before it.
-    if !prompt(&rows).is_some_and(|p| p.is_empty() || at_start == Some(true)) {
+    let Some(old) = prompt(&rows).filter(|p| p.is_empty() || at_start == Some(true) && !plain(text).is_empty()) else {
         return Ok(Typed::NotNow);
-    }
+    };
     // `!` and `?` are keys at the start of a prompt; a space at the end closes the list of files or
     // commands that Enter would pick from.
     let first = if text.starts_with(['!', '?', '#']) { " " } else { "" };
-    if !terminal.write(&format!("{first}{text} "))? {
+    let keys = format!("{first}{text} ");
+    if !terminal.write(&keys)? {
         return Ok(Typed::NotNow);
     }
-    if !until(terminal, Duration::from_secs(3), |p| shows(p, text))? {
-        return Ok(Typed::Stands);
+    until(terminal, Duration::from_secs(3), |p| shows(p, text) || before(p, text, &old))?;
+    if !until(terminal, Duration::ZERO, |p| shows(p, text))? {
+        let taken_back = until(terminal, Duration::ZERO, |p| before(p, text, &old))? && terminal.erase(keys.chars().count())?;
+        return Ok(if taken_back { Typed::NotNow } else { Typed::Stands });
     }
     for _ in 0..2 {
         terminal.enter()?;
@@ -128,11 +143,14 @@ mod tests {
         /// Enter opens a question at once.
         asks: bool,
         enters: u32,
+        /// The user's own line behind the cursor.
+        behind: &'static str,
     }
 
     impl Terminal for Fake {
         fn screen(&mut self) -> Result<(Vec<String>, Option<bool>), String> {
             let shown = if self.text.is_empty() { self.suggestion } else { &self.text };
+            let shown = format!("{shown}{}", self.behind);
             let rule = "─".repeat(20);
             let mut rows = vec!["● Done.".to_string(), rule.clone()];
             if self.dialog {
@@ -149,6 +167,12 @@ mod tests {
                 self.text.push_str(text);
             }
             Ok(())
+        }
+
+        fn erase(&mut self, count: usize) -> Result<bool, String> {
+            let left = self.text.chars().count().saturating_sub(count);
+            self.text = self.text.chars().take(left).collect();
+            Ok(true)
         }
 
         fn enter(&mut self) -> Result<(), String> {
@@ -182,6 +206,11 @@ mod tests {
         let mut t = Fake { text: "half a li".into(), ..Default::default() };
         assert_eq!(send(&mut t, text), Ok(Typed::NotNow));
         assert_eq!((t.text.as_str(), t.sent.len()), ("half a li", 0));
+        // The same with the cursor moved to its start: what was typed is taken out again.
+        for words in [text, "🙂"] {
+            let mut t = Fake { behind: "half a line", ..Default::default() };
+            assert_eq!((send(&mut t, words), t.text.as_str(), t.enters), (Ok(Typed::NotNow), "", 0));
+        }
         let mut t = Fake { dialog: true, ..Default::default() };
         assert_eq!(send(&mut t, "1"), Ok(Typed::NotNow));
         assert_eq!(send(&mut Fake::default(), &"a".repeat(LONGEST + 1)), Ok(Typed::NotNow));
