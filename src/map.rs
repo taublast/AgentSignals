@@ -251,8 +251,9 @@ pub fn show(app: &mut App, cx: &mut Cx, side: Side) {
         // The cards and the list are filled once the panel is in the window; a window that could
         // not grow gives the panel all its room.
         cx.after(app.root, 30.0, |app: &mut App, cx| widen(app, cx));
-        cx.after(app.root, 900.0, |app: &mut App, cx| fit(app, cx));
     }
+    // A window that did not get the asked width.
+    cx.after(app.root, 900.0, |app: &mut App, cx| fit(app, cx));
     fit(app, cx);
 }
 
@@ -300,7 +301,8 @@ fn help(app: &mut App) -> Build<SkiaShape> {
 pub fn fit(app: &mut App, cx: &mut Cx) {
     let map = &app.map;
     let opening = state::now_ms().saturating_sub(map.opened_at) < 800;
-    let open = map.side != Side::None;
+    // Closed, and the window still has the panel's width: the list keeps its own until the window is small again.
+    let open = map.side != Side::None || opening && app.size.width > map.before + 1.0;
     let list = !open || opening || app.size.width >= map.list_width + MIN_WIDTH;
     if let Some(mut grid) = cx.get_mut(map.grid) {
         grid.set_column_definitions(match (open, list) {
@@ -1181,6 +1183,55 @@ mod tests {
         // The window answers late or not at all: its size in the app is still the old one.
         let (open, closed) = (380.0 + Side::Map.width(), 380.0);
         assert_eq!([press(), press(), press(), press()], [open, closed, open, closed]);
+    }
+
+    /// The list stays as it is, frame by frame, while a panel comes and goes beside it. The window gets
+    /// its new width some frames after it was asked for.
+    #[test]
+    fn the_list_stands_still_beside_a_panel() {
+        let _alone = traffic::alone();
+        state::DEMO.store(true, std::sync::atomic::Ordering::SeqCst);
+        theme::set_dark(true);
+        let mut host = menu_keys::host_at(Vec::new(), 1.0);
+        demo::fill(&host.ui.state.shared);
+        host.resize(380, 640);
+        host.ui.state.size = Size::new(380.0, 640.0);
+        for _ in 0..20 {
+            sync(&mut host.ui.state, &mut host.ui.tree.cx());
+            host.ui.state_changed();
+            host.frame_after(40.0);
+        }
+        let (tx, asked) = std::sync::mpsc::channel();
+        host.ui.state.tx = tx;
+        // The rows: under the header, over the line at the bottom, without the scroll bar.
+        let list = |host: &mut drawnui::testing::Headless<App>| (0..108).flat_map(|y| (0..72).map(move |x| (4 + x * 5, 70 + y * 5))).map(|(x, y)| host.pixel(x, y)).collect::<Vec<_>>();
+        let was = list(&mut host);
+        let mut wrong = Vec::new();
+        for side in [Side::Map, Side::Map, Side::Chat, Side::Chat, Side::Help, Side::Help] {
+            if side == Side::Chat && host.ui.state.map.side == Side::None {
+                let talk = host.ui.state.sessions.iter().find(|s| s.name == "api").map(|s| (s.transcript_id().to_string(), s.name.clone(), s.codex)).unwrap();
+                choose(&mut host.ui.state, talk.clone());
+                host.ui.state_changed();
+                host.frame_after(16.0);
+            }
+            let was = if side == Side::Map { was.clone() } else { list(&mut host) };
+            show(&mut host.ui.state, &mut host.ui.tree.cx(), side);
+            host.ui.state_changed();
+            for frame in 0..8 {
+                if frame == 3 {
+                    let width = asked.try_iter().filter_map(|c| match c { Cmd::Resize(width) => Some(width), _ => None }).last().unwrap();
+                    host.resize(width as i32, 640);
+                    host.ui.state.size = Size::new(width, 640.0);
+                    fit(&mut host.ui.state, &mut host.ui.tree.cx());
+                }
+                host.frame_after(16.0);
+                let changed = list(&mut host).iter().zip(&was).filter(|(a, b)| a != b).count();
+                if changed > 0 {
+                    wrong.push((side, host.ui.state.map.side, frame, changed));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
     }
 
     /// The session clicked in the list is the one the map and the attachments open with, and a click
