@@ -275,10 +275,10 @@ fn main_page(app: &mut App) -> Build<SkiaLayout> {
         SkiaGrid::new().row(0).fill_x().column_definitions("*, Auto").column_spacing(8).padding((12, 12, 10, 8)).children((
             filter_field(app),
             SkiaRow::new().column(1).spacing(2).vertical_options(LayoutOptions::Center).accessibility_role(Aria::TOOLBAR).children((
-                prompts::button(),
-                icon_button(icons::WAYPOINTS, tr("Agent map"), tr("Shows live who sends messages to whom"), map::toggle),
+                toggle_button(icons::USER, tr("My prompts"), tr("Shows your last message to each session with its answer"), |app| app.prompts.on, prompts::toggle),
+                toggle_button(icons::WAYPOINTS, tr("Agent map"), tr("Shows live who sends messages to whom"), |app| app.map.side == map::Side::Map, map::toggle),
                 icon_button(icons::SETTINGS, tr("Settings"), tr("Opens the settings"), open_settings),
-                icon_button(icons::CIRCLE_QUESTION_MARK, tr("Help"), tr("Shows the help beside the list"), open_help),
+                toggle_button(icons::CIRCLE_QUESTION_MARK, tr("Help"), tr("Shows the help beside the list"), |app| app.map.side == map::Side::Help, open_help),
             )),
         )),
         groups::tabs(app).row(1),
@@ -513,6 +513,33 @@ fn icon_button(svg: &'static str, name: &str, hint: &str, tap: fn(&mut App, &mut
         })
         .on_tapped(move |_me, app: &mut App, cx| tap(app, cx))
         .children((picture,))
+}
+
+/// A header button for something that stays open: lit as long as it is there.
+fn toggle_button(svg: &'static str, name: &'static str, hint: &str, on: fn(&App) -> bool, tap: fn(&mut App, &mut Cx)) -> Build<SkiaShape> {
+    let over = move |app: &App| app.hovered.as_deref() == Some(name);
+    SkiaShape::new()
+        .corner_radius(6)
+        .width_request(28)
+        .height_request(28)
+        .vertical_options(LayoutOptions::Center)
+        .accessibility_role(Aria::BUTTON)
+        .accessibility_label(name)
+        .accessibility_hint(hint)
+        .tooltip(name)
+        .observe(move |me, app: &App| {
+            let lit = mix(pal().bg, pal().accent, 0.38);
+            me.set_accessibility_is_pressed(Some(on(app)));
+            me.set_background_color(match (on(app), over(app)) {
+                (true, true) => hex(mix(lit, pal().hover_toward, pal().hover_control)),
+                (true, false) => hex(lit),
+                (false, true) => hex(mix(pal().bg, pal().hover_toward, pal().hover_control)),
+                _ => Color::TRANSPARENT,
+            });
+        })
+        .on_hovered(move |_me, app: &mut App, _cx, on| app.hovered = on.then(|| name.to_string()))
+        .on_tapped(move |_me, app: &mut App, cx| tap(app, cx))
+        .children((SkiaSvg::from_string(svg).width_request(16).height_request(16).center().observe(move |me, app: &App| me.set_tint_color(hex(if on(app) || over(app) { pal().text } else { pal().text_soft }))),))
 }
 
 fn open_settings(app: &mut App, cx: &mut Cx) {

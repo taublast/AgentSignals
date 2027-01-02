@@ -368,33 +368,6 @@ pub fn later_line(n: usize) -> String {
     later(n)
 }
 
-/// The button over the list: your prompts, or the sessions again.
-pub fn button() -> Build<SkiaShape> {
-    const KEY: &str = "my prompts";
-    let over = |app: &App| app.hovered.as_deref() == Some(KEY);
-    SkiaShape::new()
-        .corner_radius(6)
-        .width_request(28)
-        .height_request(28)
-        .vertical_options(LayoutOptions::Center)
-        .accessibility_role(Aria::BUTTON)
-        .accessibility_label(tr("My prompts"))
-        .accessibility_hint(tr("Shows your last message to each session with its answer"))
-        .tooltip(tr("My prompts"))
-        .observe(move |me, app: &App| {
-            let lit = mix(pal().bg, pal().accent, 0.38);
-            me.set_accessibility_is_pressed(Some(app.prompts.on));
-            me.set_background_color(match (app.prompts.on, over(app)) {
-                (true, on) => hex(if on { mix(lit, pal().hover_toward, pal().hover_control) } else { lit }),
-                (false, true) => hex(mix(pal().bg, pal().hover_toward, pal().hover_control)),
-                _ => Color::TRANSPARENT,
-            });
-        })
-        .on_hovered(|_me, app: &mut App, _cx, on| app.hovered = on.then(|| KEY.to_string()))
-        .on_tapped(|_me, app: &mut App, cx| toggle(app, cx))
-        .children((SkiaSvg::from_string(icons::USER).width_request(16).height_request(16).center().observe(move |me, app: &App| me.set_tint_color(hex(if app.prompts.on || over(app) { pal().text } else { pal().text_soft }))),))
-}
-
 /// The cards, in the place of the session list.
 pub fn list(app: &mut App) -> Build<SkiaLayout> {
     SkiaStack::new().fill_x().spacing(8).observe(|me, app: &App| me.set_is_visible(app.prompts.on)).children((
@@ -448,6 +421,7 @@ fn open_chat(app: &mut App, cx: &mut Cx, pid: u32) {
 fn card(pid: u32, name: String) -> Build<SkiaShape> {
     let (held, tint, menu) = (name.clone(), name.clone(), name.clone());
     let key = format!("q{pid}");
+    let under = key.clone();
     let color = move |app: &App| {
         let active = of(app, pid).is_some_and(|(s, p)| answer(s, p).is_none() || is_new(app, s, p));
         row_color(app.tint(&tint), active, app.hovered.as_deref() == Some(key.as_str()), app.session(pid).is_some_and(|s| is_chosen(app, s.transcript_id(), &s.name)))
@@ -456,7 +430,7 @@ fn card(pid: u32, name: String) -> Build<SkiaShape> {
     SkiaShape::new()
         .fill_x()
         .corner_radius(8)
-        .padding((12, 10, 12, 10))
+        .padding((2, 9, 2, 2))
         // On a light page a card with news has nearly the page's color.
         .stroke_color(hex(pal().border))
         .stroke_width(if theme::is_dark() { 0.0 } else { 1.0 })
@@ -487,8 +461,8 @@ fn card(pid: u32, name: String) -> Build<SkiaShape> {
             open_menu(app, cx, Menu { name: menu.clone(), pid, closed: None, at: at.location, confirm: false, modes: false });
             true
         })
-        .children((SkiaStack::new().fill_x().spacing(7).children((
-            SkiaGrid::new().fill_x().column_definitions("Auto, *, Auto").column_spacing(12).children((
+        .children((SkiaStack::new().fill_x().spacing(8).children((
+            SkiaGrid::new().fill_x().margin((10, 0, 10, 0)).column_definitions("Auto, *, Auto").column_spacing(12).children((
                 SkiaShape::new().corner_radius(5).width_request(10).height_request(10).vertical_options(LayoutOptions::Center).observe(move |me, app: &App| {
                     let Some(s) = app.session(pid) else { return };
                     let unseen = app.unseen.contains(&s.id) && s.status != "question";
@@ -512,50 +486,58 @@ fn card(pid: u32, name: String) -> Build<SkiaShape> {
                     }
                 }),
             )),
+            // What was said, as in the chat.
             SkiaShape::new()
-                .horizontal_options(LayoutOptions::Start)
-                .margin((22, 0, 0, 0))
-                .padding((11, 5, 11, 6))
-                .corner_radius(9)
-                .background_color(convo::yours())
-                .children((label("", 13).max_lines(3).text_color(hex(pal().text)).observe(move |me, app: &App| {
-                    if let Some((_, p)) = of(app, pid) {
-                        me.set_text(p.text.clone());
-                    }
-                }),)),
-            md::rich(13).font_family("Default").fill_x().max_lines(3).margin((22, 1, 0, 0)).observe(move |me, app: &App| {
-                let text = of(app, pid).and_then(|(s, p)| answer(s, p)).map(|a| a.0.clone());
-                me.set_is_visible(text.is_some());
-                me.set_text(text.unwrap_or_default());
-            }),
-            soft("").margin((22, 1, 0, 0)).observe(move |me, app: &App| {
-                let Some((s, p)) = of(app, pid) else { return };
-                me.set_is_visible(answer(s, p).is_none());
-                me.set_text(if works(s) {
-                    format!("⚙ {}", trf("No answer yet, working for {time}", &[("time", &state::age(app.now.saturating_sub(p.at_ms)))]))
-                } else {
-                    tr("No answer yet").into()
-                });
-            }),
-            // Later messages at the left, what it needs from you at the right.
-            SkiaGrid::new().fill_x().margin((18, 0, 0, 0)).column_definitions("Auto, *").column_spacing(10)
-                .observe(move |me, app: &App| me.set_is_visible(of(app, pid).is_some_and(|(s, p)| p.count > 0 || need(app, s).is_some())))
-                .children((more(pid), label("", 12).column(1).max_lines(1).horizontal_options(LayoutOptions::End).vertical_options(LayoutOptions::Center).observe(move |me, app: &App| {
-                    let need = app.session(pid).and_then(|s| need(app, s));
-                    me.set_is_visible(need.is_some());
-                    if let Some((text, color)) = need {
-                        me.set_text_color(hex(color));
-                        me.set_text(text);
-                    }
-                }))),
-            md::rich(12).font_family("Default").fill_x().margin((40, 0, 0, 2)).text_color(hex(pal().text_soft)).observe(move |me, app: &App| {
-                let open = of(app, pid).filter(|(s, p)| p.count > 0 && app.prompts.open.contains(s.transcript_id()));
-                me.set_is_visible(open.is_some());
-                if let Some((_, p)) = open {
-                    let last = (p.count > p.later.len()).then(|| trf("The last {n}:", &[("n", &p.later.len().to_string())]));
-                    me.set_text(last.into_iter().chain(p.later.iter().cloned()).collect::<Vec<_>>().join("\n\n"));
-                }
-            }),
+                .fill_x()
+                .corner_radius(7)
+                .padding((12, 10, 12, 10))
+                .observe(move |me, app: &App| me.set_background_color(talk_color(app.hovered.as_deref() == Some(under.as_str()))))
+                .children((SkiaStack::new().fill_x().spacing(8).children((
+                    SkiaShape::new()
+                        .horizontal_options(LayoutOptions::End)
+                        .margin((40, 0, 0, 0))
+                        .padding((13, 7, 13, 8))
+                        .corner_radius(13)
+                        .background_color(convo::yours())
+                        .children((label("", 14).font_family(md::font()).max_lines(3).text_color(hex(pal().text)).observe(move |me, app: &App| {
+                            if let Some((_, p)) = of(app, pid) {
+                                me.set_text(p.text.clone());
+                            }
+                        }),)),
+                    md::rich(14).fill_x().max_lines(3).observe(move |me, app: &App| {
+                        let text = of(app, pid).and_then(|(s, p)| answer(s, p)).map(|a| a.0.clone());
+                        me.set_is_visible(text.is_some());
+                        me.set_text(text.unwrap_or_default());
+                    }),
+                    soft("").observe(move |me, app: &App| {
+                        let Some((s, p)) = of(app, pid) else { return };
+                        me.set_is_visible(answer(s, p).is_none());
+                        me.set_text(if works(s) {
+                            format!("⚙ {}", trf("No answer yet, working for {time}", &[("time", &state::age(app.now.saturating_sub(p.at_ms)))]))
+                        } else {
+                            tr("No answer yet").into()
+                        });
+                    }),
+                    // Later messages at the left, what it needs from you at the right.
+                    SkiaGrid::new().fill_x().margin((-4, 0, 0, 0)).column_definitions("Auto, *").column_spacing(10)
+                        .observe(move |me, app: &App| me.set_is_visible(of(app, pid).is_some_and(|(s, p)| p.count > 0 || need(app, s).is_some())))
+                        .children((more(pid), label("", 12).column(1).max_lines(1).horizontal_options(LayoutOptions::End).vertical_options(LayoutOptions::Center).observe(move |me, app: &App| {
+                            let need = app.session(pid).and_then(|s| need(app, s));
+                            me.set_is_visible(need.is_some());
+                            if let Some((text, color)) = need {
+                                me.set_text_color(hex(color));
+                                me.set_text(text);
+                            }
+                        }))),
+                    md::rich(13).fill_x().margin((18, 0, 0, 2)).observe(move |me, app: &App| {
+                        let open = of(app, pid).filter(|(s, p)| p.count > 0 && app.prompts.open.contains(s.transcript_id()));
+                        me.set_is_visible(open.is_some());
+                        if let Some((_, p)) = open {
+                            let last = (p.count > p.later.len()).then(|| trf("The last {n}:", &[("n", &p.later.len().to_string())]));
+                            me.set_text(last.into_iter().chain(p.later.iter().cloned()).collect::<Vec<_>>().join("\n\n"));
+                        }
+                    }),
+                )),)),
         )),))
 }
 
@@ -566,7 +548,7 @@ fn more(pid: u32) -> Build<SkiaShape> {
         .corner_radius(5)
         .padding((4, 2, 8, 3))
         .accessibility_role(Aria::BUTTON)
-        .on_hovered(|me, _app: &mut App, _cx, on| me.set_background_color(if on { hex(mix(pal().row_active, pal().hover_toward, pal().hover_control)) } else { Color::TRANSPARENT }))
+        .on_hovered(|me, _app: &mut App, _cx, on| me.set_background_color(if on { hex(mix(pal().talk, pal().hover_toward, pal().hover_control)) } else { Color::TRANSPARENT }))
         .observe(move |me, app: &App| {
             let n = of(app, pid).map_or(0, |(_, p)| p.count);
             me.set_is_visible(n > 0);
@@ -716,6 +698,13 @@ mod tests {
         click(&mut host, "My prompts");
         rest(&mut host, "sessions-again");
         assert!(!host.ui.state.prompts.on && find(&host, "billing").is_some());
+        // The map's button is lit as long as the map is there.
+        let lit = |host: &Headless<App>| host.ui.accessibility_nodes().iter().find(|n| n.role == Aria::BUTTON && n.label == "Agent map").and_then(|n| n.is_pressed);
+        for on in [true, false] {
+            click(&mut host, "Agent map");
+            rest(&mut host, if on { "map-on" } else { "map-off" });
+            assert_eq!((host.ui.state.map.side == map::Side::Map, lit(&host)), (on, Some(on)));
+        }
         theme::set_dark(true);
     }
 
