@@ -190,10 +190,12 @@ for i in d.get("issues") or []:
 else
     echo "WARNING: could not sign through the Apple account; see $dist/upload.log."
     echo "         The bundle below is ad-hoc signed for local use only and must not be released."
+    unsigned=-unsigned
 fi
 
 # ---------------------------------------------------------------- the zip
-zip="$dist/AgentSignals-$version-macos-universal.zip"
+# Only a notarized app gets the name the release page and the updater know.
+zip="$dist/AgentSignals-$version-macos-universal${unsigned:-}.zip"
 rm -f "$zip"
 # ditto keeps the bundle's symlinks and metadata; a plain zip does not.
 ditto -c -k --keepParent "$release" "$zip"
