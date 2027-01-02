@@ -496,10 +496,10 @@ fn card(pid: u32, name: String) -> Build<SkiaShape> {
                     SkiaShape::new()
                         .horizontal_options(LayoutOptions::End)
                         .margin((40, 0, 0, 0))
-                        .padding((13, 7, 13, 8))
-                        .corner_radius(13)
+                        .padding((11, 5, 11, 6))
+                        .corner_radius(11)
                         .background_color(convo::yours())
-                        .children((label("", 14).font_family(md::font()).max_lines(3).text_color(hex(pal().text)).observe(move |me, app: &App| {
+                        .children((label("", 12).font_family(md::font()).max_lines(3).text_color(hex(pal().text)).observe(move |me, app: &App| {
                             if let Some((_, p)) = of(app, pid) {
                                 me.set_text(p.text.clone());
                             }

@@ -1,9 +1,10 @@
 """The pictures of README, repo and release notes, into docs/: banner.jpg (1280x640, also the GitHub
-social preview), map.jpg, agent.jpg, looks.jpg, sessions.jpg, chat.jpg and groups.jpg. All show the
+social preview), map.jpg, agent.jpg, looks.jpg, sessions.jpg, chat.jpg, prompts.jpg and groups.jpg. All show the
 demo's invented agents.
 
     REPO_PICTURES=<folder> cargo test repo_pictures -- --ignored
     CHAT_PNG=<folder>/chat cargo test asks_and_goes_on
+    PROMPTS_PNG=<folder>/prompts cargo test clicks_through_my_prompts
     GROUPS_PNG=<folder>/groups cargo test clicks_through_the_tabs
     python dev/make_banner.py <folder>
 
@@ -121,4 +122,5 @@ save(shot("map"), "map.jpg", 1860)
 save(shot("agent"), "agent.jpg", 1860)
 save(shot("list"), "sessions.jpg", 800)
 save(shot("chat/chat-ask"), "chat.jpg", 1740)
+save(shot("prompts/opened"), "prompts.jpg", 1680)
 save(shot("groups/drag-session").crop((0, 0, 600, 480)), "groups.jpg", 600)

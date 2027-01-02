@@ -98,6 +98,8 @@ two minutes after a message. A card's frame has the color of the agent's status.
 **My prompts** shows your own last messages instead of the sessions: click the button with a person, the first
 one over the list.
 
+<img src="docs/prompts.jpg" alt="My prompts in Agent Signals: last message to each session with its answer, newest first, and a chat opened at that message">
+
 - **The answer** is what the agent said when it was done with your message. What it said after that is folded
   below it: click **later messages** to read it there.
 - **New answer** marks the ones you have not opened yet. The line at the bottom counts them, the messages still
