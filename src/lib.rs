@@ -2787,7 +2787,7 @@ pub fn run_demo() {
     std::thread::spawn(move || {
         for command in commands {
             match command {
-                Cmd::Resize(size) => platform::resize_window(size.width, size.height),
+                Cmd::Resize(width) => platform::resize_window(width),
                 Cmd::TitleBar(dark) => platform::set_title_bar(dark),
                 _ => {}
             }

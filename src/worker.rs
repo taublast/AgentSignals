@@ -27,7 +27,7 @@ pub enum Cmd {
     /// The app's own window to the front.
     Front,
     /// The inside of the window this many points large, the window kept on its screen.
-    Resize(drawnui::skia::Size),
+    Resize(f32),
     /// The window's title bar in the app's theme: dark or light, `None` as the system's.
     TitleBar(Option<bool>),
     /// The app's window exists: settle what the window gets once (no maximize).
@@ -502,7 +502,7 @@ fn command(signals: &Signals, shared: &Shared, memory: &mut Memory, tx: &Sender<
         }
         Cmd::Topmost(on) => platform::set_topmost(on),
         Cmd::Front => platform::raise_app(),
-        Cmd::Resize(size) => platform::resize_window(size.width, size.height),
+        Cmd::Resize(width) => platform::resize_window(width),
         Cmd::TitleBar(dark) => platform::set_title_bar(dark),
         Cmd::WindowReady => platform::no_maximize(),
         Cmd::ReopenFolder(folder) => {

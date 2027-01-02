@@ -786,9 +786,9 @@ fn place(placed: Option<Placed>, here: (f64, f64), was: (f64, f64), size: (f64, 
     (at, Some(Placed { at, ..before }))
 }
 
-/// Makes the inside of the app's window `width` x `height` points, its top left corner kept where
-/// the screen has room; where it has none the window moves left and up, and back when it shrinks.
-pub fn resize_window(width: f32, height: f32) {
+/// Makes the inside of the app's window `width` points wide, its height and its top as they are. It
+/// stays where it is as far as the screen has room; where it has none it moves left, and back when it shrinks.
+pub fn resize_window(width: f32) {
     static PLACED: std::sync::Mutex<Option<Placed>> = std::sync::Mutex::new(None);
     on_main(move |mtm| {
         let Some(window) = own_window(mtm) else { return };
@@ -797,9 +797,8 @@ pub fn resize_window(width: f32, height: f32) {
         let (was, inside) = (frame.size, window.contentRectForFrameRect(frame).size);
         // The frame around the inside stays as it is.
         frame.size.width = (was.width - inside.width + width as f64).clamp(200.0, screen.size.width);
-        frame.size.height = (was.height - inside.height + height as f64).clamp(200.0, screen.size.height);
         let here = (frame.origin.x, frame.origin.y + was.height);
-        let room = (screen.origin.x, screen.origin.y, screen.origin.x + screen.size.width);
+        let room = (screen.origin.x, f64::NEG_INFINITY, screen.origin.x + screen.size.width);
         let mut placed = PLACED.lock().unwrap();
         let (at, now) = place(*placed, here, (was.width, was.height), (frame.size.width, frame.size.height), room);
         *placed = now;

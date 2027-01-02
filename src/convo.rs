@@ -857,9 +857,9 @@ fn ask(row: bool, of: impl for<'a> Fn(&'a App) -> Option<&'a state::Session> + C
         )),))
 }
 
-/// The color behind what you wrote.
+/// The color behind what you wrote: dark navy on black, never a bright blue.
 pub fn yours() -> Color {
-    hex(mix(pal().talk, pal().accent, 0.38))
+    hex(mix(pal().talk, pal().accent, 0.2))
 }
 
 /// What the line over this piece says: here begins what came after the answer.

@@ -498,8 +498,7 @@ fn card(pid: u32, name: String) -> Build<SkiaShape> {
                         .margin((40, 0, 0, 0))
                         .padding((13, 7, 13, 8))
                         .corner_radius(13)
-                        // Quieter than in the chat: there are many of them under each other.
-                        .background_color(hex(mix(pal().talk, pal().text_soft, 0.18)))
+                        .background_color(convo::yours())
                         .children((label("", 14).font_family(md::font()).max_lines(3).text_color(hex(pal().text)).observe(move |me, app: &App| {
                             if let Some((_, p)) = of(app, pid) {
                                 me.set_text(p.text.clone());
@@ -722,6 +721,10 @@ mod tests {
         click(&mut host, "api, ");
         shows(&mut host, map, "double click");
         rest(&mut host, "map-on");
+        // The window keeps its height: the map fits in a low one too.
+        host.resize(1740, 800);
+        host.ui.state.size = Size::new(1160.0, 533.0);
+        rest(&mut host, "map-low");
         theme::set_dark(true);
     }
 

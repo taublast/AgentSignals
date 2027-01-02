@@ -743,15 +743,15 @@ pub fn set_topmost(on: bool) {
     }
 }
 
-/// Makes the inside of the app's window `width` x `height` points, its top left corner kept where
-/// the screen has room; where it has none the window moves left or up, and back when it shrinks.
-pub fn resize_window(width: f32, height: f32) {
+/// Makes the inside of the app's window `width` points wide, its height and its top as they are. It
+/// stays where it is as far as the screen has room; where it has none it moves left, and back when it shrinks.
+pub fn resize_window(width: f32) {
     use windows::Win32::Foundation::RECT;
     use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
     use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
     /// Where the last growth left the window, and how far it moved it.
-    static MOVED: std::sync::Mutex<((i32, i32), (i32, i32))> = std::sync::Mutex::new(((0, 0), (0, 0)));
+    static MOVED: std::sync::Mutex<((i32, i32), i32)> = std::sync::Mutex::new(((0, 0), 0));
     let Some(hwnd) = own_window() else { return };
     let (mut now, mut inside, mut info) = (RECT::default(), RECT::default(), MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() });
     unsafe {
@@ -762,19 +762,17 @@ pub fn resize_window(width: f32, height: f32) {
         let screen = info.rcWork;
         // The frame around the inside stays as it is.
         let w = (now.right - now.left - inside.right + (width * scale).round() as i32).clamp(200, screen.right - screen.left);
-        let h = (now.bottom - now.top - inside.bottom + (height * scale).round() as i32).clamp(200, screen.bottom - screen.top);
         let mut moved = MOVED.lock().unwrap();
-        let (mut x, mut y) = (now.left, now.top);
+        let (mut x, y) = (now.left, now.top);
         if w > now.right - now.left {
             // A window partly off the screen already stays there: only the new part has to fit.
             x = x.min((screen.right - w).max(screen.left));
-            y = y.min((screen.bottom - h).max(screen.top));
-            *moved = ((x, y), (now.left - x, now.top - y));
+            *moved = ((x, y), now.left - x);
         } else if w < now.right - now.left && (x, y) == moved.0 {
-            (x, y) = (x + moved.1.0, y + moved.1.1);
+            x += moved.1;
         }
         // Asynchronous: the window's own thread applies it, this one does not wait for it.
-        let _ = SetWindowPos(hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+        let _ = SetWindowPos(hwnd, None, x, y, w, now.bottom - now.top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
     }
 }
 

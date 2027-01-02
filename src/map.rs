@@ -11,8 +11,6 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::sync::Arc;
 
-/// The height the window gets at least with the map.
-const HEIGHT: f32 = 860.0;
 /// How long agents take to their new places.
 const GLIDE_MS: f64 = 650.0;
 /// Under this the panel has no room beside the list and takes the whole window.
@@ -51,8 +49,8 @@ impl Side {
 
 pub struct MapState {
     pub side: Side,
-    /// The window's size before the panel opened.
-    before: Size,
+    /// The window's width before the panel opened.
+    before: f32,
     /// The list's width while the map is beside it.
     list_width: f32,
     /// When the panel last opened or closed.
@@ -134,7 +132,7 @@ impl Default for MapState {
     fn default() -> Self {
         Self {
             side: Side::None,
-            before: Size::default(),
+            before: 0.0,
             list_width: 380.0,
             opened_at: 0,
             hours: 24,
@@ -205,9 +203,9 @@ pub fn show(app: &mut App, cx: &mut Cx, side: Side) {
     if was == Side::None {
         // Two quick presses: the window is still on its way back, its size now is not its own.
         if now.saturating_sub(app.map.opened_at) > 1000 {
-            app.map.before = app.size;
+            app.map.before = app.size.width;
         }
-        app.map.list_width = app.map.before.width.clamp(300.0, 520.0);
+        app.map.list_width = app.map.before.clamp(300.0, 520.0);
     } else {
         cx.remove(app.map.panel);
     }
@@ -246,8 +244,8 @@ pub fn show(app: &mut App, cx: &mut Cx, side: Side) {
     if side == Side::None {
         let _ = app.tx.send(Cmd::Resize(before));
     } else {
-        let high = if side == Side::Help { 0.0 } else { HEIGHT };
-        let _ = app.tx.send(Cmd::Resize(Size::new((before.width + side.width()).max(app.size.width), high.max(app.size.height))));
+        // Only the width: the height is the user's.
+        let _ = app.tx.send(Cmd::Resize((before + side.width()).max(app.size.width)));
         let panel = side_panel(app);
         cx.add_child(app.map.grid, panel);
         // The cards and the list are filled once the panel is in the window; a window that could
@@ -1178,10 +1176,10 @@ mod tests {
         let mut press = || {
             toggle(&mut host.ui.state, &mut host.ui.tree.cx());
             host.frame_after(16.0);
-            asked.try_iter().filter_map(|c| match c { Cmd::Resize(s) => Some((s.width, s.height)), _ => None }).last().unwrap()
+            asked.try_iter().filter_map(|c| match c { Cmd::Resize(width) => Some(width), _ => None }).last().unwrap()
         };
         // The window answers late or not at all: its size in the app is still the old one.
-        let (open, closed) = ((380.0 + Side::Map.width(), HEIGHT), (380.0, 640.0));
+        let (open, closed) = (380.0 + Side::Map.width(), 380.0);
         assert_eq!([press(), press(), press(), press()], [open, closed, open, closed]);
     }
 
