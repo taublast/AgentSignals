@@ -585,6 +585,14 @@ fn more(pid: u32) -> Build<SkiaShape> {
         )),))
 }
 
+/// Your last message in a transcript: when, and where it stands.
+#[cfg(test)]
+pub fn last(path: &str) -> Option<(u64, u64)> {
+    let mut r = Reader::default();
+    r.follow(Path::new(path)).ok()?;
+    r.prompt.map(|p| (p.at_ms, p.from))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1278,6 +1278,23 @@ mod tests {
         assert!((offset + all - high).abs() < 2.0, "sending: at {offset} of {all}, {high} high");
         if let Ok(path) = std::env::var("CHAT_REAL") {
             let (mut from, mut pieces) = (None, Vec::new());
+            // CHAT_FROM: opened at the last message of yours, as My prompts does.
+            if std::env::var("CHAT_FROM").is_ok() {
+                let (at_ms, from) = prompts::last(&path).unwrap();
+                let mut pieces = Vec::new();
+                let begun = std::time::Instant::now();
+                follow(std::path::Path::new(&path), &mut None, &mut pieces, Some(from));
+                println!("read {} pieces in {:?}", pieces.len(), begun.elapsed());
+                NEWS.lock().unwrap().1 = Some(pieces);
+                (host.ui.state.convo.ready, host.ui.state.convo.mark) = (false, Some(Mark { at_ms, answer_ms: None, from }));
+                let begun = std::time::Instant::now();
+                refresh(&mut host.ui.state, &mut host.ui.tree.cx());
+                host.ui.state_changed();
+                host.frame_after(30.0);
+                println!("first frame of {} rows in {:?}", host.ui.state.convo.pieces.len() - host.ui.state.convo.start, begun.elapsed());
+                assert!(host.ui.state.convo.marked.is_some());
+                return rest(&mut host, "chat-real-from");
+            }
             let begun = std::time::Instant::now();
             assert!(follow(std::path::Path::new(&path), &mut from, &mut pieces, None));
             println!("{} pieces in {:?}", pieces.len(), begun.elapsed());
