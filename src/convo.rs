@@ -54,8 +54,43 @@ pub struct Convo {
     own: usize,
     /// The pieces shown whole, by their place.
     open: std::collections::HashSet<usize>,
+    /// Your message it was opened at, where that stands, and where what came after its answer begins, with how
+    /// many texts that is.
+    mark: Option<Mark>,
+    marked: Option<usize>,
+    later: Option<(usize, usize)>,
     pub list: Handle<SkiaLayout>,
     pub scroll: Handle<SkiaScroll>,
+}
+
+/// A message of yours to open the chat at: its time, its answer's, and where it stands in the file.
+pub struct Mark {
+    pub at_ms: u64,
+    pub answer_ms: Option<u64>,
+    pub from: u64,
+}
+
+impl Convo {
+    /// The marked message has its answer now.
+    pub fn answered(&mut self, at_ms: u64, answer_ms: Option<u64>) {
+        if let Some(mark) = self.mark.as_mut().filter(|m| m.at_ms == at_ms && m.answer_ms != answer_ms) {
+            mark.answer_ms = answer_ms;
+            self.find_mark();
+        }
+    }
+
+    /// Where the marked message stands, and how many texts came after its answer.
+    #[cfg(test)]
+    pub fn place(&self) -> (Option<usize>, usize) {
+        (self.marked, self.later.map_or(0, |l| l.1))
+    }
+
+    fn find_mark(&mut self) {
+        let pieces = &self.pieces[..self.pieces.len() - self.own];
+        let find = |by: By, at_ms: u64| pieces.iter().rposition(|p| p.by == by && p.at_ms == at_ms);
+        self.marked = self.mark.as_ref().and_then(|m| find(By::You, m.at_ms));
+        self.later = self.mark.as_ref().and_then(|m| find(By::Agent, m.answer_ms?)).map(|at| (at + 1, pieces[at + 1..].iter().filter(|p| p.by == By::Agent).count())).filter(|l| l.1 > 0);
+    }
 }
 
 /// A message written here, from Enter until the conversation has it.
@@ -70,11 +105,21 @@ pub type Waits = std::collections::HashMap<String, Vec<Wait>>;
 
 /// The user wrote `text`: it shows in the chat at once.
 pub fn wrote(app: &mut App, cx: &mut Cx, id: &str, text: &str) {
+    // On from here: what the chat was opened at is the past.
+    app.convo.mark = None;
+    app.convo.find_mark();
     app.waits.entry(id.into()).or_default().push(Wait { piece: Piece { by: By::You, text: text.into(), at_ms: state::now_ms() }, id: None });
     if app.map.side == map::Side::Chat {
         refresh(app, cx);
         end(app, cx, 220.0);
     }
+}
+
+/// The newest message on its way to a session.
+pub fn on_its_way<'a>(app: &'a App, id: &str) -> Option<&'a Piece> {
+    let wait = app.waits.get(id)?.last()?;
+    let read = wait.id.as_ref().is_some_and(|id| app.map.has_read(id));
+    Some(&wait.piece).filter(|p| !read || app.now.saturating_sub(p.at_ms) < 60_000)
 }
 
 /// It was handed over (its id), or not (None): then it goes back to the field.
@@ -171,7 +216,7 @@ fn work(list: &mut Vec<Piece>, step: (Tool, String), at_ms: u64) {
 }
 
 /// Adds what a line of a conversation says: Claude Code's transcript or Codex's rollout.
-fn add(list: &mut Vec<Piece>, line: &str) {
+pub fn add(list: &mut Vec<Piece>, line: &str) {
     if line.contains(r#""type":"event_msg""#) && line.contains(r#""payload":"#) {
         return add_codex(list, line);
     }
@@ -237,6 +282,10 @@ fn said(list: &mut Vec<Piece>, origin: &Value, text: &str, meta: bool, at_ms: u6
         }
         return;
     }
+    // A paste comes between tags.
+    let bare = text.replace("</pasted_content>", "");
+    let bare = bare.split("<pasted_content").enumerate().map(|(n, part)| if n == 0 { part } else { part.split_once('>').map_or(part, |p| p.1) }).collect::<String>();
+    let text = bare.trim();
     // Commands, their output and notes start with a tag or a bracket.
     if !["<", "[Request interrupted", "# AGENTS.md", "Agent Signals: new message", "Agent Signals: your user typed"].iter().any(|s| text.starts_with(s)) {
         push(By::You, text);
@@ -285,8 +334,9 @@ fn summary(steps: &[(Tool, String)]) -> String {
     words.chars().take(1).flat_map(char::to_uppercase).chain(words.chars().skip(1)).collect()
 }
 
-/// Follows a session's conversation until another one is followed.
-fn read(of: Option<&Talk>) {
+/// Follows a session's conversation until another one is followed; `need` is a place in the file to read from
+/// at least.
+fn read(of: Option<&Talk>, need: Option<u64>) {
     let turn = {
         let mut news = NEWS.lock().unwrap();
         *news = (news.0 + 1, None);
@@ -306,7 +356,7 @@ fn read(of: Option<&Talk>) {
         let mut from = None;
         let mut pieces = Vec::new();
         // The newest part at once; what was said before follows when it is read.
-        if let Some(path) = pictures::conversation(&id, codex) {
+        if need.is_none() && let Some(path) = pictures::conversation(&id, codex) {
             read_on(&path, &mut None, &mut pieces, TAIL);
             let mut news = NEWS.lock().unwrap();
             if news.0 == turn && !pieces.is_empty() {
@@ -316,7 +366,7 @@ fn read(of: Option<&Talk>) {
         while NEWS.lock().unwrap().0 == turn {
             if let Some(path) = pictures::conversation(&id, codex) {
                 let first = from.is_none();
-                if follow(&path, &mut from, &mut pieces) || first {
+                if follow(&path, &mut from, &mut pieces, need) || first {
                     let mut news = NEWS.lock().unwrap();
                     if news.0 == turn {
                         news.1 = Some(pieces.clone());
@@ -329,12 +379,13 @@ fn read(of: Option<&Talk>) {
 }
 
 /// Reads the whole lines written since `from`; false when there are none.
-fn follow(path: &std::path::Path, from: &mut Option<u64>, pieces: &mut Vec<Piece>) -> bool {
+fn follow(path: &std::path::Path, from: &mut Option<u64>, pieces: &mut Vec<Piece>, need: Option<u64>) -> bool {
     if from.is_some() {
         return read_on(path, from, pieces, 0);
     }
     let len = std::fs::metadata(path).map_or(0, |m| m.len());
-    let mut tail = TAIL;
+    // One more: a read from the middle leaves out its first line.
+    let mut tail = need.map_or(TAIL, |n| TAIL.max(len.saturating_sub(n) + 1));
     loop {
         (*from, *pieces) = (None, Vec::new());
         let read = read_on(path, from, pieces, tail);
@@ -379,9 +430,33 @@ pub fn show(app: &mut App, cx: &mut Cx, of: Talk) {
     if app.map.side == map::Side::Chat {
         turn_to(app, cx, of);
     } else {
-        begin(app, of);
+        begin(app, of, None);
         map::show(app, cx, map::Side::Chat);
     }
+}
+
+/// The chat at a message of yours.
+pub fn show_at(app: &mut App, cx: &mut Cx, of: Talk, mark: Mark) {
+    map::choose(app, of.clone());
+    if app.map.side != map::Side::Chat {
+        begin(app, of, Some(mark));
+        return map::show(app, cx, map::Side::Chat);
+    }
+    if app.convo.of.as_ref().is_some_and(|t| t.0 == of.0) {
+        app.convo.mark = Some(mark);
+        app.convo.find_mark();
+        if let Some(at) = app.convo.marked {
+            if at < app.convo.start {
+                app.convo.start = at;
+                cx.items_reset(app.convo.list);
+            }
+            return cx.scroll_to_index(app.convo.scroll, at - app.convo.start, RelativePositionType::Start, 220.0);
+        }
+        // Further back than what was read.
+        let mark = app.convo.mark.take();
+        return turn(app, cx, of, mark);
+    }
+    turn(app, cx, of, Some(mark));
 }
 
 pub fn open(app: &mut App, cx: &mut Cx) {
@@ -395,9 +470,9 @@ pub fn open(app: &mut App, cx: &mut Cx) {
     }
 }
 
-fn begin(app: &mut App, of: Talk) {
-    read(Some(&of));
-    app.convo = Convo { of: Some(of), ..Default::default() };
+fn begin(app: &mut App, of: Talk, mark: Option<Mark>) {
+    read(Some(&of), mark.as_ref().map(|m| m.from));
+    app.convo = Convo { of: Some(of), mark, ..Default::default() };
 }
 
 /// The open chat shows this session's.
@@ -405,8 +480,12 @@ pub fn turn_to(app: &mut App, cx: &mut Cx, of: Talk) {
     if app.convo.of.as_ref().is_some_and(|t| t.0 == of.0) {
         return;
     }
+    turn(app, cx, of, None);
+}
+
+fn turn(app: &mut App, cx: &mut Cx, of: Talk, mark: Option<Mark>) {
     map::choose(app, of.clone());
-    begin(app, of);
+    begin(app, of, mark);
     cx.remove(app.map.panel);
     let panel = panel(app);
     cx.add_child(app.map.grid, panel);
@@ -414,7 +493,7 @@ pub fn turn_to(app: &mut App, cx: &mut Cx, of: Talk) {
 }
 
 pub fn left(app: &mut App) {
-    read(None);
+    read(None, None);
     chat::left(app);
     app.convo = Convo::default();
 }
@@ -468,11 +547,15 @@ pub fn refresh(app: &mut App, cx: &mut Cx) {
     app.convo.own = waits.len();
     let old = std::mem::replace(&mut app.convo.pieces, new);
     let first = !std::mem::replace(&mut app.convo.ready, true);
+    app.convo.find_mark();
     let now = app.convo.pieces.len();
     if first || now < old.len() || old.first() != app.convo.pieces.first() {
-        app.convo.start = now.saturating_sub(PAGE);
+        app.convo.start = now.saturating_sub(PAGE).min(app.convo.marked.unwrap_or(now));
         cx.items_reset(app.convo.list);
-        return end(app, cx, 0.0);
+        return match app.convo.marked {
+            Some(at) => cx.scroll_to_index(app.convo.scroll, at - app.convo.start, RelativePositionType::Start, 0.0),
+            None => end(app, cx, 0.0),
+        };
     }
     let low = at_end(app, cx, old.len() - app.convo.start);
     // Work goes on growing in its line.
@@ -774,10 +857,27 @@ fn ask(row: bool, of: impl for<'a> Fn(&'a App) -> Option<&'a state::Session> + C
         )),))
 }
 
+/// The color behind what you wrote.
+pub fn yours() -> Color {
+    hex(mix(pal().talk, pal().accent, 0.38))
+}
+
+/// What the line over this piece says: here begins what came after the answer.
+fn divides(app: &App, index: usize) -> Option<String> {
+    app.convo.later.filter(|l| l.0 == index).map(|l| prompts::later_line(l.1))
+}
+
+/// The message the chat was opened at stands out.
+fn outline(me: &mut Mut<'_, SkiaShape>, app: &App, index: usize) {
+    me.set_stroke_width(if app.convo.marked == Some(index) { 2.0 } else { 0.0 });
+}
+
 #[derive(Default)]
 struct Handles {
     at: Rc<std::cell::Cell<usize>>,
     row: Handle<SkiaShape>,
+    line: Handle<SkiaLayout>,
+    words: Handle<SkiaLabel>,
     you: Handle<SkiaShape>,
     mine: Handle<SkiaLabel>,
     way: Handle<SkiaLabel>,
@@ -791,15 +891,23 @@ struct Handles {
 
 fn cell() -> (Build<SkiaShape>, Handles) {
     let mut h = Handles::default();
-    let (tapped, aged, own) = (h.at.clone(), h.at.clone(), h.at.clone());
+    let (tapped, aged, own, marked, parted, count) = (h.at.clone(), h.at.clone(), h.at.clone(), h.at.clone(), h.at.clone(), h.at.clone());
+    let rule = |column: i32| SkiaShape::new().column(column).fill_x().height_request(1).vertical_options(LayoutOptions::Center).background_color(hex(pal().border));
     let view = SkiaShape::new().fill_x().padding((0, 6, 0, 6)).use_cache(CacheType::Image).assign(&mut h.row).children(SkiaStack::new().fill_x().spacing(0).children((
+        // After the answer.
+        SkiaGrid::new().fill_x().margin((0, 6, 0, 12)).column_definitions("*, Auto, *").column_spacing(10).accessibility_role(Aria::SEPARATOR)
+            .observe(move |me, app: &App| me.set_is_visible(divides(app, parted.get()).is_some()))
+            .assign(&mut h.line)
+            .children((rule(0), label("", 12).column(1).text_color(hex(pal().text_soft)).observe(move |me, app: &App| if let Some(text) = divides(app, count.get()) { me.set_text(text) }).assign(&mut h.words), rule(2))),
         // You, at the right.
         SkiaShape::new()
             .horizontal_options(LayoutOptions::End)
             .margin((70, 6, 0, 6))
             .padding((13, 8, 13, 9))
             .corner_radius(13)
-            .background_color(hex(mix(pal().talk, pal().accent, 0.38)))
+            .background_color(yours())
+            .stroke_color(hex(pal().accent))
+            .observe(move |me, app: &App| outline(me, app, marked.get()))
             .assign(&mut h.you)
             .children((label("", 14).font_family(md::font()).text_color(hex(pal().text)).assign(&mut h.mine),)),
         label("", 12).horizontal_options(LayoutOptions::End).margin((0, 0, 4, 2)).text_color(hex(pal().text_soft)).observe(move |me, app: &App| {
@@ -852,7 +960,15 @@ fn bind(h: &Handles, app: &App, row: usize, cx: &mut Cx) {
     h.at.set(index);
     let open = app.convo.open.contains(&index);
     let folds = matches!(piece.by, By::Work(_) | By::Peer(_));
+    let over = divides(app, index);
+    if let Some(mut me) = cx.get_mut(h.line) {
+        me.set_is_visible(over.is_some());
+    }
+    if let Some(mut me) = cx.get_mut(h.words) {
+        me.set_text(over.unwrap_or_default());
+    }
     if let Some(mut me) = cx.get_mut(h.you) {
+        outline(&mut me, app, index);
         me.set_is_visible(piece.by == By::You);
         me.set_accessibility_label(format!("{}: {}", tr("You"), piece.text));
     }
@@ -1163,7 +1279,7 @@ mod tests {
         if let Ok(path) = std::env::var("CHAT_REAL") {
             let (mut from, mut pieces) = (None, Vec::new());
             let begun = std::time::Instant::now();
-            assert!(follow(std::path::Path::new(&path), &mut from, &mut pieces));
+            assert!(follow(std::path::Path::new(&path), &mut from, &mut pieces, None));
             println!("{} pieces in {:?}", pieces.len(), begun.elapsed());
             NEWS.lock().unwrap().1 = Some(pieces);
             host.ui.state.convo.ready = false;

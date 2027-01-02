@@ -187,9 +187,30 @@ pub fn pictures(id: &str) -> Vec<Shot> {
     shots
 }
 
+/// Your last message to an agent, how many minutes ago, its answer (empty: none yet) and what it said later.
+type Asked = (&'static str, u64, &'static str, &'static [&'static str]);
+
+fn asked(name: &str) -> Option<Asked> {
+    Some(match name {
+        "mobile" => ("the basket badge still shows the old number on my phone", 2, "", &[]),
+        "search" => ("can we show results while I type?", 24, "**Yes, results now come while you type.** The first ones show after 40 ms, and an empty field shows your last five searches.", &["Index is rebuilt, products from yesterday are in."]),
+        "design" => ("try the cards with less rounding pls", 41, "Done: 6 px corners on all cards, pictures of both versions are attached.", &["New icons for the tab bar are in the shared folder.", "Checkout has more space above the button now.", "Rounded or square cards?"]),
+        "api" => ("add paging, 50 per page", 130, "**Paging is in**, on the branch for version 3: 50 orders per page, `next` holds the link, `total` comes in the same answer.", &["Page size is limited to 200 now.", "The batch call takes a whole basket.", "Products have a since parameter.", "An example is in the test folder.", "`next` is missing on the last page, as docs asked.", "All tests of the orders endpoint pass."]),
+        "web" => ("checkout in one page instead of three", 75, "**Checkout is one page now**: address, delivery and payment under each other, works on a phone too.", &["Total count is in, from the new answer of api."]),
+        "security" => ("any old packages left?", 420, "None with known problems. Two have newer versions, both are safe to take.", &["The new endpoint is fine now."]),
+        "support" => ("what do people ask most this week?", 260, "How to export orders: three tickets. All three have an answer now.", &[]),
+        "tests" => ("run everything again on a slow network", 300, "All 142 tests pass at 3G speed.", &[]),
+        "docs" => ("we need a page about paging", 1500, "The page is written, with an example for the last page.", &["Export guide is live."]),
+        "lead" => ("plan 2.4 with everybody", 190, "Plan is out: release by tonight, everyone knows their part.", &["Everything for 2.4 is on main."]),
+        _ => return None,
+    })
+}
+
 /// What an agent of the demo said and did so far.
 pub fn conversation(id: &str) -> Vec<Piece> {
-    let now = now_ms();
+    // The same times at every call.
+    static BEGUN: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let now = *BEGUN.get_or_init(now_ms);
     let at = |minutes: u64| now - minutes * 60_000;
     let piece = |by: By, text: &str, minutes: u64| Piece { by, text: text.into(), at_ms: at(minutes) };
     let work = |steps: &[(Tool, &str)], minutes: u64| Piece { by: By::Work(steps.iter().map(|(t, s)| (*t, s.to_string())).collect()), text: String::new(), at_ms: at(minutes) };
@@ -203,10 +224,23 @@ pub fn conversation(id: &str) -> Vec<Piece> {
             piece(By::You, "in this one, it is ready", 9),
             work(&[(Tool::Read, "export-orders.md"), (Tool::Edited, "CHANGELOG.md"), (Tool::Ran, "Build the documentation")], 8),
             piece(By::Agent, "Export guide is in. Everything is ready, only the tag is left:\n\n```\ngit tag v2.4\ngit push origin v2.4\n```", 6),
+            piece(By::Peer("tests".into()), "Ran it once more with the export guide in: green.", 5),
+            piece(By::Agent, "Thanks to tests, the release branch is checked again. Nothing changed for you.", 5),
+            work(&[(Tool::Ran, "Read the last commits"), (Tool::Ran, "Write the release notes"), (Tool::Ran, "Check the links")], 4),
+            piece(By::Agent, "Release notes now list the export guide too.", 4),
         ];
     }
     let name = AGENTS.iter().find(|a| self::id(a.0) == id).map_or("", |a| a.0);
     let mut said: Vec<Piece> = TALK.iter().filter(|t| t.1 == name).map(|t| piece(By::Peer(t.0.into()), t.2, 30)).collect();
+    if let Some((text, minutes, answer, later)) = asked(name) {
+        said.iter_mut().for_each(|p| p.at_ms = at(minutes + 20));
+        said.push(piece(By::You, text, minutes));
+        said.push(work(&[(Tool::Read, "README.md"), (Tool::Ran, "Run the tests")], minutes * 19 / 20));
+        for (n, text) in std::iter::once(&answer).chain(later).filter(|t| !t.is_empty()).enumerate() {
+            said.push(Piece { at_ms: at(minutes * 9 / 10) + n as u64 * 1000, ..piece(By::Agent, text, 0) });
+        }
+        return said;
+    }
     said.insert(0, piece(By::You, "go on with your part, tell me when it is done", 45));
     said.push(work(&[(Tool::Read, "README.md"), (Tool::Ran, "Run the tests")], 12));
     said.push(piece(By::Agent, "**Done.** All tests pass.", 11));

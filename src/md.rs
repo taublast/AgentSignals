@@ -64,6 +64,23 @@ pub fn gist(text: &str, words: usize) -> String {
     text.split_whitespace().filter(marks).take(words).collect::<Vec<_>>().join(" ").replace("**", "").replace('`', "")
 }
 
+/// Its first words as one paragraph that keeps what is bold: for `rich`.
+pub fn lead(text: &str, words: usize) -> String {
+    let marks = |w: &&str| !w.chars().all(|c| "#|-:>".contains(c));
+    // Blocks of code stay out.
+    let mut all = text.split("```").step_by(2).flat_map(str::split_whitespace).filter(marks);
+    let mut lead = all.by_ref().take(words).collect::<Vec<_>>().join(" ");
+    for mark in ["**", "`"] {
+        if lead.matches(mark).count() % 2 == 1 {
+            lead.push_str(mark);
+        }
+    }
+    if all.next().is_some() {
+        lead.push('…');
+    }
+    source(&lead)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -79,6 +96,8 @@ mod tests {
         ] {
             assert_eq!(source(text), wanted);
         }
+        assert_eq!(lead("## Done\n```\nls\n```\n**Open now:** run `a b`\n| x | y |\n|---|---|", 3), "Done **Open now:**…");
+        assert_eq!(lead("**Open now** it is", 1), "**Open**…");
         assert_eq!(gist("## Done\n\n**Open:** run `a b` now", 5), "Done Open: run a b");
     }
 }

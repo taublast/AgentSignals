@@ -25,6 +25,7 @@ mod icons;
 mod restore;
 mod pictures;
 mod platform;
+mod prompts;
 mod state;
 mod theme;
 mod traffic;
@@ -167,6 +168,7 @@ struct App {
     gallery: gallery::Gallery,
     chat: chat::Chat,
     convo: convo::Convo,
+    prompts: prompts::Prompts,
 }
 
 /// The Answers screen: whose answers, the list once read, the search, the one open.
@@ -236,6 +238,7 @@ fn rebuild(app: &mut App, cx: &mut Cx) {
     cx.add_child(app.root, groups::ghost());
     // The rows come with the next tick's sync, once the shell has put the new list in the window.
     app.session_key = (Vec::new(), Vec::new());
+    app.prompts.rebuilt();
     app.seen = u64::MAX;
     // The screen that was open comes back once the new shell has put up its root page (at its
     // first layout): a route pushed before that is dropped.
@@ -272,6 +275,7 @@ fn main_page(app: &mut App) -> Build<SkiaLayout> {
         SkiaGrid::new().row(0).fill_x().column_definitions("*, Auto").column_spacing(8).padding((12, 12, 10, 8)).children((
             filter_field(app),
             SkiaRow::new().column(1).spacing(2).vertical_options(LayoutOptions::Center).accessibility_role(Aria::TOOLBAR).children((
+                prompts::button(),
                 icon_button(icons::WAYPOINTS, tr("Agent map"), tr("Shows live who sends messages to whom"), map::toggle),
                 icon_button(icons::SETTINGS, tr("Settings"), tr("Opens the settings"), open_settings),
                 icon_button(icons::CIRCLE_QUESTION_MARK, tr("Help"), tr("Shows the help beside the list"), open_help),
@@ -282,6 +286,7 @@ fn main_page(app: &mut App) -> Build<SkiaLayout> {
         // The open tab's page.
         SkiaShape::new().fill().row(2).observe(|me, app: &App| me.set_background_color(groups::page_color(app))).children((SkiaScroll::new()
             .fill()
+            .assign(&mut app.prompts.scroll)
             // A vertical bar that stays visible, in the 12 pt right padding of the rows.
             .scroll_bar(SkiaScrollBar::new().is_draggable(true).thickness(6))
             .scroll_bar_thumb_color(hex(pal().scroll_thumb))
@@ -291,6 +296,8 @@ fn main_page(app: &mut App) -> Build<SkiaLayout> {
                 reopen_banner(),
                 connect_banner(),
                 update_banner(),
+                prompts::list(app),
+                SkiaStack::new().fill_x().spacing(8).observe(|me, app: &App| me.set_is_visible(!app.prompts.on)).children((
                 // One Tab stop: the arrow keys move between the rows.
                 SkiaStack::new().spacing(6).accessibility_role(Aria::LIST).accessibility_label(tr("Sessions")).assign(&mut app.session_stack),
                 label("", 13).text_color(hex(pal().text_soft)).accessibility_role(Aria::TEXT).observe(|me, app: &App| {
@@ -303,13 +310,14 @@ fn main_page(app: &mut App) -> Build<SkiaLayout> {
                 label("", 12).text_color(hex(pal().text_soft)).accessibility_role(Aria::TEXT).observe(|me, app: &App| me.set_text(recent(app))),
                 // Which build this is, at the very bottom of the list.
                 label(&trf("Version {version}", &[("version", env!("CARGO_PKG_VERSION"))]), 12).text_color(hex(pal().muted)).margin((4, 8, 0, 0)).accessibility_role(Aria::TEXT),
+                )),
             ))),)),
     ))
 }
 
 /// The list's filter: a search icon, then the text, in the dark field of the app's search boxes.
 fn filter_field(app: &mut App) -> Build<SkiaShape> {
-    search_field(tr("Filter sessions"), &mut app.filter_editor, |app| app.filter.clone(), |app, _cx, text| app.filter = text.to_string())
+    search_field(prompts::placeholder(app), &mut app.filter_editor, |app| app.filter.clone(), |app, _cx, text| app.filter = text.to_string())
 }
 
 /// The window's own keys.
@@ -454,12 +462,14 @@ fn status_bar() -> Build<SkiaLayout> {
                 .vertical_options(LayoutOptions::Center)
                 .accessibility_role(Aria::STATUS)
                 .observe(|me, app: &App| {
+                    me.set_is_visible(!app.prompts.on);
                     let n = |s: &str| app.sessions.iter().filter(|x| x.status == s).count();
                     let parts = [(n("waiting"), tr("waiting")), (n("busy"), tr("working")), (n("background"), tr("in background")), (n("question"), tr("asked")), (n("idle"), tr("idle")), (app.inactive.len(), tr("closed"))];
                     let text: Vec<String> = parts.iter().filter(|(n, _)| *n > 0).map(|(n, w)| trf("{count} {word}", &[("count", &n.to_string()), ("word", w)])).collect();
                     me.set_accessibility_label(if text.is_empty() { tr("No sessions").to_string() } else { text.join(", ") });
                 })
                 .children((count("waiting", tr("waiting")), count("busy", tr("working")), count("background", tr("in background")), count("question", tr("asked")), count("idle", tr("idle")), count("closed", tr("closed")))),
+            prompts::counts(),
             // While signals are muted the bar says so; a click turns them back on.
             SkiaShape::new()
                 .column(1)
@@ -995,6 +1005,10 @@ fn help_page() -> Build<SkiaScroll> {
             text(tr("The session you clicked last stays chosen, with a bar at its left edge in the list: the map and the attachments open with it. Double-click a row to open the map for it.")),
             text(tr("Right-click a row (or the Menu key) for its menu: copy its name, its Answers, signals for when it finishes, a tint, closing it.")),
             text(tr("Groups are the tabs over the list. Every session starts in General: + makes a group, and a session dragged onto a tab goes there (or use Move to group in its menu). Drag a tab, or press Shift and an arrow key, to reorder the groups. Double-click a tab to rename it, right-click it for its color.")),
+            )),
+            SkiaStack::new().spacing(6).children((
+            heading(tr("My prompts")),
+            text(tr("The button with a person shows your last message to each session, the newest first, with the answer to it, however much was said after that. Click one to open the chat at your message.")),
             )),
             SkiaStack::new().spacing(6).children((
             heading(tr("Answers")),
@@ -2414,6 +2428,7 @@ fn closed_row(id: String, name: String) -> Build<SkiaShape> {
 /// double click opens the map for it when the map is closed, in front of the terminal.
 fn row_click(app: &mut App, cx: &mut Cx, talk: Option<gallery::Talk>, go: Cmd) {
     if let Some(talk) = talk {
+        prompts::saw(app, &talk.0);
         let twice = app.clicked.take().is_some_and(|(id, at)| id == talk.0 && at.elapsed() < std::time::Duration::from_millis(500));
         if twice && app.map.side != map::Side::Map {
             map::choose(app, talk);
@@ -2464,6 +2479,7 @@ fn tick(app: &mut App, cx: &mut Cx) {
     sync(app, cx);
     map::refresh(app, cx);
     gallery::refresh(app, cx);
+    prompts::refresh(app, cx);
     convo::refresh(app, cx);
     let root = app.root;
     cx.after(root, TICK_MS, tick);
@@ -2844,6 +2860,7 @@ fn open_window() {
             gallery: Default::default(),
             chat: Default::default(),
             convo: Default::default(),
+            prompts: Default::default(),
             map: Default::default(),
         };
         Box::new(
@@ -2946,6 +2963,7 @@ mod menu_keys {
             gallery: Default::default(),
             chat: Default::default(),
             convo: Default::default(),
+            prompts: Default::default(),
             map: Default::default(),
         };
         let mut host = Headless::new(ui(app), (600.0 * scale) as i32, (600.0 * scale) as i32, scale);
