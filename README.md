@@ -27,6 +27,8 @@ through tabs to find out.
   an idle session wakes up when a message arrives, also a Codex app chat or a minimized window. Reopen
   sessions that were open before you connected, so they join in. A
   supervisor agent can follow a session and hears each time it finishes or waits for you.
+- **Grok and other agents too**: any agent that can use MCP tools can join. It gets a mailbox of its own,
+  exchanges messages with your sessions and shows up on Agent map.
 - **Chat**: a session's whole conversation in the app. Read it, answer it, and choose Allow or Deny when
   Claude Code asks for permission, without looking for its terminal.
 - **Agent map**: a live picture of who sends messages to whom. Click an agent to see its messages, its
