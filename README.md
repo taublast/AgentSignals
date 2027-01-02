@@ -29,6 +29,8 @@ through tabs to find out.
   supervisor agent can follow a session and hears each time it finishes or waits for you.
 - **Grok and other agents too**: any agent that can use MCP tools can join. It gets a mailbox of its own,
   exchanges messages with your sessions and shows up on Agent map.
+- **My prompts**: your last message to every session with the answer to it, newest first, however much was
+  said after that. Click one to open the chat at your message.
 - **Chat**: a session's whole conversation in the app. Read it, answer it, and choose Allow or Deny when
   Claude Code asks for permission, without looking for its terminal.
 - **Agent map**: a live picture of who sends messages to whom. Click an agent to see its messages, its
@@ -92,6 +94,15 @@ two minutes after a message. A card's frame has the color of the agent's status.
   terminal as well, and the first answer counts. **Always allow** is there when Claude Code offers
   a rule, and you see what the rule covers. Only your click in the app answers: agents cannot answer for you. Codex
   asks in its own window.
+
+**My prompts** shows your own last messages instead of the sessions: click the button with a person, the first
+one over the list.
+
+- **The answer** is what the agent said when it was done with your message. What it said after that is folded
+  below it: click **later messages** to read it there.
+- **New answer** marks the ones you have not opened yet. The line at the bottom counts them, the messages still
+  without an answer, and the sessions that need you.
+- **Click a card** to open the chat at your message. Groups and the filter work as in the list.
 
 **Settings**
 
