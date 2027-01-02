@@ -498,7 +498,8 @@ fn card(pid: u32, name: String) -> Build<SkiaShape> {
                         .margin((40, 0, 0, 0))
                         .padding((13, 7, 13, 8))
                         .corner_radius(13)
-                        .background_color(convo::yours())
+                        // Quieter than in the chat: there are many of them under each other.
+                        .background_color(hex(mix(pal().talk, pal().text_soft, 0.18)))
                         .children((label("", 14).font_family(md::font()).max_lines(3).text_color(hex(pal().text)).observe(move |me, app: &App| {
                             if let Some((_, p)) = of(app, pid) {
                                 me.set_text(p.text.clone());
@@ -698,13 +699,29 @@ mod tests {
         click(&mut host, "My prompts");
         rest(&mut host, "sessions-again");
         assert!(!host.ui.state.prompts.on && find(&host, "billing").is_some());
-        // The map's button is lit as long as the map is there.
-        let lit = |host: &Headless<App>| host.ui.accessibility_nodes().iter().find(|n| n.role == Aria::BUTTON && n.label == "Agent map").and_then(|n| n.is_pressed);
-        for on in [true, false] {
-            click(&mut host, "Agent map");
-            rest(&mut host, if on { "map-on" } else { "map-off" });
-            assert_eq!((host.ui.state.map.side == map::Side::Map, lit(&host)), (on, Some(on)));
+        // The map's button is lit as long as something is at the right, however it came and went. Nothing but
+        // the clicks tells the window.
+        let lit = |host: &Headless<App>| {
+            let id = host.ui.accessibility_nodes().iter().find(|n| n.role == Aria::BUTTON && n.label == "Agent map")?.control;
+            Some(host.ui.tree.base(id)?.p.accessibility_is_pressed?)
+        };
+        let shows = |host: &mut Headless<App>, side: map::Side, by: &str| {
+            for _ in 0..4 {
+                host.frame_after(30.0);
+            }
+            assert_eq!((host.ui.state.map.side, lit(host)), (side, Some(side != map::Side::None)), "{by}");
+        };
+        let (none, map, chat) = (map::Side::None, map::Side::Map, map::Side::Chat);
+        shows(&mut host, chat, "the chat is still there");
+        for (button, side) in [("Agent map", none), ("Agent map", map), ("Close the map", none), ("Chat with api", chat), ("Close the chat", none), ("Chat with api", chat), ("Agent map", none)] {
+            click(&mut host, button);
+            shows(&mut host, side, button);
+            rest(&mut host, "panel");
         }
+        click(&mut host, "api, ");
+        click(&mut host, "api, ");
+        shows(&mut host, map, "double click");
+        rest(&mut host, "map-on");
         theme::set_dark(true);
     }
 

@@ -186,8 +186,14 @@ pub fn beside(app: &mut App, shell: Build<SkiaShell>) -> Build<SkiaLayout> {
     built.column_definitions(vec![GridLength::Absolute(list), GridLength::STAR]).children((shell, panel))
 }
 
+/// The header's button: opens the map, or closes the panel at the right, whatever it shows.
 pub fn toggle(app: &mut App, cx: &mut Cx) {
-    show(app, cx, Side::Map);
+    show(app, cx, if is_open(app) { app.map.side } else { Side::Map });
+}
+
+/// The map, attachments or a chat are at the right of the list; the help has a button of its own.
+pub fn is_open(app: &App) -> bool {
+    !matches!(app.map.side, Side::None | Side::Help)
 }
 
 /// Shows the map, a session's pictures or the help at the right of the list, in place of another; the one that is
@@ -1229,6 +1235,9 @@ mod tests {
         if let Ok(f) = std::env::var("AGENT_MAP_PNG") { host.save_png(&format!("{f}/turned.png")); }
         step(&mut host, &|app, cx| pick(app, cx, talk(1, "one")));
         assert_eq!(host.ui.state.map.side, Side::Pictures, "a second click leaves them open");
+        // The button is lit beside them too: it closes them, and opens the map the next time.
+        step(&mut host, &|app, cx| toggle(app, cx));
+        assert_eq!(host.ui.state.map.side, Side::None);
         step(&mut host, &|app, cx| toggle(app, cx));
         assert_eq!((host.ui.state.map.side, host.ui.state.map.cards[0].0.as_str()), (Side::Map, "one"));
         // A double click opens the map for the row, from the attachments too; one on another row does not.

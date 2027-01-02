@@ -276,7 +276,7 @@ fn main_page(app: &mut App) -> Build<SkiaLayout> {
             filter_field(app),
             SkiaRow::new().column(1).spacing(2).vertical_options(LayoutOptions::Center).accessibility_role(Aria::TOOLBAR).children((
                 toggle_button(icons::USER, tr("My prompts"), tr("Shows your last message to each session with its answer"), |app| app.prompts.on, prompts::toggle),
-                toggle_button(icons::WAYPOINTS, tr("Agent map"), tr("Shows live who sends messages to whom"), |app| app.map.side == map::Side::Map, map::toggle),
+                toggle_button(icons::WAYPOINTS, tr("Agent map"), tr("Shows live who sends messages to whom"), map::is_open, map::toggle),
                 icon_button(icons::SETTINGS, tr("Settings"), tr("Opens the settings"), open_settings),
                 toggle_button(icons::CIRCLE_QUESTION_MARK, tr("Help"), tr("Shows the help beside the list"), |app| app.map.side == map::Side::Help, open_help),
             )),
